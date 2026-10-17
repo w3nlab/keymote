@@ -11,6 +11,7 @@ import Foundation
 final class NativeMediaEventSuppressor {
     // `NSSystemDefined` is intentionally not surfaced as a named Swift
     // CGEventType case; its documented AppKit event number is 14.
+    static let injectedEventMarker: Int64 = 0x4B45594D4F5445
     private static let systemDefinedEvent = CGEventType(rawValue: 14)!
     private let lock = NSLock()
     private var playPauseDeadline: TimeInterval = 0
@@ -41,6 +42,10 @@ final class NativeMediaEventSuppressor {
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
         source = nil
         eventTap = nil
+        reset()
+    }
+
+    func reset() {
         lock.lock()
         playPauseDeadline = 0
         suppressedVolumeDeadlines.removeAll()
@@ -89,6 +94,17 @@ final class NativeMediaEventSuppressor {
         return true
     }
 
+    func shouldSuppress(_ event: CGEvent) -> Bool {
+        guard event.type == Self.systemDefinedEvent,
+              event.getIntegerValueField(.eventSourceUserData) != Self.injectedEventMarker,
+              let nativeEvent = NSEvent(cgEvent: event), nativeEvent.subtype.rawValue == 8
+        else { return false }
+        let keyCode = Int((nativeEvent.data1 >> 16) & 0xFFFF)
+        if keyCode == 16 { return shouldSuppressPlayPause() }
+        if keyCode == 0 || keyCode == 1 { return shouldSuppressVolume(keyCode) }
+        return false
+    }
+
     private static let callback: CGEventTapCallBack = { _, type, event, userInfo in
         guard let userInfo else { return Unmanaged.passUnretained(event) }
         let suppressor = Unmanaged<NativeMediaEventSuppressor>.fromOpaque(userInfo).takeUnretainedValue()
@@ -97,12 +113,6 @@ final class NativeMediaEventSuppressor {
             if let tap = suppressor.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard type == NativeMediaEventSuppressor.systemDefinedEvent else { return Unmanaged.passUnretained(event) }
-
-        // NX_KEYTYPE_PLAY, encoded in the high word of an NSSystemDefined event.
-        let mediaKeyCode = Int(((NSEvent(cgEvent: event)?.data1 ?? 0) >> 16) & 0xFFFF)
-        if mediaKeyCode == 16, suppressor.shouldSuppressPlayPause() { return nil }
-        if (mediaKeyCode == 0 || mediaKeyCode == 1), suppressor.shouldSuppressVolume(mediaKeyCode) { return nil }
-        return Unmanaged.passUnretained(event)
+        return suppressor.shouldSuppress(event) ? nil : Unmanaged.passUnretained(event)
     }
 }

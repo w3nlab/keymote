@@ -4,7 +4,12 @@ import SriVibeCore
 final class ActionExecutor {
     private var applicationSwitcherActive = false
     private var volumeTimer: Timer?
+    private let mediaEventPoster: (CGEvent) -> Void
     var isApplicationSwitcherActive: Bool { applicationSwitcherActive }
+
+    init(mediaEventPoster: @escaping (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }) {
+        self.mediaEventPoster = mediaEventPoster
+    }
 
     deinit { cancelApplicationSwitcher() }
 
@@ -26,8 +31,8 @@ final class ActionExecutor {
         case .previousTerminalTab:
             sendPreviousTerminalTabShortcut(for: profile)
             return "Previous terminal tab"
-        case .togglePlayPause: postMediaKey(16); return "Play/Pause"
-        case .toggleMute: postMediaKey(7); return "Toggle mute"
+        case .togglePlayPause: return postMediaKey(16) ? "Play/Pause" : "Could not create media key events"
+        case .toggleMute: return postMediaKey(7) ? "Toggle mute" : "Could not create media key events"
         case .quitApplication: key(12, flags: [.maskCommand]); return "Quit current application"
         case .switchApplication: return beginApplicationSwitcher()
         case .exitApplicationSwitcher: return cancelApplicationSwitcher()
@@ -122,10 +127,29 @@ final class ActionExecutor {
         volumeTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in self?.postMediaKey(up ? 0 : 1) }
     }
 
-    private func postMediaKey(_ keyCode: Int) {
+    @discardableResult
+    private func postMediaKey(_ keyCode: Int) -> Bool {
+        guard let events = Self.mediaKeyEvents(keyCode) else { return false }
+        for event in events { mediaEventPoster(event) }
+        return true
+    }
+
+    static func mediaKeyEvents(_ keyCode: Int) -> [CGEvent]? {
+        var events: [CGEvent] = []
         for state in [0xA, 0xB] {
-            NSEvent.otherEvent(with: .systemDefined, location: .zero, modifierFlags: .deviceIndependentFlagsMask, timestamp: 0, windowNumber: 0, context: nil, subtype: 8, data1: (keyCode << 16) | (state << 8), data2: -1)?.cgEvent?.post(tap: .cghidEventTap)
+            // NX_SYSDEFINED auxiliary keys use 0xA00/0xB00 for down/up.
+            // deviceIndependentFlagsMask is a filtering mask, not an event
+            // value: using it here incorrectly sets Command/Option/etc.
+            guard let event = NSEvent.otherEvent(
+                with: .systemDefined, location: .zero,
+                modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
+                timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+                data1: (keyCode << 16) | (state << 8), data2: -1
+            )?.cgEvent else { return nil }
+            event.setIntegerValueField(.eventSourceUserData, value: NativeMediaEventSuppressor.injectedEventMarker)
+            events.append(event)
         }
+        return events
     }
 
     private func sendNextTerminalTabShortcut(for profile: AppProfile) {

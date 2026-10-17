@@ -11,6 +11,7 @@ let package = Package(
     targets: [
         .target(name: "SriVibeCore"),
         .executableTarget(name: "SriVibe", dependencies: ["SriVibeCore"]),
-        .testTarget(name: "SriVibeCoreTests", dependencies: ["SriVibeCore"])
+        .testTarget(name: "SriVibeCoreTests", dependencies: ["SriVibeCore"]),
+        .testTarget(name: "SriVibeTests", dependencies: ["SriVibe"])
     ]
 )

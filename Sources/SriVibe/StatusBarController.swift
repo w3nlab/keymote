@@ -28,7 +28,10 @@ final class StatusBarController: NSObject {
     }
 
     private func render() {
-        item.button?.image = NSImage(systemSymbolName: model.statusSymbol, accessibilityDescription: "Keymote")
+        let image = NSImage(systemSymbolName: model.statusSymbol, accessibilityDescription: "Keymote")?
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .regular))
+        image?.isTemplate = true
+        item.button?.image = image
         item.button?.toolTip = "Keymote — \(model.statusText)"
     }
 

@@ -66,6 +66,12 @@ public final class ConfigurationStore {
             mapping.set(.switchApplication, for: .tv, gesture: .hold)
             configuration.mappings[profile] = mapping
         }
+        configuration.initializeModelMappings()
+        // New model mappings are authoritative; Apple legacy migrations above
+        // must not rewrite choices saved by the multi-remote editor.
+        configuration.removeDeletedProfileMappings()
+        configuration.mappings = configuration.mappings(for: RemoteAdapterRegistry.appleID)
+        if value.gestureTimingVersion == nil { save(configuration) }
         return configuration
     }
 
