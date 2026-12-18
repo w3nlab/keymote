@@ -396,6 +396,9 @@ struct SettingsRootView: View {
         }
     }
 
+    @State private var rexStatus: String?
+    @State private var checkingRex = false
+
     private var diagnosticsView: some View {
         SettingsPage {
             HStack {
@@ -404,6 +407,21 @@ struct SettingsRootView: View {
                 Button { model.copyDiagnostics() } label: { Label(t("copyDiagnostics"), systemImage: "doc.on.doc") }
             }
             SettingsSection(title: t("runtimeStatus"), symbol: "waveform.path.ecg") {
+                if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.superlogical.rex").isEmpty {
+                    SettingsRow(title: localized("Rex 多行输入", "Rex multiline input"), detail: rexStatus) {
+                        Button(localized("检查当前会话", "Check current session")) {
+                            checkingRex = true
+                            Task {
+                                defer { checkingRex = false }
+                                if let input = await TerminalInput.inspect(bundle: "com.superlogical.rex") {
+                                    rexStatus = input.program + localized(" · 支持多行粘贴", " · Multiline paste available")
+                                } else {
+                                    rexStatus = localized("无法确认当前会话的 TUI 粘贴状态", "Unable to verify TUI paste in this session")
+                                }
+                            }
+                        }.disabled(checkingRex)
+                    }
+                }
                 SettingsRow(title: localized("遥控器状态", "Remote status")) {
                     StatusLine(title: model.statusText, active: model.remoteIsListening).textSelection(.enabled)
                 }

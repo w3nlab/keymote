@@ -1,0 +1,191 @@
+import SriVibeCore
+import SwiftUI
+
+enum SearchProvider {
+    static func url(_ query: String, host: String, api: Bool) -> URL? {
+        guard ["zh.wikipedia.org", "en.wikipedia.org", "www.google.com", "www.bing.com"].contains(host),
+            !query.isEmpty, query.count <= 256, !VoiceLearning.sensitive(query)
+        else { return nil }
+        var parts = URLComponents()
+        parts.scheme = "https"
+        parts.host = host
+        parts.path = api ? "/w/api.php" : "/search"
+        parts.queryItems =
+            api
+            ? [
+                .init(name: "action", value: "opensearch"), .init(name: "format", value: "json"),
+                .init(name: "limit", value: "5"), .init(name: "search", value: query),
+            ] : [.init(name: "q", value: query)]
+        return parts.url
+    }
+    static func links(_ data: Data, host: String) throws -> [URL] {
+        guard let array = try JSONSerialization.jsonObject(with: data) as? [Any], array.count == 4,
+            let urls = array.last as? [String]
+        else { throw CloudModelError.invalidResponse }
+        return urls.compactMap(URL.init(string:)).filter {
+            $0.scheme == "https" && $0.host == host && $0.user == nil && $0.password == nil && $0.port == nil
+                && $0.path.hasPrefix("/wiki/")
+        }
+    }
+    static func search(_ url: URL) async throws -> [URL] {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("Keymote/1.0 (macOS desktop search)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.host == url.host else {
+            throw CloudModelError.invalidResponse
+        }
+        return try links(data, host: url.host ?? "")
+    }
+}
+
+struct AssistantView: View {
+    @ObservedObject var model: AppModel
+    @State private var question = ""
+    @State private var material = ""
+    @State private var response: AssistantAnswer?
+    @State private var previous: String?
+    @State private var lastQuestion = ""
+    @State private var query = ""
+    private var engine: String { model.voiceOptions.preferences.browserEngine ?? "google" }
+    private var enabled: Bool { model.voiceOptions.preferences.search }
+    @State private var results = [URL]()
+    @State private var date: Date?
+    @State private var error = ""
+    @State private var busy = false
+    @State private var task: Task<Void, Never>?
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+    private var wiki: String { l("zh.wikipedia.org", "en.wikipedia.org") }
+    private var provider: CloudProvider { model.voiceOptions.textProvider }
+    private func run(_ search: URL? = nil) {
+        busy = true
+        error = ""
+        task = Task {
+            defer { busy = false }
+            do {
+                if let search {
+                    results = []
+                    date = nil
+                    let links = try await SearchProvider.search(search)
+                    try Task.checkCancellation()
+                    results = links
+                    date = Date()
+                    if links.isEmpty { error = l("未找到来源", "No sources found") }
+                } else {
+                    let intent = AssistantIntent.parse(question, engine: engine)
+                    if case .browse(let url) = intent {
+                        guard enabled else { throw AssistantProblem.disabled }
+                        guard NSWorkspace.shared.open(url) else { throw AssistantProblem.openFailed }
+                        return
+                    }
+                    let request = TextProcessingRequest(
+                        mode: .edit, transcript: question, targetLanguage: nil,
+                        selectedText: material.isEmpty ? nil : material, style: .general, subject: false,
+                        dictionary: [], assistant: true, previousAnswer: previous)
+                    let result = try await WebAssistant().respond(
+                        request, intent: intent, enabled: enabled, openAI: model.cloudConfiguration(for: .openAI),
+                        processor: CloudTextProcessor(
+                            provider: provider, configuration: model.cloudConfiguration(for: provider)),
+                        autoSearch: provider == .openAI, engine: engine)
+                    try Task.checkCancellation()
+                    lastQuestion = question
+                    previous = nil
+                    response = result
+                }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle(
+                l("用 Fn + Space 或双击 Siri 提问和写作", "Ask or draft with Fn + Space or double Siri"),
+                isOn: $model.voiceOptions.preferences.assistant)
+            Text(
+                l(
+                    "启用后，无选区或选中只读文字时进入助手。选区提问会发送选文，回答仅展示。普通听写仍输入原指令。",
+                    "When enabled, missing or read-only selections use the assistant. Selection questions share the selection and show answers only. Dictation stays unchanged."
+                )
+            ).settingsNote()
+            Toggle(l("助手联网搜索", "Assistant web search"), isOn: $model.voiceOptions.preferences.search)
+            if enabled {
+                Text(
+                    l(
+                        "实时问答使用 OpenAI 联网搜索，可能产生额外费用。选区提问会附带选文。明确指定 Google、Bing 或 YouTube 时直接打开浏览器。GitHub 仓库查询仅发送检索词。",
+                        "Live answers use OpenAI web search and may cost extra. Selection questions include selected text. Named searches open in your browser. GitHub receives only repository keywords."
+                    )
+                ).settingsNote()
+                Picker(
+                    l("默认搜索引擎", "Default search engine"),
+                    selection: Binding(
+                        get: { engine }, set: { model.voiceOptions.preferences.browserEngine = $0 })
+                ) {
+                    Text("Google").tag("google")
+                    Text("Bing").tag("bing")
+                }.fixedSize()
+            }
+            TextField(
+                previous == nil ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
+                text: $question
+            )
+            .disabled(busy)
+            TextField(l("可选材料，手动粘贴", "Optional pasted material"), text: $material, axis: .vertical).lineLimit(2...5)
+                .disabled(busy)
+            HStack {
+                Button(l("提问", "Ask")) { run() }.disabled(
+                    busy || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if busy { Button(l("停止", "Stop")) { task?.cancel() } }
+                if let response {
+                    Button(l("复制", "Copy")) { _ = VoiceHistory.copy(response.text) }
+                    Button(l("追问", "Follow up")) {
+                        previous = response.followUpContext(question: lastQuestion)
+                        question = ""
+                        material = ""
+                    }.disabled(busy)
+                    if let url = response.browser { Link(l("浏览器打开", "Browser"), destination: url) }
+                    Button(l("清空", "Clear")) {
+                        self.response = nil
+                        question = ""
+                        previous = nil
+                        material = ""
+                        lastQuestion = ""
+                        error = ""
+                    }.disabled(busy)
+                }
+            }
+            if previous != nil {
+                Text(l("下一次提问会附带上一轮问答。", "Your next question includes the previous exchange.")).settingsNote()
+            }
+            if let response { AssistantAnswerView(answer: response, chinese: model.language == .chinese) }
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            if enabled {
+                Divider()
+                TextField(l("仅发送此检索词", "Only this query will be sent"), text: $query)
+                HStack {
+                    Button(l("查询 ", "Search ") + wiki) {
+                        if let url = SearchProvider.url(query, host: wiki, api: true) { run(url) }
+                    }.disabled(busy || SearchProvider.url(query, host: wiki, api: true) == nil)
+                    if !query.isEmpty, let url = AssistantIntent.browserURL(query, engine: engine) {
+                        Link(l("打开搜索页", "Open search"), destination: url)
+                    }
+                }
+                if let date { Text(date.formatted()).settingsNote() }
+                ForEach(results, id: \.self) { url in
+                    Link(url.lastPathComponent, destination: url)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.onDisappear { task?.cancel() }
+            .onChange(of: model.voiceOptions.preferences.search) {
+                task?.cancel()
+                response = nil
+                previous = nil
+                lastQuestion = ""
+                results = []
+                date = nil
+            }
+    }
+}

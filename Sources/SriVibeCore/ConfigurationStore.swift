@@ -10,6 +10,12 @@ public final class ConfigurationStore {
     // Decode retired fields only during migration. Newly saved configurations
     // contain no source selector. Local capture never implied consent to upload.
     private struct LegacyVoice: Decodable {
+        // Only used to distinguish releases that already migrated the other defaults.
+        struct Settings: Decodable {
+            struct Advanced: Decodable { let sharingEnabled: Bool? }
+            let advanced: Advanced?
+        }
+        let smartVoice: Settings?
         let transcriptionSource: String?
         let voiceInputMode: String?
         let voiceTranscriptionTiming: String?
@@ -101,7 +107,12 @@ public final class ConfigurationStore {
         // must not rewrite choices saved by the multi-remote editor.
         configuration.removeDeletedProfileMappings()
         configuration.mappings = configuration.mappings(for: RemoteAdapterRegistry.appleID)
-        if value.gestureTimingVersion == nil || legacyVoice?.needsMigration == true { save(configuration) }
+        let previous = configuration.smartVoice?.advanced
+        configuration.smartVoice?.advanced?.upgradeDefaults(
+            previouslyMigrated: legacyVoice?.smartVoice?.advanced?.sharingEnabled != nil)
+        if value.gestureTimingVersion == nil || legacyVoice?.needsMigration == true || previous != configuration.smartVoice?.advanced {
+            save(configuration)
+        }
         return configuration
     }
 

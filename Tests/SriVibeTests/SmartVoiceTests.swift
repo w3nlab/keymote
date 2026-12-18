@@ -46,7 +46,7 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
                 stream.close()
             }
             let payload = String(decoding: data, as: UTF8.self)
-            let valid = payload.contains("keywords[]") && payload.contains("languages[]")
+            let valid = payload.contains("简体中文听写") && payload.contains("keywords[]") && payload.contains("languages[]")
                 && !payload.contains("name=\"language\"") && payload.contains("Keymote")
             if payload.contains("RIFF") && payload.contains("WAVE") && data.count > 3200 {
                 body = #"{"text":"test phrase"}"#
@@ -101,7 +101,6 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     defer { controller.stop() }
     var settings = VoiceConfiguration()
     settings.enabled = true
-    settings.hud = false
     settings.ai = false
     settings.context = false
     var config = AppConfiguration()
@@ -132,10 +131,14 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     let previous = app.keyWindow
     hud.show(.recording, "Listening")
     defer { hud.hide() }
-    try await Task.sleep(for: .milliseconds(230))
-    let panel = try #require(app.windows.compactMap { $0 as? NSPanel }.first {
-        $0.isVisible && $0.frame.width == 112 && $0.styleMask.contains(.nonactivatingPanel) && $0.level == .floating
-    })
+    let panel = hud.panel
+    for _ in 0..<100 {
+        if panel.alphaValue > 0.9 && panel.isVisible { break }
+        try await Task.sleep(for: .milliseconds(15))
+    }
+    #expect(panel.isVisible)
+    #expect(panel.styleMask.contains(.nonactivatingPanel))
+    #expect(panel.level == .floating)
     #expect(app.keyWindow === previous)
     #expect(!panel.ignoresMouseEvents)
     #expect(panel.frame.size == CGSize(width: 112, height: 32))
@@ -158,7 +161,10 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     #expect(!panel.ignoresMouseEvents)
     #expect(app.keyWindow === previous)
     hud.hide()
-    try await Task.sleep(for: .milliseconds(300))
+    for _ in 0..<100 {
+        if !panel.isVisible { break }
+        try await Task.sleep(for:.milliseconds(15))
+    }
     #expect(!panel.isVisible)
 }
 
@@ -235,4 +241,18 @@ private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
         #expect(code == .timedOut)
     }
     #expect(count.withLock { $0 } == 3)
+}
+
+@Test func retiredIndicatorSettingsAreIgnoredAndDropped() throws {
+    var current = VoiceConfiguration()
+    current.enabled = true
+    current.languages = ["日本語", "English"]
+    let data = try JSONEncoder().encode(current)
+    var legacy = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let retired = ["hud", "waveform", "timer", "success"]
+    for key in retired { legacy[key] = false }
+    let decoded = try JSONDecoder().decode(VoiceConfiguration.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(decoded == current)
+    let saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
+    for key in retired { #expect(saved[key] == nil) }
 }

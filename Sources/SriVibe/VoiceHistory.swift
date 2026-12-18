@@ -10,13 +10,51 @@ final class VoiceHistory: ObservableObject {
         let date: Date
         let mode: VoiceMode
         let language: String?
-        let text: String
+        var text: String
+        var version: Int?
+        var raw: String?
+        var app: String?
+        var scene: WritingContext?
+        var models: String?
+        var format: VoiceFormatting?
+        var delivery: String?
+        var previous: String?
+        var audio: Data?
+        var feedback: Bool?
+        var source: String { mode == .dictate ? raw ?? text : text }
     }
 
     @Published private(set) var entries: [Entry] = []
+    @Published private(set) var audioSkipped = false
     @Published private(set) var failed = false
     private let file: URL
     private let key: () throws -> SymmetricKey
+    var preferences = AdvancedVoice()
+    var audioBytes: Int { entries.reduce(0) { $0 + ($1.audio?.count ?? 0) } }
+    func trim() {
+        load()
+        guard loaded else { return }
+        let next = limited(entries)
+        if entries != next { save(next) }
+    }
+    private func limited(_ items: [Entry]) -> [Entry] {
+        var bytes = 0
+        return items.filter { preferences.days == 0 || $0.date.timeIntervalSinceNow > -Double(preferences.days)*86400 }
+            .prefix(max(1,preferences.limit)).map { item in
+                var entry = item
+                if let data = entry.audio {
+                    if bytes + data.count > 16_777_216 || entry.date.timeIntervalSinceNow < -7*86400 { entry.audio = nil }
+                    else { bytes += data.count }
+                }
+                return entry
+            }
+    }
+    func replace(_ item: Entry) {
+        guard let index = entries.firstIndex(where: { $0.id == item.id }) else { return }
+        var next = entries
+        next[index] = item
+        save(limited(next))
+    }
     private var loaded = false
 
     init(file: URL = URL.applicationSupportDirectory.appending(path: "Keymote/VoiceHistory.enc"),
@@ -43,7 +81,9 @@ final class VoiceHistory: ObservableObject {
     func add(_ entry: Entry) {
         load()
         guard loaded, !entry.text.isEmpty else { return }
-        save([entry] + entries.filter { $0.id != entry.id }.prefix(99))
+        let next = limited([entry] + entries.filter { $0.id != entry.id })
+        audioSkipped = entry.audio != nil && next.first?.audio == nil
+        save(next)
     }
 
     func remove(_ id: UUID) {
@@ -65,6 +105,7 @@ final class VoiceHistory: ObservableObject {
                 try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
                     withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 try data.write(to: file, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
             }
             entries = next
             loaded = true
@@ -79,7 +120,20 @@ final class VoiceHistory: ObservableObject {
 }
 
 struct VoiceHistoryView: View {
+    @ObservedObject var model: AppModel
     @ObservedObject var history: VoiceHistory
+    @State private var detail: VoiceHistory.Entry?
+    @State private var query = ""
+    @State private var mode = ""
+    @State private var day = Date()
+    @State private var byDay = false
+    private var filtered: [VoiceHistory.Entry] {
+        history.entries.filter { item in
+            (mode.isEmpty || item.mode.rawValue == mode) &&
+            (!byDay || Calendar.current.isDate(day,inSameDayAs:item.date)) &&
+            (query.isEmpty || (item.text + (item.raw ?? "")).localizedCaseInsensitiveContains(query))
+        }
+    }
     let chinese: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var clearing = false
@@ -96,7 +150,7 @@ struct VoiceHistoryView: View {
     }
 
     private var days: [Date] {
-        Set(history.entries.map { Calendar.current.startOfDay(for: $0.date) }).sorted(by: >)
+        Set(filtered.map { Calendar.current.startOfDay(for: $0.date) }).sorted(by: >)
     }
 
     private func dayTitle(_ day: Date) -> String {
@@ -115,6 +169,7 @@ struct VoiceHistoryView: View {
             }
             Spacer()
             HStack(spacing: 4) {
+                Button(l("详情","Details")) { detail = item }.buttonStyle(.borderless)
                 Button {
                     copyFailed = !VoiceHistory.copy(item.text)
                     copied = copyFailed ? nil : item.id
@@ -135,12 +190,23 @@ struct VoiceHistoryView: View {
                     .disabled(history.entries.isEmpty && !history.failed)
                 Button(l("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
-            Label(l("最近 100 条文本加密保存在本机，不保存录音。", "Up to 100 results are encrypted on this Mac. Audio is never stored."), systemImage: "lock")
-                .settingsNote().notice()
+            HStack {
+                TextField(l("搜索","Search"),text:$query)
+                Picker("",selection:$mode) {
+                    Text(l("全部","All")).tag("")
+                    Text(l("听写","Dictation")).tag("dictate")
+                    Text(l("翻译","Translation")).tag("translate")
+                    Text(l("修改","Edit")).tag("edit")
+                }.labelsHidden().fixedSize()
+                Toggle(l("日期","Date"),isOn:$byDay)
+                if byDay { DatePicker("",selection:$day,displayedComponents:.date).labelsHidden() }
+            }
+            Text(l("本机加密 · 录音占用 ","Local encrypted audio · ") + ByteCountFormatter.string(fromByteCount:Int64(history.audioBytes), countStyle:.file)).settingsNote()
             if history.failed {
                 Text(l("无法读写历史记录，请检查钥匙串和磁盘权限。", "Cannot read or save history. Check Keychain and disk access."))
                     .foregroundStyle(.orange)
             }
+            if history.audioSkipped { Text(l("最近一次录音超过空间上限，仅保存文字。","Latest recording exceeded the storage limit. Text only.")).foregroundStyle(.orange) }
             if copyFailed { Text(l("复制失败，请重试", "Copy failed. Try again.")).foregroundStyle(.orange) }
             if history.entries.isEmpty {
                 ContentUnavailableView(l("暂无记录", "No history"), systemImage: "clock")
@@ -150,7 +216,7 @@ struct VoiceHistoryView: View {
                         ForEach(days, id: \.self) { day in
                             Text(dayTitle(day)).font(.headline).padding(.top, 5)
                             Divider()
-                            ForEach(history.entries.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { item in
+                            ForEach(filtered.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { item in
                                 entry(item)
                             }
                         }
@@ -159,7 +225,8 @@ struct VoiceHistoryView: View {
             }
         }
         .padding(24).frame(width: 660, height: 510).settingsControls()
-        .onAppear { history.load() }
+        .onAppear { history.trim() }
+        .sheet(item:$detail) { HistoryDetail(model:model,history:history,item:$0) }
         .alert(l("清空全部语音历史记录？", "Clear all voice history?"), isPresented: $clearing) {
             Button(l("取消", "Cancel"), role: .cancel) {}
             Button(l("清空", "Clear"), role: .destructive) { history.clear() }

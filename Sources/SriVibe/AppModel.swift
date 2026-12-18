@@ -28,10 +28,44 @@ final class AppModel: ObservableObject {
     var onDockVisibilityChanged: ((Bool) -> Void)?
     var onAppearanceChanged: ((AppAppearance) -> Void)?
 
-    private let store = ConfigurationStore()
+    private let store: ConfigurationStore
+    private let preferencesStore: UserDefaults
+    private var retentionTask: Task<Void,Never>?
     private let monitor = HIDRemoteMonitor()
     private let executor = ActionExecutor()
-    let voiceHistory = VoiceHistory()
+    let corrections = CorrectionObserver()
+    private let rejectedKey = "voice.rejected.v1"
+    func reject(_ item: DictionaryEntry) {
+        do {
+            var rejected = preferencesStore.stringArray(forKey:rejectedKey) ?? []
+            rejected.append(try vault.digest(item))
+            preferencesStore.set(Array(rejected.suffix(1000)),forKey:rejectedKey)
+            voiceOptions.words.removeAll { $0.id == item.id }
+            if !dictionaryError && voiceOptions.preferences.statistics { metrics.decision(false) }
+        } catch { dictionaryError = true }
+    }
+    func clearLearning() {
+        corrections.stop()
+        voiceOptions.words.removeAll { $0.pending || $0.source == "learned" }
+        preferencesStore.removeObject(forKey:rejectedKey)
+    }
+    func propose(_ item: DictionaryEntry) {
+        guard voiceOptions.preferences.allowsCorrection(in: item.scope ?? ""),
+              let hash = try? vault.digest(item),
+              !(preferencesStore.stringArray(forKey:rejectedKey) ?? []).contains(hash) else { return }
+        pruneCandidates()
+        var words = voiceOptions.words
+        if let i = words.firstIndex(where: { $0.pending && $0.scope == item.scope && $0.term == item.term && $0.aliases == item.aliases }) {
+            words[i].hits = (words[i].hits ?? 1)+1
+            words[i].updated = Date()
+        } else if !VoiceLearning.conflict(item,in:words) { words.append(item) }
+        voiceOptions.words = words
+    }
+    let metrics: VoiceMetrics
+    let vault: DictionaryVault
+    @Published var dictionaryError = false
+    private var migrated = false
+    let voiceHistory: VoiceHistory
     private let smart = VoiceSessionController()
     private var voiceGestures = ButtonGestureEngine()
     private var capturedButtons = Set<RemoteButton>()
@@ -48,11 +82,41 @@ final class AppModel: ObservableObject {
     private var holdTimer: Timer?
     private var workspaceObserver: NSObjectProtocol?
 
-    init() {
-        let loaded = ConfigurationStore().load()
+    init(defaults: UserDefaults = .standard, vault: DictionaryVault = .init(), history: VoiceHistory = .init()) {
+        metrics = VoiceMetrics(defaults)
+        self.vault = vault
+        self.voiceHistory = history
+        preferencesStore = defaults
+        store = ConfigurationStore(defaults:defaults)
+        let loaded = store.load()
         configuration = loaded
         gestureEngine = ButtonGestureEngine(holdThresholdMilliseconds: loaded.holdThresholdMilliseconds, doubleTapIntervalMilliseconds: loaded.doubleTapIntervalMilliseconds ?? 200)
-        smart.onSleep = { [weak self] in self?.cancelRemoteInput() }
+        do {
+            let old = voiceOptions.words
+            let stored = try vault.load(old)
+            migrated = true
+            if !stored.isEmpty {
+                var options = voiceOptions
+                options.words = stored
+                configuration.smartVoice = options
+            }
+            if !old.isEmpty { persist() }
+            pruneCandidates()
+        } catch { dictionaryError = true }
+        voiceHistory.preferences = voiceOptions.preferences
+        if voiceOptions.preferences.days > 0 || voiceOptions.preferences.audio || preferencesStore.bool(forKey:"voice.audio.retained") {
+            voiceHistory.trim()
+        }
+        smart.onSample = { [weak self] sample in
+            if let self, self.voiceOptions.preferences.statistics { self.metrics.add(sample) }
+        }
+        smart.bindings = voiceOptions.preferences.bindings
+        smart.stopObservation = { [weak self] in self?.corrections.stop() }
+        smart.onVerified = { [weak self] field,text in
+            guard let self, self.voiceOptions.preferences.allowsCorrection(in: field.bundle) else { return }
+            self.corrections.start(field,text:text) { [weak self] in self?.propose($0) }
+        }
+        smart.onSleep = { [weak self] in VoiceTranscriptionService.cancelActive(); self?.corrections.stop(); self?.cancelRemoteInput() }
         smart.onIntent = { [weak self] intent in
             guard let self else { return }
             if self.decidingSiri { self.resetVoiceGestures() }
@@ -60,7 +124,13 @@ final class AppModel: ObservableObject {
         }
         smart.onResult = { [weak self] entry in
             guard let self, self.voiceOptions.saveHistory != false else { return }
-            self.voiceHistory.add(entry)
+            var result = entry
+            if !self.voiceOptions.preferences.audio { result.audio = nil }
+            if !self.voiceOptions.preferences.original { result.raw = nil }
+            if result.audio != nil { self.preferencesStore.set(true,forKey:"voice.audio.retained") }
+            self.voiceHistory.add(result)
+            if self.voiceHistory.failed { self.recordDiagnostic("Voice historyWriteFailed") }
+            if result.audio != nil && self.voiceHistory.entries.first?.audio == nil { self.recordDiagnostic("Voice audioNotRetained") }
         }
         smart.log = { [weak self] in self?.recordDiagnostic($0) }
         monitor.captureRawInput = diagnosticInputMode
@@ -169,6 +239,15 @@ final class AppModel: ObservableObject {
     var statusSymbol: String { remoteIsListening ? "appletvremote.gen4.fill" : "appletvremote.gen4" }
 
     func start() {
+        retentionTask?.cancel()
+        retentionTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for:.seconds(3600)) } catch { return }
+                guard let self else { return }
+                self.pruneCandidates()
+                if self.voiceOptions.preferences.days > 0 || self.voiceHistory.audioBytes > 0 { self.voiceHistory.trim() }
+            }
+        }
         refreshPermissions(request: true)
         refreshMicrophonePermission()
         nativeMediaEventSuppressor.start()
@@ -184,6 +263,9 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        retentionTask?.cancel()
+        VoiceTranscriptionService.cancelActive()
+        corrections.stop()
         smart.stop()
         holdTimer?.invalidate()
         cancelRemoteInput()
@@ -440,6 +522,19 @@ final class AppModel: ObservableObject {
         get { configuration.smartVoice ?? VoiceConfiguration() }
         set {
             let old = voiceOptions
+            if old.words != newValue.words {
+                guard migrated else { dictionaryError = true; return }
+                do { try vault.write(newValue.words); dictionaryError = false }
+                catch { dictionaryError = true; return }
+            }
+            voiceHistory.preferences = newValue.preferences
+            if old.preferences.days != newValue.preferences.days || old.preferences.limit != newValue.preferences.limit {
+                voiceHistory.trim()
+            }
+            if old.dictionary != newValue.dictionary || old.words != newValue.words {
+                resetVoiceGestures()
+                smart.cancel()
+            }
             if old.remote != newValue.remote { resetVoiceGestures() }
             if (smart.fromRemote && !newValue.remote) || (!smart.fromRemote && !newValue.keyboard) {
                 smart.cancel()
@@ -448,6 +543,14 @@ final class AppModel: ObservableObject {
                 resetVoiceGestures()
                 smart.cancel()
             }
+            if old.preferences != newValue.preferences || !newValue.enabled {
+                corrections.stop()
+                if old.preferences.search != newValue.preferences.search || old.preferences.assistant != newValue.preferences.assistant ||
+                    old.preferences.original != newValue.preferences.original || old.preferences.audio != newValue.preferences.audio {
+                    resetVoiceGestures(); smart.cancel()
+                }
+            }
+            smart.bindings = newValue.preferences.bindings
             configuration.smartVoice = newValue
             if old.keyboard != newValue.keyboard || old.enabled != newValue.enabled { refreshShortcuts() }
             persist()
@@ -493,6 +596,7 @@ final class AppModel: ObservableObject {
             case .back: intent = .cancel
             case .siri where smart.active: intent = smart.hasResult ? .confirm : .finish
             case .left, .up: intent = smart.translating ? .previousLanguage : nil
+            case .right where smart.hasAssistantAnswer: intent = .start(.edit)
             case .right, .down: intent = smart.translating ? .nextLanguage : nil
             case .center: intent = smart.preview ? .confirm : nil
             default: intent = nil
@@ -602,7 +706,31 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func persist() { store.save(configuration) }
+    private func persist() {
+        var copy = configuration
+        if migrated { copy.smartVoice?.words = [] }
+        store.save(copy)
+    }
+    func pruneCandidates() {
+        let remaining = voiceOptions.words.filter { !$0.pending || ($0.updated ?? .distantPast).timeIntervalSinceNow > -2592000 }
+        if remaining != voiceOptions.words { voiceOptions.words = remaining }
+    }
+    func saveWord(_ word: DictionaryEntry) {
+        var item = word
+        var words = voiceOptions.words
+        words.removeAll { $0.id == item.id }
+        if let index = words.firstIndex(where: { $0.term == item.term && $0.scope == item.scope && !$0.pending }) {
+            let existing = words.remove(at:index)
+            item.id = existing.id
+            item.aliases = Set(existing.variants + item.variants).sorted().joined(separator:", ")
+            item.cloud = existing.cloud
+        }
+        guard !VoiceLearning.conflict(item,in:words) else { return }
+        item.updated = Date()
+        item.source = item.pending ? "learned" : item.source ?? "manual"
+        voiceOptions.words = [item] + words
+        if word.pending && !dictionaryError && voiceOptions.preferences.statistics { metrics.decision(true) }
+    }
 
     func copyDiagnostics() {
         NSPasteboard.general.clearContents()

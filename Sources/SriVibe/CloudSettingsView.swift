@@ -54,8 +54,11 @@ struct CloudProviderCard: View {
                         Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 16)
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    .font(.system(size: 13))
+                    .frame(minHeight: 29)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(SettingsAction(kind: .row))
+                .buttonStyle(.plain)
                 .accessibilityValue(expanded ? localized("已展开", "Expanded") : localized("已折叠", "Collapsed"))
                 Toggle(localized("启用", "Enabled") + " " + provider.title, isOn: $enabled)
                     .labelsHidden().disabled(testing)

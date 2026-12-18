@@ -8,13 +8,15 @@ final class GlobalVoiceShortcutMonitor {
     private var fn = VoiceShortcut()
     private var swallowed = Set<Int>()
     var send: ((VoiceIntent) -> Void)?
+    var bindings = [String:VoiceMode]()
     var active = false
     var translating = false
     var preview = false
+    var canFollowUp = false
 
     func start() -> Bool {
         if tap != nil { return true }
-        let mask = [CGEventType.flagsChanged, .keyDown, .keyUp].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        let mask = [CGEventType.flagsChanged, .keyDown, .keyUp, .otherMouseDown, .otherMouseUp].reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
         // Consume Globe before session-level shortcut handlers see the release.
         let callback: CGEventTapCallBack = { _, type, event, pointer in
             let monitor = Unmanaged<GlobalVoiceShortcutMonitor>.fromOpaque(pointer!).takeUnretainedValue()
@@ -43,6 +45,7 @@ final class GlobalVoiceShortcutMonitor {
         guard let mode else { return }
         if active {
             if mode == .dictate { send?(.finish) }
+            else if mode == .edit && canFollowUp { send?(.start(.edit)) }
         } else { send?(.start(mode)) }
     }
     private func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
@@ -52,6 +55,14 @@ final class GlobalVoiceShortcutMonitor {
             return false
         }
         if event.getIntegerValueField(.eventSourceUnixProcessID) == Int64(ProcessInfo.processInfo.processIdentifier) { return false }
+        if type == .otherMouseDown || type == .otherMouseUp {
+            let button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
+            let id = 1000 + button
+            if type == .otherMouseUp { return swallowed.remove(id) != nil }
+            guard let mode = bindings["mouse.\(button)"] else { return false }
+            if swallowed.insert(id).inserted { send?(active ? .finish : .start(mode)) }
+            return true
+        }
         return consume(type, code: Int(event.getIntegerValueField(.keyboardEventKeycode)), flags: event.flags,
                        repeating: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
     }
@@ -79,6 +90,10 @@ final class GlobalVoiceShortcutMonitor {
         if fn.held {
             guard let mode = fn.chord(code == 49 && !blocked ? .edit : nil) else { return false }
             swallowed.insert(code); fire(mode); return true
+        }
+        let modifiers = flags.intersection([.maskControl,.maskAlternate,.maskCommand,.maskShift])
+        if let mode = bindings["\(modifiers.rawValue).\(code)"] {
+            swallowed.insert(code); send?(active ? .finish : .start(mode)); return true
         }
         guard active, !blocked else { return false }
         let intent: VoiceIntent

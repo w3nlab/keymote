@@ -5,6 +5,12 @@ import SriVibeCore
 @MainActor
 final class VoiceSessionController {
     private let hud = VoiceOverlayController()
+    var assistantService = WebAssistant()
+    var openBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    private var assistantConfig: AppConfiguration?
+    private var previousAnswer: String?
+    var hasAssistantAnswer: Bool { hud.answer != nil }
+    var assistantSources: [AssistantSource] { hud.answer?.sources ?? [] }
     private let keyboard = GlobalVoiceShortcutMonitor()
     private var task: Task<Void, Never>?
     private var expireRecording: Task<Void, Never>?
@@ -21,6 +27,36 @@ final class VoiceSessionController {
     private var primed: (audio: any SpeechRecognizer, task: Task<Void, Error>, input: any VoiceDestination, configuration: AppConfiguration)?
     private var finishPending = false
     private var began = Date()
+    private var started = Date()
+    private var processingStart = Date()
+    private var sample = VoiceSample()
+    var onSample: ((VoiceSample) -> Void)?
+    var onVerified: ((VoiceTarget,String) -> Void)?
+    var stopObservation: (() -> Void)?
+    var bindings: [String:VoiceMode] {
+        get { keyboard.bindings }
+        set { keyboard.bindings = newValue }
+    }
+    private var original: String?
+    private var audioData: Data?
+    private var models = ""
+    private var enhancedProcessor: (any VoiceTextProcessor)?
+    private var enhancedModels = ""
+    private var textModel = ""
+    private var route = ""
+    private func trace(_ code: String) { log?("Voice \(route) \(code)") }
+    private func report(_ outcome: String, failed: Bool = false) {
+        trace(outcome)
+        sample.failed = failed
+        sample.total = max(0, Int(Date().timeIntervalSince(processingStart)*1000))
+        trace("total \(sample.total) ms")
+        if session?.settings.preferences.statistics == true { onSample?(sample) }
+    }
+    private func scoped(_ config: AppConfiguration, _ target: any VoiceDestination) -> AppConfiguration {
+        var copy = config
+        copy.smartVoice = config.smartVoice?.snapshot((target as? VoiceTarget)?.bundle ?? "")
+        return copy
+    }
     private(set) var fromRemote = false
     var active: Bool { session != nil }
     var translating: Bool { keyboard.translating }
@@ -44,6 +80,7 @@ final class VoiceSessionController {
         keyboard.send = { [weak self] intent in
             Task { @MainActor in self?.onIntent?(intent) }
         }
+        hud.followUp = { [weak self] in self?.followUp() }
         hud.send = { [weak self] intent in self?.onIntent?(intent) }
         hud.selectLanguage = { [weak self] index in
             guard let self, let current = self.session, current.mode == .translate,
@@ -71,6 +108,7 @@ final class VoiceSessionController {
     private func update(_ state: VoiceSessionState, _ title: String, text: String = "") {
         session?.state = state
         keyboard.preview = state == .preview || state == .failed
+        keyboard.canFollowUp = state == .preview && hud.answer != nil
         keyboard.translating = state == .recording && session?.mode == .translate
         hud.show(state, title, text: text)
     }
@@ -79,6 +117,8 @@ final class VoiceSessionController {
         guard !active else { return }
         dismiss?.cancel()
         hud.settings = configuration.smartVoice ?? VoiceConfiguration()
+        hud.settings.words = []
+        hud.microphoneFallback = false; hud.asking = false
         hud.chinese = configuration.interfaceLanguage == .chinese
         hud.mode = .dictate
         hud.pin(nil)
@@ -87,6 +127,7 @@ final class VoiceSessionController {
     // Capture the initial syllable while the HID engine distinguishes single, double and hold.
     // Never request permissions speculatively or send data before the mode is resolved.
     func primeRemote(_ configuration: AppConfiguration) {
+        stopObservation?()
         prepareIndicator(configuration)
         guard let settings = configuration.smartVoice,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
@@ -94,7 +135,7 @@ final class VoiceSessionController {
         let input = destination(settings)
         guard !input.secure else { return }
         hud.pin(input.screen)
-        let audio = makeRecognizer(configuration)
+        let audio = makeRecognizer(scoped(configuration,input))
         primed = (audio, Task { try await audio.start() }, input, configuration)
     }
 
@@ -108,22 +149,35 @@ final class VoiceSessionController {
     func handle(_ intent: VoiceIntent, configuration: AppConfiguration, remote: Bool) {
         switch intent {
         case .start(let mode):
+            if mode == .edit && keyboard.canFollowUp { followUp(); return }
             guard !active, let settings = configuration.smartVoice, settings.enabled else { return }
             if let primed, primed.configuration != configuration { clearIndicator() }
             if primed == nil { prepareIndicator(configuration) }
-            let current = VoiceSession(mode: mode, settings: settings)
+            stopObservation?()
+            let input = primed?.input ?? destination(settings)
+            let config = scoped(configuration,input)
+            if mode == .edit && settings.preferences.assistant {
+                assistantConfig = config
+                assistantConfig?.smartVoice?.words = []
+            }
+            let current = VoiceSession(mode: mode, settings: config.smartVoice ?? settings)
+            started = Date(); processingStart = started; sample = VoiceSample()
+            original = nil; audioData = nil; enhancedProcessor = nil; models = ""
+            let bundle = (input as? VoiceTarget)?.bundle.lowercased()
+            sample.category = bundle == "com.superlogical.rex" ? "rex" : bundle == "io.appmakes.otty" ? "otty" : "field"
+            route = String(current.id.uuidString.prefix(8)) + " " + mode.rawValue + " " + sample.category
             session = current
             keyboard.active = true
             hud.mode = mode
             fromRemote = remote
             finishPending = false
-            let input = primed?.input ?? destination(settings)
             target = input
             hud.pin(input.screen)
-            guard !input.secure else { fail(message("无法在密码框输入","Secure field")); return }
+            guard !input.secure else { trace("secure"); fail(message("无法在密码框输入","Secure field")); return }
             startedInField = input.editable || input.terminalPaste
-            if mode == .edit && (!input.editable || input.selected.isEmpty) {
-                fail(message("请先选中可编辑的文字","Select editable text first")); return
+            hud.asking = mode == .edit && settings.preferences.assistant && (!input.editable || input.selected.isEmpty)
+            if mode == .edit && !settings.preferences.assistant && (!input.editable || input.selected.isEmpty) {
+                trace("missingSelection"); fail(message("请先选中可编辑的文字","Select editable text first")); return
             }
             if mode == .translate && current.language.isEmpty {
                 fail(message("请添加翻译语言","Add a language first")); return
@@ -132,18 +186,38 @@ final class VoiceSessionController {
             guard provider.supportsTranscription, configuration.cloudProviders?[provider]?.isReadyForTranscription == true else {
                 fail(message("请在云端模型中配置识别服务","Configure transcription in Cloud models")); return
             }
-            if settings.ai || mode != .dictate {
+            let asr = configuration.cloudProviders?[provider]?.transcriptionModel ?? ""
+            models = provider.rawValue + "/" + asr
+            trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
+            let canBrowse = mode == .edit && settings.preferences.assistant && settings.preferences.search
+            let configuredText = configuration.cloudProviders?[settings.textProvider]
+            let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
+            if ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canBrowse) {
                 guard let cloud = configuration.cloudProviders?[settings.textProvider], cloud.isEnabled,
                       cloud.encryptedAPIKey != nil, !cloud.textModel.isEmpty else {
                     fail(message("请在云端模型中配置文本服务","Configure a text model in Cloud models")); return
                 }
+                let prefix = models + " · " + settings.textProvider.rawValue + "/"
+                textModel = cloud.textModel
+                models = prefix + textModel
                 processor = makeProcessor(settings.textProvider, cloud)
+                if let name = settings.preferences.enhanced[settings.textProvider], !name.isEmpty {
+                    var other = cloud; other.textModel = name
+                    enhancedProcessor = makeProcessor(settings.textProvider,other)
+                    enhancedModels = prefix + name
+                }
             }
+            if input.terminalPaste { input.beginTerminalCheck() }
             let pending = primed
             primed = nil
             pendingStart = pending?.task
-            let audio = pending?.audio ?? makeRecognizer(configuration)
+            let audio = pending?.audio ?? makeRecognizer(config)
             recognizer = audio
+            (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
+                guard let self, self.session?.id == current.id else { return }
+                self.trace("deviceChanged")
+                self.fail(self.message("音频设备已切换，请重新录音","Audio device changed. Record again."))
+            }
             task = Task {
                 do {
                     if let pending { try await pending.task.value }
@@ -180,13 +254,16 @@ final class VoiceSessionController {
 
     private func recording() {
         let title = session?.mode == .translate ? session?.language ?? "" : message("正在听","Listening")
+        let fallback = (recognizer as? VoiceTranscriptionService)?.fallback == true
+        hud.microphoneFallback = fallback
         update(.recording, title)
     }
     private func finish() {
         guard let recognizer, let id = session?.id else { return }
         expireRecording?.cancel()
         hud.retry = nil
-        began = Date()
+        if sample.recording == 0 { sample.recording = Int(Date().timeIntervalSince(started)*1000) }
+        began = Date(); processingStart = began
         update(.recognizing, message("正在识别…","Transcribing…"))
         task = Task {
             do {
@@ -194,6 +271,7 @@ final class VoiceSessionController {
                 guard session?.id == id else { return }
                 self.recognizer = nil
                 elapsed("ASR")
+                original = transcript.text; audioData = transcript.audio
                 process(transcript.text)
             } catch {
                 guard session?.id == id else { return }
@@ -217,36 +295,106 @@ final class VoiceSessionController {
         hud.retry?()
     }
     private func elapsed(_ phase: String) {
-        log?("Voice \(phase) \(Int(Date().timeIntervalSince(began)*1000)) ms")
+        let ms = Int(Date().timeIntervalSince(began)*1000)
+        if phase == "ASR" { sample.asr = ms } else if phase == "AI" { sample.ai = ms } else { sample.write = ms }
+        trace("\(phase) \(ms) ms")
         began = Date()
     }
-    private func process(_ text: String) {
+    private func process(_ text: String, choice:Bool? = nil) {
         guard let current = session, let target else { return }
         hud.retry = nil
-        guard let processor else { insert(text); return }
-        // Keep surrounding text locally for focus validation, never as replacement material.
+        let prefs = current.settings.preferences
+        if let enhancedProcessor, prefs.quality == "enhanced" || (prefs.quality == "auto" && (current.mode != .dictate || text.count >= 120)) {
+            self.processor = enhancedProcessor; models = enhancedModels
+            textModel = prefs.enhanced[current.settings.textProvider] ?? textModel
+        }
+        if self.processor == nil && current.mode == .dictate { insert(text); return }
+        // Only ordinary cursor dictation can receive bounded, revalidated context.
         let replacing = startedInField && !target.selected.isEmpty
-        let request = TextProcessingRequest(mode: current.mode, transcript: text,
+        let canAsk = current.mode == .edit && prefs.assistant
+        let engine = prefs.browserEngine ?? "google"
+        let intent = canAsk ? AssistantIntent.parse(text,engine:engine) : .answer
+        let explicitEdit = replacing && previousAnswer == nil && (VoicePolicy.explicitEdit(text)
+            || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
+                text.trimmingCharacters(in:CharacterSet(charactersIn:" 。."))))
+        if canAsk && replacing && choice == nil && previousAnswer == nil && VoicePolicy.ambiguous(text) {
+            hud.chooseAction = { [weak self] answer in
+                self?.hud.chooseAction = nil
+                self?.process(text,choice:answer)
+            }
+            update(.preview,message("请选择操作","Choose an action"),text:text)
+            return
+        }
+        let asking = canAsk && (choice ?? (previousAnswer != nil || (!explicitEdit &&
+            (intent != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
+        if asking, case .browse(let url) = intent {
+            guard prefs.search else { fail(AssistantProblem.disabled.localizedDescription); return }
+            guard !Task.isCancelled, openBrowser(url) else { fail(AssistantProblem.openFailed.localizedDescription); return }
+            report("browserOpened")
+            done(message("已打开浏览器","Browser opened"))
+            return
+        }
+        var request = TextProcessingRequest(mode: current.mode, transcript: text,
             targetLanguage: current.mode == .translate ? current.language : nil,
-            selectedText: current.mode == .edit ? target.selected : nil,
+            selectedText: current.mode == .edit && previousAnswer == nil && !target.terminalPaste ? target.selected : nil,
             style: target.scene, subject: target.subject,
-            dictionary: current.settings.terms, tone: target.tone, replacingSelection: replacing)
+            dictionary: asking ? [] : current.settings.terms, tone: target.tone, replacingSelection: replacing,
+            formatting: current.settings.formatting ?? .automatic)
+        request.assistant = asking
+        if asking { request.previousAnswer = previousAnswer }
+        if current.mode == .dictate && !replacing {
+            if prefs.suggest, let field = target as? VoiceTarget {
+                request.preference = prefs.preferences[field.bundle]?.pinned
+            }
+            if target.editable && !target.terminalPaste && !target.secure {
+                request.context = target.sharedContext()
+                if let before = request.context?["before"] {
+                    request.nextNumber = VoicePolicy.number(before)
+                }
+            }
+        }
+        trace("AI " + VoicePolicy.safeModel(textModel,provider:current.settings.textProvider,kind:.text))
         let title = switch current.mode {
         case .dictate: message("正在整理…","Polishing…")
-        case .edit: message("正在修改…","Editing…")
+        case .edit: asking ? message("助手处理中…","Thinking…") : message("正在修改…","Editing…")
         case .translate: message("正在翻译…","Translating…")
         }
-        update(.processing, title)
+        let searching = asking && intent != .answer
+        update(.processing, searching ? message("正在联网查询…","Searching…") : title)
+        let processor = self.processor
         task = Task {
             do {
-                let output = try await processor.process(request)
+                if asking {
+                    var cloud = assistantConfig?.cloudProviders?[.openAI]
+                    if current.settings.textProvider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
+                    let answer = try await assistantService.respond(request,intent:intent,enabled:prefs.search,
+                        openAI:cloud,processor:processor,autoSearch:current.settings.textProvider == .openAI,engine:engine)
+                    try Task.checkCancellation()
+                    guard session?.id == current.id else { return }
+                    elapsed("AI")
+                    hud.answer = answer
+                    if target.editable && !replacing && !target.terminalPaste {
+                        offerDraft(answer.text,sessionID:current.id)
+                    }
+                    update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : message("联网回答","Web answer"),text:answer.text)
+                    report(answer.sources.isEmpty ? "assistantCard" : "webAnswer")
+                    return
+                }
+                guard let processor else { throw CloudModelError.notConfigured(current.settings.textProvider) }
+                let generated = try await processor.process(request)
                 guard session?.id == current.id else { return }
+                let changedLanguage = VoiceLanguageGuard.changedLanguage(generated, request: request)
+                if changedLanguage { trace("AI languageFallback") }
+                var output = VoiceFormattingResult.resolve(changedLanguage ? text : generated, for: request)
                 elapsed("AI")
+                if current.mode == .dictate { output = VoiceLearning.apply(output,settings:current.settings) }
                 let fragment: String?
-                if replacing {
+                if VoicePolicy.echoes(output,transcript:text,context:request.context) {
+                    fragment = nil
+                } else if replacing {
                     fragment = VoiceInsertion.replacingSelection(output, transcript: text,
                         selected: target.selected, before: target.before, after: target.after)
-                } else if startedInField && current.settings.context {
+                } else if startedInField && (current.settings.context || request.context != nil) {
                     fragment = VoiceInsertion.atCursor(output, transcript: text,
                         before: target.before, after: target.after)
                 } else {
@@ -255,12 +403,19 @@ final class VoiceSessionController {
                 if let fragment {
                     insert(fragment)
                 } else {
+                    report("echoBlocked")
                     update(.preview, message("结果可能包含原文，请检查后复制",
                         "Result may include original text. Review before copying."), text: output)
                 }
             } catch {
                 guard session?.id == current.id else { return }
-                setRetry(text)
+                if asking {
+                    let reason = failure(error,stage:"Assistant",label:message("助手","Assistant"))
+                    if !(error is AssistantProblem) { setRetry(text,choice:choice) }
+                    update(.failed,reason,text:text)
+                    return
+                }
+                setRetry(text,choice:choice)
                 let label = switch current.mode {
                 case .dictate: message("AI 整理", "Polishing")
                 case .translate: message("翻译", "Translation")
@@ -272,14 +427,58 @@ final class VoiceSessionController {
         }
     }
 
-    private func setRetry(_ text: String) {
-        hud.retry = { [weak self] in self?.process(text) }
+    // Follow-ups reuse the original verified target. They never recapture a later selection.
+    func followUp() {
+        guard let config = assistantConfig, let answer = hud.answer, let question = original,
+              let current = session, current.state == .preview else { return }
+        previousAnswer = answer.followUpContext(question:question)
+        hud.answer = nil; hud.insertDraft = nil; hud.asking = true
+        original = nil; audioData = nil; finishPending = false
+        sample = VoiceSample(category:sample.category)
+        started = Date(); processingStart = started
+        let audio = makeRecognizer(config)
+        recognizer = audio
+        update(.preparing,message("准备追问…","Follow up…"))
+        (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
+            guard let self, self.session?.id == current.id else { return }
+            self.fail(VoiceTranscriptionError.deviceChanged.localizedDescription)
+        }
+        task = Task {
+            do {
+                try await audio.start()
+                guard !Task.isCancelled, session?.id == current.id else { audio.cancel(); return }
+                recording()
+                if finishPending { finish() }
+            } catch {
+                guard session?.id == current.id else { return }
+                audio.cancel(); fail(explain(error))
+            }
+        }
     }
 
-    private func remember(_ text: String, for current: VoiceSession) {
+    private func offerDraft(_ text: String, sessionID: UUID) {
+        hud.insertDraft = { [weak self] in
+            guard let self, self.session?.id == sessionID, self.session?.state == .preview,
+                  self.hud.insertDraft != nil else { return }
+            self.hud.insertDraft = nil; self.hud.answer = nil
+            self.began = Date()
+            self.insert(text)
+        }
+    }
+
+    private func setRetry(_ text: String,choice:Bool?) {
+        hud.retry = { [weak self] in self?.began = Date(); self?.process(text,choice:choice) }
+    }
+
+    private func remember(_ text: String, for current: VoiceSession, outcome: String) {
+        report(outcome,failed:outcome == "attempted" || outcome == "unsafe")
         guard current.settings.saveHistory != false else { return }
         onResult?(.init(id: current.id, date: Date(), mode: current.mode,
-                        language: current.mode == .translate ? current.language : nil, text: text))
+                        language: current.mode == .translate ? current.language : nil, text: text,
+                        version: 2, raw: current.settings.preferences.original ? original : nil,
+                        app: (target as? VoiceTarget)?.bundle, scene: target?.scene, models: models,
+                        format: current.settings.formatting ?? .automatic, delivery: outcome,
+                        audio: current.settings.preferences.audio ? audioData : nil))
     }
 
     private func insert(_ text: String) {
@@ -288,21 +487,25 @@ final class VoiceSessionController {
         guard startedInField else {
             let title = current.mode == .translate ? message("翻译完成", "Translation ready") : message("听写完成", "Dictation ready")
             update(.preview, title, text: text)
-            remember(text, for: current)
-            return
-        }
-        if target.terminalPaste && !TerminalPaste.safeLine(text) {
-            update(.preview, message("包含换行或控制字符，请检查后复制", "Review line breaks or control characters before copying"), text: text)
-            remember(text, for: current)
+            remember(text, for: current, outcome:"noField")
             return
         }
         update(.inserting, message("正在输入…","Inserting…"))
         task = Task {
             guard !Task.isCancelled, session?.id == current.id else { return }
-            let outcome = await target.insert(text, settings: current.settings)
+            let outcome = await target.checkedInsert(text, settings: current.settings)
             guard session?.id == current.id else { return }
             elapsed("Insertion")
+            if case .reviewTerminal = outcome, let field = target as? VoiceTarget { trace(field.terminalReason) }
+            if case .unsafe = outcome { trace("destinationChangedOrUnavailable") }
+            remember(text, for: current, outcome:String(describing:outcome))
+            if case .verified = outcome, current.mode == .dictate,
+               let field = target as? VoiceTarget, current.settings.preferences.allowsCorrection(in: field.bundle) {
+                onVerified?(field,text)
+            }
             switch outcome {
+            case .reviewTerminal:
+                update(.preview, message("未能确认 TUI 输入区，请检查后复制", "TUI input not confirmed. Review before copying."), text: text)
             case .pasteSent: done(message("已发出粘贴操作","Paste sent"))
             case .verified: done(message("已输入","Inserted"))
             case .attempted:
@@ -311,7 +514,6 @@ final class VoiceSessionController {
             case .unsafe: update(.preview, message("输入位置已变化或无法写入", "Destination changed or unavailable"), text: text)
             }
             // Keychain access must never move focus before the insertion check.
-            remember(text, for: current)
         }
     }
 
@@ -324,11 +526,18 @@ final class VoiceSessionController {
             default: break
             }
         }
-        log?("Voice \(stage) failed\(code) \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+        if case VoiceTranscriptionError.unexpectedLanguage = error { code = " language mismatch" }
+        let duration = Int(Date().timeIntervalSince(began)*1000)
+        if stage == "ASR" { sample.asr = duration } else { sample.ai = duration }
+        report(stage + "Failed", failed:true)
+        trace("\(stage) failed\(code) \(Int(Date().timeIntervalSince(began) * 1000)) ms")
         return label + " · " + explain(error)
     }
 
     private func explain(_ error: Error) -> String {
+        if case VoiceTranscriptionError.unexpectedLanguage = error {
+            return message("识别语言与中文设置不符", "Transcription does not match Chinese input")
+        }
         if let cloud = error as? CloudModelError {
             switch cloud {
             case .http(401), .http(403): return message("请检查密钥和模型访问权限", "Check key and model access")
@@ -346,6 +555,7 @@ final class VoiceSessionController {
     }
 
     private func fail(_ reason: String) {
+        if !sample.failed { report("preflightFailed", failed:true) }
         clearIndicator()
         update(.failed, reason)
     }
@@ -361,6 +571,8 @@ final class VoiceSessionController {
     }
     private func done(_ title: String, cancelled: Bool = false) {
         expireRecording?.cancel(); expireRecording = nil
+        hud.answer = nil; previousAnswer = nil; assistantConfig = nil; textModel = ""
+        original = nil; audioData = nil; enhancedProcessor = nil; hud.insertDraft = nil; hud.chooseAction = nil
         hud.retry = nil
         update(cancelled ? .cancelled : .completed, title)
         session = nil; task = nil; pendingStart = nil; processor = nil; target = nil; recognizer = nil

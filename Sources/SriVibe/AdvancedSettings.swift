@@ -1,0 +1,240 @@
+import SriVibeCore
+import SwiftUI
+
+struct AdvancedSettings: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var metrics: VoiceMetrics
+    @State private var inputs = VoiceAudio.inputs
+    @State private var test: VoiceTranscriptionService?
+    @State private var task: Task<Void, Never>?
+    @State private var meter = 0.0
+    @State private var error = ""
+    @State private var mode = VoiceMode.dictate
+    @State private var trigger = "mouse.2"
+    private var prefs: Binding<AdvancedVoice> { $model.voiceOptions.preferences }
+    private var values: AdvancedVoice { model.voiceOptions.preferences }
+    private var provider: CloudProvider { model.voiceOptions.textProvider }
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+    private var keys: [String] {
+        ["mouse.2", "mouse.3", "mouse.4"]
+            + [
+                CGEventFlags([.maskControl, .maskAlternate]), CGEventFlags([.maskCommand, .maskShift, .maskAlternate]),
+            ].flatMap { flags in
+                [2, 9, 17, 14, 1, 38, 40, 46].map { "\(flags.rawValue).\($0)" }
+            }
+    }
+    private func keyLabel(_ key: String) -> String {
+        if key.hasPrefix("mouse.") { return l("鼠标键 ", "Mouse button ") + String((Int(key.suffix(1)) ?? 2) + 1) }
+        let codes = [2: "D", 9: "V", 17: "T", 14: "E", 1: "S", 38: "J", 40: "K", 46: "M"]
+        let text = key.hasPrefix("\(CGEventFlags([.maskControl,.maskAlternate]).rawValue).") ? "⌃⌥" : "⌥⇧⌘"
+        return text + (codes[Int(key.split(separator: ".").last ?? "") ?? -1] ?? key)
+    }
+    private var shortcuts: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(l("附加快捷键", "Additional shortcuts")).font(.headline)
+            HStack {
+                Picker("", selection: $mode) {
+                    Text(l("听写", "Dictation")).tag(VoiceMode.dictate)
+                    Text(l("翻译", "Translate")).tag(VoiceMode.translate)
+                    Text(l("修改", "Edit")).tag(VoiceMode.edit)
+                }.labelsHidden()
+                Picker("", selection: $trigger) { ForEach(keys, id: \.self) { Text(keyLabel($0)).tag($0) } }
+                    .labelsHidden()
+                Button(values.bindings[trigger] == nil ? l("添加", "Add") : l("已占用", "Bound")) {
+                    model.voiceOptions.preferences.bindings[trigger] = mode
+                }.disabled(values.bindings[trigger] != nil)
+                Button(l("恢复默认", "Reset")) { model.voiceOptions.preferences.bindings = [:] }
+            }
+            ForEach(values.bindings.keys.sorted(), id: \.self) { key in
+                HStack {
+                    Text(keyLabel(key) + "   " + (values.bindings[key]?.rawValue ?? ""))
+                    Spacer()
+                    Button(l("移除", "Remove")) { model.voiceOptions.preferences.bindings[key] = nil }
+                }
+            }
+            Text(
+                l(
+                    "沿用 Fn 组合键。附加键再次按下结束录音。请避开其他应用的快捷键。",
+                    "Fn gestures stay active. Press again to stop. Avoid other apps’ shortcuts.")
+            ).settingsNote()
+        }
+    }
+    private func stopTest() {
+        task?.cancel()
+        task = nil
+        test?.onInterruption = nil
+        test?.cancel()
+        test = nil
+        meter = 0
+    }
+    private func toggleTest() {
+        if test != nil {
+            stopTest()
+            return
+        }
+        error = ""
+        let service = VoiceTranscriptionService(model.configuration, metering: true)
+        test = service
+        service.onInterruption = {
+            error = l("设备已切换，请重新测试", "Audio device changed. Test again.")
+            stopTest()
+        }
+        task = Task {
+            do {
+                try await service.start()
+                if service.fallback { error = l("已切回默认设备", "Using default device") }
+                for _ in 0..<150 {
+                    try await Task.sleep(for: .milliseconds(100))
+                    meter = service.level
+                }
+            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            service.cancel()
+            if test === service { stopTest() }
+        }
+    }
+    private var audio: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Picker(l("麦克风", "Microphone"), selection: prefs.microphone) {
+                    Text(l("系统默认", "System default")).tag("")
+                    ForEach(inputs) { Text($0.name).tag($0.id) }
+                    if !values.microphone.isEmpty && !inputs.contains(where: { $0.id == values.microphone }) {
+                        Text(l("离线，回退为默认设备", "Offline · default fallback")).tag(values.microphone)
+                    }
+                }.disabled(test != nil)
+                Button(l("刷新", "Refresh")) { inputs = VoiceAudio.inputs }
+                Button(test == nil ? l("测试电平", "Test level") : l("停止", "Stop"), action: toggleTest)
+            }
+            if test != nil { ProgressView(value: meter) }
+            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            Toggle(l("录音提示音", "Recording sounds"), isOn: prefs.sound)
+            Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
+        }.onDisappear { stopTest() }
+    }
+    private var quality: some View {
+        let config = model.cloudConfiguration(for: provider)
+        let enhanced = values.enhanced[provider] ?? config.textModel
+        let quick = !model.voiceOptions.ai || values.quality == "quick"
+        return VStack(alignment: .leading, spacing: 10) {
+            Picker(l("质量", "Quality"), selection: prefs.quality) {
+                Text(l("快速", "Quick")).tag("quick")
+                Text(l("标准", "Standard")).tag("standard")
+                Text(l("增强", "Enhanced")).tag("enhanced")
+                Text(l("自动", "Automatic")).tag("auto")
+            }.pickerStyle(.segmented)
+            if ["enhanced", "auto"].contains(values.quality) {
+                Picker(
+                    l("增强模型", "Enhanced model"),
+                    selection: Binding(
+                        get: { enhanced }, set: { model.voiceOptions.preferences.enhanced[provider] = $0 })
+                ) {
+                    ForEach(provider.modelChoices(.text, saved: config), id: \.self) { Text($0).tag($0) }
+                }
+            }
+            Text(
+                l("听写预计 ", "Dictation requests ")
+                    + (quick ? "1" : "2 · " + (values.quality == "enhanced" ? enhanced : config.textModel))
+                    + l(
+                        "，修改和翻译 2 次。自动档对 120 字以上听写、修改和翻译使用增强模型。",
+                        " · Edit and translation use 2. Auto enhances dictation of 120+ characters, edits and translations."
+                    )
+            ).settingsNote()
+        }
+    }
+    private func allowlist(_ list: Binding<Set<String>>) -> some View {
+        VStack(alignment: .leading) {
+            ForEach(list.wrappedValue.sorted(), id: \.self) { id in
+                HStack {
+                    Text(id)
+                    Spacer()
+                    Button(l("移除", "Remove")) { list.wrappedValue.remove(id) }
+                }
+            }
+            Button(l("允许应用…", "Allow app…")) {
+                if let app = model.chooseProfileApplication(), WritingContext.detect(app.identifier) != .terminal {
+                    list.wrappedValue.insert(app.identifier)
+                }
+            }
+        }
+    }
+    private var learning: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(l("本机纠错学习", "Local correction suggestions"), isOn: prefs.learn)
+            Text(
+                l(
+                    "仅在本机观察已核验的听写片段，最长 30 秒。跳过密码框和终端。候选词保留 30 天，需人工确认。",
+                    "Observe verified dictation locally for up to 30 seconds. Excludes secure fields and terminals. Review candidates within 30 days.")
+            ).settingsNote()
+            if values.learn {
+                Picker(l("学习范围", "Learning scope"), selection: Binding(
+                    get: { values.learnAllApps != false },
+                    set: { model.voiceOptions.preferences.learnAllApps = $0 }
+                )) {
+                    Text(l("全部应用", "All apps")).tag(true)
+                    Text(l("指定应用", "Selected apps")).tag(false)
+                }.fixedSize()
+                if values.learnAllApps == false { allowlist(prefs.apps) }
+            }
+            Divider()
+            Toggle(l("从确认保存的历史修订学习风格", "Suggest style from confirmed history revisions"), isOn: prefs.suggest)
+            ForEach(values.preferences.keys.sorted(), id: \.self) { id in
+                if let evidence = values.preferences[id] {
+                    HStack {
+                        Text(id + " ×\(evidence.samples)")
+                        if let hint = evidence.suggestion, !hint.isEmpty {
+                            Text(hint)
+                            Button(evidence.pinned == nil ? l("固定", "Pin") : l("撤销", "Undo")) {
+                                model.voiceOptions.preferences.preferences[id]?.pinned =
+                                    evidence.pinned == nil ? hint : nil
+                            }
+                        }
+                        Spacer()
+                        Button(l("重置", "Reset")) { model.voiceOptions.preferences.preferences[id] = nil }
+                    }
+                }
+            }
+        }
+    }
+    private var stats: some View {
+        let items = metrics.samples
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Toggle(l("本机统计 · 最近 500 次", "Local metrics · last 500"), isOn: prefs.statistics)
+                Spacer()
+                Button(l("清空统计", "Clear metrics")) { metrics.clear() }
+            }
+            if !items.isEmpty {
+                Text(
+                    "\(items.count) · \(items.reduce(0) { $0+$1.recording }/1000)s · " + l("失败", "Failed")
+                        + " \(items.filter(\.failed).count*100/items.count)%")
+                Text(l("耗时 P50 / P95 毫秒 · 识别、整理、写入、总计", "P50 / P95 ms · ASR, AI, insertion, total")).settingsNote()
+                ForEach(["field", "rex", "otty"], id: \.self) { group in
+                    let subset = items.filter { $0.category == group }
+                    Text(
+                        group + "    "
+                            + [\VoiceSample.asr, \.ai, \.write, \.total].map { VoiceMetrics.times(subset, $0) }.joined(
+                                separator: "    ")
+                    ).monospacedDigit()
+                }
+            }
+            if metrics.reviewed > 0 {
+                Text(
+                    l("纠错采用率", "Correction acceptance")
+                        + " \(metrics.approved*100/metrics.reviewed)% · \(metrics.approved) / \(metrics.reviewed)")
+            }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            quality
+            Divider()
+            audio
+            Divider()
+            shortcuts
+            Divider()
+            learning
+            Divider()
+            stats
+        }
+    }
+}

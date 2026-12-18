@@ -26,6 +26,12 @@ final class VoiceOverlayController: ObservableObject {
     var chinese = false
     var send: ((VoiceIntent) -> Void)?
     var selectLanguage: ((Int) -> Void)?
+    @Published var microphoneFallback = false
+    @Published var asking = false
+    var chooseAction: ((Bool) -> Void)?
+    @Published var answer: AssistantAnswer?
+    var followUp: (() -> Void)?
+    var insertDraft: (() -> Void)?
     var retry: (() -> Void)?
     private var screenNumber: AnyHashable?
     private var tick: Timer?
@@ -33,7 +39,7 @@ final class VoiceOverlayController: ObservableObject {
     private var size = CGSize.zero
     private var nextMove = Date()
     var volume: (() -> Double)?
-    private lazy var panel: NSPanel = {
+    private(set) lazy var panel: NSPanel = {
         let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
@@ -89,9 +95,9 @@ final class VoiceOverlayController: ObservableObject {
         state = phase
         title = message
         result = text
-        guard expanded || (settings.hud && (phase != .completed || settings.success)) else { hide(); return }
         if expanded {
-            size = CGSize(width: 380, height: text.isEmpty ? 108 : 202)
+            size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : 202) :
+                CGSize(width: 490, height: answer?.sources.isEmpty == false ? 376 : 292)
         } else if phase == .recording {
             if mode == .translate {
                 let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
@@ -131,10 +137,8 @@ final class VoiceOverlayController: ObservableObject {
         guard state == .recording else { return }
         let elapsed = Int(Date().timeIntervalSince(start))
         if seconds != elapsed { seconds = elapsed }
-        if settings.waveform {
-            let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
-            levels = Array(levels.dropFirst()) + [value]
-        }
+        let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
+        levels = Array(levels.dropFirst()) + [value]
     }
 
     func hide() {
@@ -200,7 +204,7 @@ private struct RecordingBar: View {
                 .padding(.horizontal, 10).frame(height: 28)
                 .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
             } else if hud.mode == .edit {
-                Label(hud.chinese ? "修改选区" : "Edit selection", systemImage: "pencil")
+                Label(hud.asking ? (hud.chinese ? "助手" : "Assistant") : (hud.chinese ? "修改选区" : "Edit selection"), systemImage: "pencil")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 8).frame(height: 28)
                     .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
@@ -208,18 +212,18 @@ private struct RecordingBar: View {
             HStack(spacing: 0) {
                 action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
                 Group {
-                    if hud.settings.timer && (hovering || !hud.settings.waveform) {
+                    if hud.microphoneFallback && hud.seconds < 3 {
+                        Text(hud.chinese ? "默认麦" : "Default").font(.caption2).foregroundStyle(.orange)
+                    } else if hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                    } else if hud.settings.waveform {
+                    } else {
                         HStack(spacing: 2) {
                             ForEach(hud.levels.indices, id: \.self) { i in
                                 let weight = 1 - abs(Double(i) - 4.5) / 6
                                 Capsule().frame(width: 2, height: 2 + 14 * weight * hud.levels[i])
                             }
                         }
-                    } else {
-                        Image(systemName: "mic.fill")
                     }
                 }
                 .frame(width: 48, height: 24)
@@ -268,20 +272,37 @@ struct VoiceOverlayView: View {
             }
             if !hud.result.isEmpty {
                 ScrollView {
+                    if let answer = hud.answer {
+                        AssistantAnswerView(answer:answer,chinese:hud.chinese).padding(10)
+                            .id(hud.result)
+                    } else {
                     Text(hud.result).font(.body).lineSpacing(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(10)
+                    }
                 }
                 .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
             }
             HStack {
-                if hud.state == .preview && hud.settings.remote {
+                if let answer = hud.answer {
+                    Button(hud.chinese ? "追问" : "Follow up") { hud.followUp?() }
+                        .help(hud.chinese ? "Fn + 空格或遥控器右键。附带上一轮问答。" : "Fn + Space or Remote Right. Includes the previous exchange.")
+                    if let url = answer.browser {
+                        Link(hud.chinese ? "浏览器打开" : "Browser",destination:url)
+                            .help(url.host ?? "")
+                    }
+                } else if hud.state == .preview && hud.settings.remote && hud.insertDraft == nil && hud.chooseAction == nil {
                     Text(hud.chinese ? "Siri 键复制 · 返回键关闭" : "Siri copies · Back closes")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button((hud.chinese ? "关闭" : "Close") + (hud.settings.keyboard ? " Esc" : "")) { hud.send?(.cancel) }
+                if let choice = hud.chooseAction {
+                    Button(hud.chinese ? "提问" : "Ask") { choice(true) }
+                    Button(hud.chinese ? "修改选区" : "Edit") { choice(false) }
+                }
+                if let action = hud.insertDraft { Button(hud.chinese ? "插入" : "Insert",action:action) }
                 if let retry = hud.retry { Button(hud.chinese ? "重试" : "Retry", action: retry) }
                 if !hud.result.isEmpty {
                     Button((hud.chinese ? "复制" : "Copy") + (hud.settings.keyboard ? " ↵" : "")) { hud.send?(.confirm) }

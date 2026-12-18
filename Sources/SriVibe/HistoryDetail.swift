@@ -1,0 +1,187 @@
+import SriVibeCore
+import SwiftUI
+
+struct HistoryDetail: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject var history: VoiceHistory
+    @State var item: VoiceHistory.Entry
+    @State private var draft = ""
+    @State private var provider = CloudProvider.openAI
+    @State private var name = ""
+    @State private var format = VoiceFormatting.automatic
+    @State private var term: DictionaryEntry?
+    @State private var status = ""
+    @State private var task: Task<Void, Never>?
+    @State private var busy = false
+    @Environment(\.dismiss) private var dismiss
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+    private var audioProvider: CloudProvider { model.cloudTranscriptionProvider }
+    private var choices: [String] { provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider)) }
+    private func run(audio: Bool) {
+        busy = true
+        status = ""
+        task = Task {
+            defer { busy = false }
+            do {
+                let result: String
+                if audio, let data = item.audio {
+                    let lang = model.configuration.speechRecognitionLanguage?.languageCode
+                    result = try await CloudModelGateway().transcribe(
+                        audio: data, provider: audioProvider,
+                        configuration: model.cloudConfiguration(for: audioProvider), languageCode: lang
+                    ).text
+                    if VoiceLanguageGuard.mismatchedTranscript(result, language: lang) {
+                        throw VoiceTranscriptionError.unexpectedLanguage
+                    }
+                } else {
+                    var config = model.cloudConfiguration(for: provider)
+                    config.textModel = name
+                    let request = TextProcessingRequest(
+                        mode: .dictate, transcript: item.source, targetLanguage: nil,
+                        selectedText: nil, style: item.scene ?? .general, subject: false, dictionary: [],
+                        formatting: format)
+                    let generated = try await CloudTextProcessor(provider: provider, configuration: config).process(
+                        request)
+                    guard !VoiceLanguageGuard.changedLanguage(generated, request: request) else {
+                        throw VoiceTranscriptionError.unexpectedLanguage
+                    }
+                    result = VoiceFormattingResult.resolve(generated, for: request)
+                }
+                try Task.checkCancellation()
+                draft = result
+                status = l("已生成预览，确认后保存", "Preview ready. Save to confirm.")
+            } catch { status = error.localizedDescription }
+        }
+    }
+    private func commit(undo: Bool) {
+        var next = item
+        next.text = undo ? item.previous ?? item.text : draft
+        next.previous = undo ? nil : item.text
+        next.version = (item.version ?? 1) + 1
+        let learn = !undo && model.voiceOptions.preferences.suggest && item.feedback != true && item.app != nil
+        if learn { next.feedback = true }
+        history.replace(next)
+        guard !history.failed, history.entries.contains(next) else {
+            status = l("无法保存", "Save failed")
+            return
+        }
+        item = next
+        draft = next.text
+        if learn, let app = item.app { model.voiceOptions.preferences.preferences[app, default: .init()].add(draft) }
+    }
+    private func difference(_ lhs: String, _ rhs: String) -> (String, String) {
+        let prefix = zip(lhs, rhs).prefix { $0 == $1 }.count
+        let a = lhs.dropFirst(prefix)
+        let b = rhs.dropFirst(prefix)
+        let suffix = zip(a.reversed(), b.reversed()).prefix { $0 == $1 }.count
+        return (String(a.dropLast(suffix)), String(b.dropLast(suffix)))
+    }
+    private func highlight(_ lhs: String, _ rhs: String) -> Text {
+        let prefix = zip(lhs, rhs).prefix { $0 == $1 }.count
+        let delta = difference(lhs, rhs).1
+        return Text(String(rhs.prefix(prefix))) + Text(delta).bold().foregroundColor(.accentColor)
+            + Text(String(rhs.dropFirst(prefix + delta.count)))
+    }
+    private func learn() {
+        let base = draft == item.text ? item.raw ?? item.text : item.text
+        let delta = difference(base, draft)
+        var word = VoiceLearning.correction(base, draft) ?? DictionaryEntry()
+        if word.term.isEmpty {
+            word.term = delta.1
+            word.aliases = delta.0
+        }
+        word.cloud = false
+        word.source = "manual"
+        word.hits = nil
+        term = word
+    }
+    private func download(_ data: Data) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Keymote.wav"
+        if panel.runModal() == .OK, let url = panel.url {
+            do { try data.write(to: url, options: .atomic) } catch { status = error.localizedDescription }
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(l("对照与纠正", "Compare and correct")).font(.title2.bold())
+                Spacer()
+                Button(l("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(
+                        [
+                            item.app, item.scene?.rawValue, item.format?.rawValue, item.delivery, item.models,
+                            "v\(item.version ?? 1)",
+                        ].compactMap { $0 }.joined(separator: " · ")
+                    ).settingsNote()
+                    if let raw = item.raw {
+                        Text(l("原始转写", "Transcript")).bold()
+                        highlight(item.text, raw).textSelection(.enabled)
+                    } else {
+                        Text(l("仅有整理结果", "Result only")).settingsNote()
+                    }
+                    Text(l("已保存结果", "Saved result")).bold()
+                    highlight(item.raw ?? item.text, item.text).textSelection(.enabled)
+                    TextEditor(text: $draft).frame(minHeight: 96).fieldBorder()
+                    if draft != item.text { highlight(item.text, draft).textSelection(.enabled) }
+                    HStack {
+                        Button(l("复制", "Copy")) { _ = VoiceHistory.copy(draft) }
+                        Button(l("纠正并学习…", "Learn correction…"), action: learn)
+                        Button(l("保存版本", "Save version")) { commit(undo: false) }.disabled(
+                            draft.isEmpty || draft == item.text || busy)
+                        if item.previous != nil { Button(l("撤销", "Undo")) { commit(undo: true) } }
+                    }
+                    Divider()
+                    Text(
+                        item.mode == .dictate && item.raw != nil
+                            ? l("重新整理将发送上方原始转写及场景", "Send transcript and scene")
+                            : l(
+                                "重新整理将发送已保存结果及场景，不重放原操作",
+                                "Send saved result and scene without replaying the original action")
+                    ).settingsNote()
+                    HStack {
+                        Picker("", selection: $provider) {
+                            ForEach(CloudProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().fixedSize()
+                        Picker("", selection: $name) { ForEach(choices, id: \.self) { Text($0).tag($0) } }
+                            .labelsHidden()
+                        Picker("", selection: $format) {
+                            ForEach(VoiceFormatting.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.labelsHidden().fixedSize()
+                        Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
+                            busy || !model.cloudConfiguration(for: provider).isEnabled)
+                    }
+                    if let data = item.audio {
+                        HStack {
+                            Button(l("下载 WAV", "Export WAV")) { download(data) }
+                            Button(
+                                l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.rawValue + " / "
+                                    + model.cloudConfiguration(for: audioProvider).transcriptionModel
+                            ) { run(audio: true) }.disabled(busy)
+                            Button(l("删除录音", "Delete audio")) {
+                                var copy = item
+                                copy.audio = nil
+                                history.replace(copy)
+                                if !history.failed { item = copy }
+                            }.disabled(busy)
+                        }
+                    }
+                    if busy { ProgressView().controlSize(.small) }
+                    Text(status).settingsNote()
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
+            }
+        }.padding(20).frame(width: 670, height: 540)
+            .onAppear {
+                draft = item.text
+                provider = model.voiceOptions.textProvider
+                name = choices.first ?? ""
+                format = item.format ?? .automatic
+            }
+            .onChange(of: provider) { name = choices.first ?? "" }
+            .onDisappear { task?.cancel() }
+            .sheet(item: $term) { WordEditor(model: model, item: $0) }
+    }
+}

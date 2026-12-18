@@ -64,11 +64,20 @@ the response there. No microphone or input context is used. For OpenAI, the
 suggested recording model is
 `gpt-transcribe`. In **Voice**, select recognition and text services independently.
 Cloud recognition sends audio and may include dictionary terms. AI polishing,
-translation and editing send the transcript, scene, active dictionary and, for
+translation and editing send the transcript, scene, cloud-approved terms and, for
 editing, the selected text. With a selection, surrounding text stays local.
 Dictate a replacement directly or use Edit to describe the change. If a response
 appears to include surrounding text and the replacement cannot be isolated,
-Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. This text stays on the Mac. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
+Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
+
+Smart formatting is under Voice → Languages and models. Automatic follows the
+destination, Markdown prefers structured markup, and Plain text uses paragraphs
+and simple numbering. A spoken layout cue for supplied text takes priority.
+For example, dictate “以下内容整理成有序列表：第一点，写测试；第二点，代码审核。”
+to insert a numbered list. A request addressed to a recipient, such as asking
+Codex to produce a Markdown report, stays in the prompt. Formatting shares the
+existing text-model request. Turning off AI polishing bypasses it for dictation.
+Markdown is inserted as text and rendering depends on the receiving app.
 
 When a cloud upload fails, retry within two minutes using Return or the remote
 center button. Keymote keeps only a temporary in-memory retry copy of the failed
@@ -82,22 +91,62 @@ single line into the same focused terminal without pressing Return. Keymote
 checks the foreground process, window and available focus information. Terminal
 scrollback is excluded. “Paste sent” confirms the shortcut was dispatched.
 Terminals may not expose individual panes, cursor movement or password prompts.
-Avoid switching panes during processing. Multiline results and control characters
-require manual review.
+Avoid switching panes during processing. Keymote can paste raw multiline Markdown
+into a recognized foreground TUI (Codex, Claude, OpenCode, Gemini or Aider).
+Rex requires a local session with bracketed paste enabled. Otty, Terminal and
+iTerm2 require a matching local foreground process on the selected TTY. macOS
+may ask for Automation permission to read the session identifier or TTY.
+Keymote checks the same pane and process again before sending one Command-V,
+without sending Return. If the check fails, the program is unknown, or control
+characters other than line breaks are present, the result stays available for
+review and copying.
 
 When you start dictation or translation outside an editable field, the result
 opens above the Dock. Moving focus later does not redirect the text. Press
 Return, tap Siri or click Copy to copy it. Esc, Back or Close dismiss the result
-without changing the clipboard. Editing still requires an editable selection.
+without changing the clipboard. Editing requires an editable selection. Assistant is enabled by default for selection questions and drafting without a selection.
 
 **Voice → Voice history** keeps the latest 100 completed results by default.
 The encrypted file is stored in Application Support/Keymote on this Mac using
 a dedicated Keychain key. Entries include time, mode, target language for
-translations and final text. No audio or separate prompt or context is saved.
+translations, models, delivery status and final text. Original transcripts and audio are saved by default while history is enabled.
+Both can be turned off separately. Audio expires after seven days or 16 MiB. Exported
+WAV files are ordinary audio files. History revisions are previews until saved.
 You can copy or delete an entry, clear all entries, or stop saving new results.
 Closing a result does not delete its saved entry.
 
-In **Voice**, choose an app to set its writing context and preferred tone.
+**Voice → Personal dictionary** stores terms in a separate local encrypted file.
+New terms stay local until approved for cloud use. Existing terms retain prior
+permissions. Local correction learning covers all supported apps by default and can be limited to selected apps. Only verified dictations in supported fields qualify, for up to 30
+seconds. Suggestions require review. No terminal observation or sync is used.
+
+**Input, learning and statistics** includes microphone selection, an offline
+level test, sound and attenuation options, additional key/mouse bindings,
+quality presets and local metrics. Automatic quality, recording sounds, volume reduction, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
+Auto uses the configured enhanced model for edits, translations and dictations
+of at least 120 characters. **Assistant and search** offers a separate question
+and draft workflow. Press Fn + Space or double tap Siri, then finish with Fn or
+a Siri tap. "Google search SwiftUI" opens Google. "Search GitHub for SwiftUI"
+lists public repositories. Ask a current question for an OpenAI web answer with
+clickable sources and a retrieval time. Explicit browser commands use only a
+local list of HTTPS sites. No generated text can launch a command. Choose Google
+or Bing for generic browser searches. With the card open press Fn + Space or
+Remote Right to follow up using the last exchange. Esc or Back closes the card.
+
+Web search uses the configured OpenAI text model and API key. Supported models
+can decide to search during ordinary OpenAI questions. Live lookups can incur
+tool and token fees. Other text providers handle ordinary answers and drafting.
+The web answer request includes the question, any selected material and, only
+for follow-ups, the previous exchange. It omits the dictionary, cursor context
+and saved history. Avoid requesting online analysis of confidential material.
+Disable Assistant web search to turn off search and browser commands. Regular
+Fn dictation never opens a browser or uses a search tool.
+See the [advanced voice validation report](docs/advanced-voice-results-zh.md).
+
+In **Voice → App writing styles**, common installed apps are listed automatically.
+Rex, Otty, Codex and Cursor default to AI Coding. Browsers keep site detection.
+Search for an app to change its style or tone, reset an override or add other apps.
+Changes to writing style do not grant terminal access.
 The floating indicator follows the recording, transcription and processing
 stages. Dictate naturally, or explicitly ask for a formatted email without a
 signature. For editing, select editable text first and describe the change.

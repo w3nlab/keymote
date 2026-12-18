@@ -9,7 +9,7 @@ public enum VoiceSessionState: Sendable {
 }
 
 public enum WritingContext: String, Codable, CaseIterable, Sendable {
-    case general, chat, email, assistant, development, document, notes, terminal
+    case general, chat, email, assistant, development, document, notes, terminal, coding
 
     public static func detect(_ bundle: String, host: String? = nil) -> Self {
         switch host?.lowercased() {
@@ -25,7 +25,7 @@ public enum WritingContext: String, Codable, CaseIterable, Sendable {
             (.email, ["apple.mail","microsoft.outlook"]),
             (.assistant, ["chatgpt","codex","claude"]),
             (.development, ["xcode","vscode","cursor"]),
-            (.notes, ["apple.notes","obsidian"]),
+            (.notes, ["apple.notes","obsidian","typora","iawriter","macdown","marktext"]),
             (.document, ["notion","pages","microsoft.word"]),
             (.chat, ["wechat","telegram","whatsapp","ichat","slack"])
         ]
@@ -37,8 +37,21 @@ public struct DictionaryEntry: Identifiable, Codable, Hashable, Sendable {
     public var id = UUID()
     public var term = ""
     public var aliases = ""
+    public var source: String?
+    public var scope: String?
+    public var cloud: Bool?
+    public var hits: Int?
+    public var updated: Date?
+    public var pending: Bool { source == "candidate" }
+    public var variants: [String] {
+        aliases.components(separatedBy: CharacterSet(charactersIn: ",，;；|")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
     public var enabled = true
     public init() {}
+}
+
+public enum VoiceFormatting: String, Codable, CaseIterable, Sendable {
+    case automatic, markdown, plainText
 }
 
 public enum VoiceTone: String, Codable, CaseIterable, Sendable {
@@ -51,6 +64,8 @@ public struct VoiceConfiguration: Codable, Hashable, Sendable {
     public var remote = true
     public var overrideSiri = false
     public var ai = true
+    // Absent in configurations saved before smart formatting.
+    public var formatting: VoiceFormatting?
     public var textProvider = CloudProvider.openAI
     public var context = true
     public var dictionary = true
@@ -59,13 +74,23 @@ public struct VoiceConfiguration: Codable, Hashable, Sendable {
     public var tones: [String: VoiceTone]?
     public var styles: [String: WritingContext] = [:]
     public var saveHistory: Bool?
-    public var hud = true
-    public var waveform = true
-    public var timer = true
-    public var success = true
+    public var advanced: AdvancedVoice?
+    public var preferences: AdvancedVoice {
+        get { advanced ?? AdvancedVoice() }
+        set { advanced = newValue }
+    }
+    public func snapshot(_ bundle: String) -> Self {
+        var copy = self
+        copy.words = words.filter { $0.scope == nil || $0.scope == bundle }.sorted {
+            if ($0.scope == nil) != ($1.scope == nil) { return $0.scope != nil }
+            if ($0.source == "learned") != ($1.source == "learned") { return $1.source == "learned" }
+            return ($0.updated ?? .distantPast) > ($1.updated ?? .distantPast)
+        }
+        return copy
+    }
     public init() {}
     public var terms: [DictionaryEntry] {
-        dictionary ? words.filter { $0.enabled && !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } : []
+        dictionary ? Array(words.filter { !$0.pending && $0.cloud != false && $0.enabled && !$0.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.prefix(100)) : []
     }
 }
 
@@ -105,5 +130,72 @@ public struct VoiceShortcut {
         guard held, !consumed else { return nil }
         consumed = true
         return mode
+    }
+}
+
+public struct AdvancedVoice: Codable, Hashable, Sendable {
+    public var original = true
+    public var audio = true
+    public var limit = 100
+    public var days = 0
+    public var statistics = true
+    public var learn = true
+    public var apps = Set<String>()
+    // Missing in older configurations. Switching scopes retains the user's list.
+    public var learnAllApps: Bool?
+    public func allowsCorrection(in bundle: String) -> Bool {
+        guard learn, !bundle.isEmpty, WritingContext.detect(bundle) != .terminal else { return false }
+        return learnAllApps != false || apps.contains(bundle)
+    }
+
+    public var defaultsVersion: Int? = 1
+
+    mutating func upgradeDefaults(previouslyMigrated: Bool) {
+        guard defaultsVersion == nil else { return }
+        defaultsVersion = 1
+        guard !previouslyMigrated else { return }
+        original = true
+        audio = true
+        statistics = true
+        learn = true
+        suggest = true
+        assistant = true
+        search = true
+        sound = true
+        duck = true
+        if quality == "standard" { quality = "auto" }
+    }
+    public var suggest = true
+    public var preferences = [String: VoiceStyleEvidence]()
+    public var assistant = true
+    public var search = true
+    public var browserEngine: String?
+    public var quality = "auto"
+    public var enhanced = [CloudProvider: String]()
+    public var microphone = ""
+    public var sound = true
+    public var duck = true
+    public var bindings = [String: VoiceMode]()
+    public init() {}
+}
+
+public struct VoiceStyleEvidence: Codable, Hashable, Sendable {
+    public var samples = 0
+    public var periods = 0
+    public var lists = 0
+    public var short = 0
+    public var pinned: String?
+    public var suggestion: String? {
+        guard samples >= 10 else { return nil }
+        return [periods * 5 >= samples * 4 ? "final punctuation" : periods * 5 <= samples ? "omit final period" : "",
+                lists * 5 >= samples * 3 ? "prefer lists" : "",
+                short * 5 >= samples * 4 ? "short paragraphs" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+    public init() {}
+    public mutating func add(_ text: String) {
+        samples += 1
+        if let last = text.last, "。.!！?？".contains(last) { periods += 1 }
+        if text.contains("\n- ") || text.contains("\n2. ") { lists += 1 }
+        if text.count < 80 { short += 1 }
     }
 }

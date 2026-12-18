@@ -46,7 +46,7 @@ struct VoiceSettingsView: View {
                     Spacer()
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
                 }
-                Text(l("使用 Mac 麦克风，结束后将录音和启用的词典术语发送至所选云端识别服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和启用的词典。仅在选区修改时附带选中文字。", "The selected cloud recognizer receives your Mac microphone recording and supported dictionary hints when you finish. AI processing sends the current transcript, scene, active terms and, for edits only, selected text to your text provider.")).settingsNote()
+                Text(l("使用 Mac 麦克风，结束后将录音和授权的词典术语发送至所选云端识别服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "The selected cloud recognizer receives your Mac microphone recording and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
@@ -57,21 +57,40 @@ struct VoiceSettingsView: View {
                 shortcuts
                 recognition
                 SettingsSection(title: l("个性化","Personalization"), symbol: "slider.horizontal.3") {
-                    ForEach([Panel.styles, .dictionary, .hud], id: \.self) { item in
+                    if model.dictionaryError {
+                        Text(l("词典无法读写，请检查钥匙串和磁盘权限。","Dictionary unavailable. Check Keychain and disk permissions.")).foregroundStyle(.orange)
+                    }
+                    if model.voiceOptions.words.contains(where: { $0.pending && ($0.hits ?? 0) >= 2 }) {
+                        Button(l("查看重复纠正的候选词","Review repeated corrections")) { panel = .dictionary }
+                    }
+                    ForEach([Panel.styles, .dictionary, .advanced, .assistant], id: \.self) { item in
                         SettingsLink(title: panelTitle(item), value: l("管理", "Manage")) { panel = item }
                     }
                 }
             }
             SettingsSection(title: l("语音历史记录", "Voice history"), symbol: "clock") {
-                SettingsSwitch(title: l("在本机保存最近 100 条结果", "Keep the last 100 results on this Mac"),
-                               detail: l("仅加密保存文本，不保存录音。关闭后仍保留已有记录。", "Only text is encrypted and saved. Turning this off keeps existing entries."),
+                SettingsSwitch(title: l("在本机保存历史记录", "Save results on this Mac"),
+                               detail: l("默认在本机加密保存结果、原始转写和录音。关闭后仍保留已有记录。", "Results, transcripts and audio are encrypted locally by default. Turning this off keeps existing entries."),
                                isOn: Binding(get: { model.voiceOptions.saveHistory != false }, set: { model.voiceOptions.saveHistory = $0 }))
+                if model.voiceOptions.saveHistory != false {
+                    SettingsSwitch(title:l("保存原始转写","Keep transcripts"),isOn:options.preferences.original)
+                    SettingsSwitch(title:l("保存录音","Keep audio"),detail:l("本机加密，最多 16 MiB，7 天到期。关闭后停止新增。","Encrypted locally for up to 7 days or 16 MiB. Turning off stops new saves."),isOn:options.preferences.audio)
+                    HStack {
+                        Picker(l("最多保留","Limit"),selection:options.preferences.limit) {
+                            ForEach([25,50,100,200],id: \.self) { Text(String($0)).tag($0) }
+                        }.fixedSize()
+                        Picker(l("期限","Retention"),selection:options.preferences.days) {
+                            Text(l("不限","Unlimited")).tag(0)
+                            ForEach([7,30,90],id: \.self) { Text(String($0)+l(" 天"," days")).tag($0) }
+                        }.fixedSize()
+                    }
+                }
                 SettingsLink(title: panelTitle(.history), value: l("查看", "View")) { panel = .history }
             }
         }
         .sheet(item: $panel) { item in
             if item == .history {
-                VoiceHistoryView(history: model.voiceHistory, chinese: model.language == .chinese)
+                VoiceHistoryView(model:model, history: model.voiceHistory, chinese: model.language == .chinese)
             } else {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack {
@@ -85,26 +104,23 @@ struct VoiceSettingsView: View {
                         VStack(alignment: .leading, spacing: 14) {
                             switch item {
                             case .languages: languages
-                            case .styles: styles
-                            case .dictionary: dictionary
-                            case .hud:
-                                SettingsSwitch(title: l("显示指示窗口","Show indicator"), isOn: options.hud)
-                                SettingsSwitch(title: l("实时波形","Live waveform"), isOn: options.waveform)
-                                SettingsSwitch(title: model.voiceOptions.waveform ? l("悬停显示录音时长","Show duration on hover") : l("录音时长","Recording duration"), isOn: options.timer)
-                                SettingsSwitch(title: l("成功反馈","Completion feedback"), isOn: options.success)
+                            case .styles: WritingStylesView(model: model)
+                            case .dictionary: VocabularyView(model:model)
+                            case .advanced: AdvancedSettings(model:model,metrics:model.metrics)
+                            case .assistant: AssistantView(model:model)
                             case .history: EmptyView()
                             }
                         }.padding(.horizontal, 4).padding(.vertical, 6)
                     }
                 }
-                .padding(24).frame(width: 620, height: item == .hud ? 300 : 440)
+                .padding(24).frame(width: 620, height: 440)
                 .settingsControls()
             }
         }
     }
 
     private enum Panel: String, Identifiable {
-        case languages, dictionary, styles, hud, history
+        case languages, dictionary, styles, history, advanced, assistant
         var id: String { rawValue }
     }
 
@@ -113,7 +129,8 @@ struct VoiceSettingsView: View {
         case .languages: l("翻译语言", "Translation languages")
         case .dictionary: l("个人词典", "Personal dictionary")
         case .styles: l("应用写作场景", "App writing styles")
-        case .hud: l("语音指示窗口 · Dock 上方", "Voice indicator · Above Dock")
+        case .advanced: l("输入、学习与统计","Input, learning and statistics")
+        case .assistant: l("助手与联网查询","Assistant and search")
         case .history: l("历史记录", "History")
         }
     }
@@ -192,11 +209,24 @@ struct VoiceSettingsView: View {
                                  choices: CloudProvider.allCases.filter(\.supportsTranscription)) { $0.title }
             }
             SettingsSwitch(title: l("普通听写时使用 AI 整理","Polish dictation with AI"), isOn: options.ai)
+            let formatting = l("智能排版", "Smart formatting")
+            SettingsRow(title: formatting, detail: l("口述排版要求优先。关闭 AI 整理时，普通听写保留原文。", "Spoken formatting requests take priority. Dictation stays verbatim when AI polishing is off.")) {
+                SettingsSelector(title: formatting, selection: Binding(
+                    get: { model.voiceOptions.formatting ?? .automatic },
+                    set: { model.voiceOptions.formatting = $0 }
+                ), choices: VoiceFormatting.allCases) { format in
+                    switch format {
+                    case .automatic: l("自动", "Automatic")
+                    case .markdown: "Markdown"
+                    case .plainText: l("纯文本", "Plain text")
+                    }
+                }
+            }
             let text = l("文本处理","Text provider")
             SettingsRow(title: text, detail: modelName(model.voiceOptions.textProvider, text: true)) {
                 SettingsSelector(title: text, selection: options.textProvider, choices: CloudProvider.allCases) { $0.title }
             }
-            SettingsSwitch(title: l("在本机使用光标附近正文检查位置和重复内容","Check cursor position and repeated text locally"), isOn: options.context)
+            SettingsSwitch(title: l("在本机检查输入位置和重复内容","Check cursor position and repeated text locally"), isOn: options.context)
             Text(l("翻译和修改始终使用文本服务。录音结束后统一写入。","Translation and editing always use the text provider. Text is inserted after recording.")).settingsNote()
         }
     }
@@ -242,58 +272,20 @@ struct VoiceSettingsView: View {
         model.voiceOptions.languages = values
     }
 
-    private var styles: some View {
-        Group {
-            Text(l("默认自动识别写作场景。选择应用可单独指定场景与语气。","Writing styles are detected automatically. Choose an app to set a style and tone.")).settingsNote()
-            ForEach(model.voiceOptions.styles.keys.sorted(), id: \.self) { id in
-                HStack {
-                    Text(id).lineLimit(1).truncationMode(.middle).help(id)
-                    Spacer()
-                    SettingsSelector(title: l("场景","Style"), selection: Binding(get: { model.voiceOptions.styles[id] ?? .general },
-                                                  set: { model.voiceOptions.styles[id] = $0 }), choices: WritingContext.allCases) { style in
-                        l(["通用","聊天","邮件","AI 对话","开发","文档","笔记","终端"][WritingContext.allCases.firstIndex(of: style)!], style.rawValue.capitalized)
-                    }
-                    SettingsSelector(title: l("语气","Tone"), selection: Binding(get: { model.voiceOptions.tones?[id] ?? .automatic },
-                        set: { tone in
-                            var tones = model.voiceOptions.tones ?? [:]
-                            tones[id] = tone == .automatic ? nil : tone
-                            model.voiceOptions.tones = tones
-                        }), choices: VoiceTone.allCases) { tone in
-                        switch tone {
-                        case .automatic: l("自动语气","Automatic")
-                        case .concise: l("简洁","Concise")
-                        case .formal: l("正式","Formal")
-                        case .conversational: l("口语化","Conversational")
-                        }
-                    }
-                    Button {
-                        model.voiceOptions.tones?[id] = nil
-                        model.voiceOptions.styles[id] = nil
-                    } label: { Image(systemName: "minus.circle") }
-                    .buttonStyle(SettingsAction(kind: .icon)).accessibilityLabel(l("移除","Remove"))
-                }
-            }
-            Button(l("选择应用…","Choose application…")) {
-                if let app = model.chooseProfileApplication(), model.voiceOptions.styles[app.identifier] == nil {
-                    model.voiceOptions.styles[app.identifier] = .general
-                }
-            }
-        }
-    }
+}
 
-    private var dictionary: some View {
-        Group {
-            SettingsSwitch(title: l("使用个人词典","Use personal dictionary"), isOn: options.dictionary)
-            ForEach(options.words) { $item in
-                HStack {
-                    Toggle(l("启用","Enabled"), isOn: $item.enabled).labelsHidden()
-                    TextField(l("标准拼写","Term"), text: $item.term).textFieldStyle(.plain).padding(.horizontal, 9).frame(height: 30).fieldBorder()
-                    TextField(l("常见误识别","Aliases"), text: $item.aliases).textFieldStyle(.plain).padding(.horizontal, 9).frame(height: 30).fieldBorder()
-                    Button { model.voiceOptions.words.removeAll { $0.id == item.id } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(SettingsAction(kind: .icon)).accessibilityLabel(l("移除","Remove"))
-                }
-            }
-            Button(l("添加词条","Add term")) { model.voiceOptions.words.append(DictionaryEntry()) }
+extension WritingContext {
+    var chineseName: String {
+        switch self {
+        case .general: "通用"
+        case .chat: "聊天"
+        case .email: "邮件"
+        case .assistant: "AI 对话"
+        case .development: "开发"
+        case .document: "文档"
+        case .notes: "笔记"
+        case .terminal: "终端"
+        case .coding: "AI 编程"
         }
     }
 }

@@ -3,7 +3,7 @@ import ApplicationServices
 import Carbon.HIToolbox
 import SriVibeCore
 
-private extension AXUIElement {
+extension AXUIElement {
     func attribute(_ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(self, name as CFString, &value) == .success else { return nil }
@@ -49,7 +49,7 @@ private extension AXUIElement {
     }
 }
 
-enum InsertionOutcome { case verified, pasteSent, attempted, unsafe }
+enum InsertionOutcome { case verified, pasteSent, attempted, unsafe, reviewTerminal }
 
 enum TerminalPaste {
     // Writing style overrides alone must never grant terminal paste behavior.
@@ -68,6 +68,13 @@ enum TerminalPaste {
         }
     }
 
+    static func validMultiline(_ text: String) -> Bool {
+        let forbidden = CharacterSet.controlCharacters.union(.newlines)
+            .subtracting(CharacterSet(charactersIn: "\n"))
+        return text.contains("\n") && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            text.rangeOfCharacter(from: forbidden) == nil
+    }
+
     static func safeLine(_ text: String) -> Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
             text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
@@ -79,18 +86,54 @@ protocol VoiceDestination {
     var selected: String { get }
     var editable: Bool { get }
     var terminalPaste: Bool { get }
+    func beginTerminalCheck()
+    func canPasteMultiline() async -> Bool
     var secure: Bool { get }
     var scene: WritingContext { get }
     var tone: VoiceTone { get }
     var subject: Bool { get }
     var screen: NSScreen? { get }
+    func sharedContext() -> [String: String]?
     var before: String { get }
     var after: String { get }
     func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome
 }
 
 @MainActor
-struct VoiceTarget: VoiceDestination {
+extension VoiceDestination {
+    func checkedInsert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
+        guard terminalPaste else { return await insert(text, settings: settings) }
+        let payload = text.replacingOccurrences(of: "\r\n", with: "\n")
+        if !TerminalPaste.safeLine(payload) {
+            guard TerminalPaste.validMultiline(payload), await canPasteMultiline() else { return .reviewTerminal }
+        }
+        guard !Task.isCancelled else { return .unsafe }
+        return await insert(payload, settings: settings)
+    }
+}
+
+@MainActor
+final class VoiceTarget: VoiceDestination {
+    private(set) var terminalReason = "terminalUnconfirmed"
+    private var initialInput: Task<TerminalInput?, Never>?
+
+    func beginTerminalCheck() {
+        guard terminalPaste, initialInput == nil else { return }
+        initialInput = Task { [bundle, pid] in
+            await TerminalInput.capture(bundle: bundle.lowercased(), pid: pid)
+        }
+    }
+
+    func canPasteMultiline() async -> Bool {
+        guard terminalPaste, let initial = await initialInput?.value, !Task.isCancelled else { return false }
+        guard let current = await TerminalInput.capture(bundle:bundle.lowercased(),pid:pid) else {
+            terminalReason = "terminalProbeUnavailable"
+            return false
+        }
+        if current != initial { terminalReason = "terminalSessionChanged"; return false }
+        return true
+    }
+
     let pid: pid_t
     let bundle: String
     let window: AXUIElement?
@@ -108,6 +151,22 @@ struct VoiceTarget: VoiceDestination {
     let subject: Bool
     let screen: NSScreen?
     let count: Int?
+    private var reliableContext = false
+    func sharedContext() -> [String:String]? {
+        guard reliableContext, editable, !bundle.isEmpty, !terminal, !secure, !IsSecureEventInputEnabled(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let window, let field, let range, range.length == 0, let count,
+              let selection = field.selection, selection.length == 0, selection.location == range.location,
+              field.attribute(kAXNumberOfCharactersAttribute) as? Int == count else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        guard let active = app.element(kAXFocusedWindowAttribute), CFEqual(window,active),
+              let focus = app.element(kAXFocusedUIElementAttribute), CFEqual(field,focus),
+              field.attribute(kAXSubroleAttribute) as? String != "AXSecureTextField",
+              field.attribute("AXProtectedContent") as? Bool != true else { return nil }
+        guard field.string(at:range.location-before.utf16.count,length:before.utf16.count) == before,
+              field.string(at:range.location,length:after.utf16.count) == after else { return nil }
+        return VoicePolicy.context(before,after)
+    }
 
     init(settings: VoiceConfiguration) {
         let app = NSWorkspace.shared.frontmostApplication
@@ -128,7 +187,7 @@ struct VoiceTarget: VoiceDestination {
         secure = secret
         let documentHost = (w?.attribute(kAXDocumentAttribute) as? String).flatMap { URL(string: $0)?.host }
         let host = documentHost ?? (secret || native != .general ? nil : f?.site)
-        let style = settings.styles[id] ?? (knownTerminal ? .terminal : WritingContext.detect(id, host: host))
+        let style = settings.writingStyle(for: id, host: host)
         scene = style
         tone = settings.tones?[id] ?? .automatic
         let label = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute]
@@ -149,13 +208,16 @@ struct VoiceTarget: VoiceDestination {
                 selected = value.substring(with: NSRange(location: r.location, length: r.length))
             } else { selected = "" }
         } else { selected = "" }
-        if let r, settings.context, !terminal, let f {
-            let left = min(500, r.location)
+        let needsContext = settings.ai && settings.preferences.quality != "quick" && r?.length == 0
+        if let r, settings.context || needsContext, !terminal, let f {
+            let left = min(settings.context ? 500 : 200, r.location)
             let end = r.location + r.length
-            let right = min(300, max(0, (size ?? end) - end))
+            let right = min(settings.context ? 300 : 80, max(0, (size ?? end) - end))
             let prefix = f.string(at: r.location - left, length: left)
             let suffix = f.string(at: end, length: right)
-            if (prefix == nil || suffix == nil || size == nil),
+            reliableContext = size != nil && end <= (size ?? -1) && prefix?.utf16.count == left &&
+                suffix?.utf16.count == right && !(prefix ?? "").contains("\u{FFFD}") && !(suffix ?? "").contains("\u{FFFD}")
+            if settings.context, (prefix == nil || suffix == nil || size == nil),
                let value = f.attribute(kAXValueAttribute) as? NSString, end <= value.length {
                 before = value.substring(with: NSRange(location: r.location - left, length: left))
                 after = value.substring(with: NSRange(location: end, length: min(300, value.length - end)))
@@ -201,7 +263,7 @@ struct VoiceTarget: VoiceDestination {
     }
 
     func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
-        guard !Task.isCancelled, !terminal || (terminalPaste && TerminalPaste.safeLine(text)),
+        guard !Task.isCancelled, !terminal || terminalPaste,
               matches(VoiceTarget(settings: settings)), let field else { return .unsafe }
         if !terminal, field.settable(kAXSelectedTextAttribute),
            AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
