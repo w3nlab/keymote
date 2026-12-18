@@ -19,12 +19,10 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>26.6</string>
+    <string>15.0</string>
     <key>LSUIElement</key>
 	<false/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Keymote uses your Mac microphone when you start voice transcription with the Siri Remote button.</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Keymote uses Speech Recognition to transcribe recordings made with the Siri Remote button.</string>
+    <string>Keymote records your voice with the Mac microphone and sends the recording to your selected cloud transcription provider when you finish.</string>
 </dict>
 </plist>

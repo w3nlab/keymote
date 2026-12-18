@@ -16,31 +16,10 @@ public enum AppAppearance: String, CaseIterable, Codable, Hashable, Sendable {
     case system, light, dark
 }
 
-public enum VoiceInputMode: String, CaseIterable, Codable, Hashable, Sendable {
-    case disabled
-    case macMicrophone
-    /// Reserved for the Siri Remote private BLE microphone path. It is not
-    /// selectable by the shipping application yet.
-    case remoteMicrophoneExperimental
-}
-
-public enum TranscriptionSource: String, CaseIterable, Codable, Hashable, Sendable {
-    case localSpeech
-    case cloud
-}
-
 public enum SpeechRecognitionLanguage: String, CaseIterable, Codable, Hashable, Sendable {
     case automatic
     case englishUS
     case chineseSimplified
-
-    public var localeIdentifier: String? {
-        switch self {
-        case .automatic: nil
-        case .englishUS: "en-US"
-        case .chineseSimplified: "zh-CN"
-        }
-    }
 
     public var languageCode: String? {
         switch self {
@@ -51,14 +30,9 @@ public enum SpeechRecognitionLanguage: String, CaseIterable, Codable, Hashable, 
     }
 }
 
-public enum VoiceTranscriptionTiming: String, CaseIterable, Codable, Hashable, Sendable {
-    case afterRecording
-    case realtime
-}
-
 public enum CloudProvider: String, CaseIterable, Codable, Hashable, Sendable {
-    case anthropic
     case openAI
+    case anthropic
     case openRouter
 
     public var supportsTranscription: Bool { self != .anthropic }
@@ -68,6 +42,10 @@ public struct CloudProviderConfiguration: Codable, Hashable, Sendable {
     public var isEnabled: Bool
     /// AES-GCM combined representation, encrypted with a per-installation key.
     public var encryptedAPIKey: String?
+    public var isReadyForTranscription: Bool {
+        isEnabled && encryptedAPIKey?.isEmpty == false && !transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var transcriptionModel: String
     public var textModel: String
 
@@ -103,11 +81,12 @@ public struct AppProfile: RawRepresentable, CaseIterable, Codable, Hashable, Sen
     public static let terminal = AppProfile(rawValue: "terminal")
     public static let ghostty = AppProfile(rawValue: "ghostty")
     public static let otty = AppProfile(rawValue: "otty")
+    public static let rex = AppProfile(rawValue: "rex")
     public static let kitty = AppProfile(rawValue: "kitty")
     public static let chrome = AppProfile(rawValue: "chrome")
     public static let edge = AppProfile(rawValue: "edge")
     public static let chatGPT = AppProfile(rawValue: "chatGPT")
-    public static let allCases: [AppProfile] = [.default, .terminal, .ghostty, .otty, .kitty, .chrome, .edge, .chatGPT]
+    public static let allCases: [AppProfile] = [.default, .terminal, .ghostty, .otty, .rex, .kitty, .chrome, .edge, .chatGPT]
     public var isCustom: Bool { !Self.allCases.contains(self) }
 
     // Preserve the original enum's single-string encoding, including dictionary keys.
@@ -124,6 +103,7 @@ public struct AppProfile: RawRepresentable, CaseIterable, Codable, Hashable, Sen
         case "com.apple.Terminal": .terminal
         case "com.mitchellh.ghostty": .ghostty
         case "io.appmakes.otty": .otty
+        case "com.superlogical.rex": .rex
         case "net.kovidgoyal.kitty": .kitty
         case "com.google.Chrome": .chrome
         case "com.microsoft.edgemac": .edge
@@ -133,7 +113,7 @@ public struct AppProfile: RawRepresentable, CaseIterable, Codable, Hashable, Sen
     }
 
     public var supportsTabs: Bool {
-        isCustom || self == .terminal || self == .ghostty || self == .otty || self == .kitty || self == .chrome || self == .edge
+        isCustom || self == .terminal || self == .ghostty || self == .otty || self == .rex || self == .kitty || self == .chrome || self == .edge
     }
 }
 
@@ -188,10 +168,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     public var appearance: AppAppearance?
     public var tvApplicationBundleIdentifier: String?
     public var tvApplicationName: String?
-    public var voiceInputMode: VoiceInputMode?
-    public var transcriptionSource: TranscriptionSource?
+    public var smartVoice: VoiceConfiguration?
     public var speechRecognitionLanguage: SpeechRecognitionLanguage?
-    public var voiceTranscriptionTiming: VoiceTranscriptionTiming?
     public var cloudTranscriptionProvider: CloudProvider?
     public var cloudProviders: [CloudProvider: CloudProviderConfiguration]?
     public var mappings: [AppProfile: ProfileMappings]
@@ -272,7 +250,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         }
     }
 
-    public init(holdThresholdMilliseconds: Int = 400, doubleTapIntervalMilliseconds: Int? = 200, selectedDeviceID: String? = nil, showsInDock: Bool? = true, interfaceLanguage: AppLanguage? = .english, appearance: AppAppearance? = .system, tvApplicationBundleIdentifier: String? = nil, tvApplicationName: String? = nil, voiceInputMode: VoiceInputMode? = .disabled, transcriptionSource: TranscriptionSource? = .localSpeech, speechRecognitionLanguage: SpeechRecognitionLanguage? = .automatic, voiceTranscriptionTiming: VoiceTranscriptionTiming? = .afterRecording, cloudTranscriptionProvider: CloudProvider? = .openAI, cloudProviders: [CloudProvider: CloudProviderConfiguration]? = nil, mappings: [AppProfile: ProfileMappings] = AppConfiguration.defaultMappings) {
+    public init(holdThresholdMilliseconds: Int = 400, doubleTapIntervalMilliseconds: Int? = 200, selectedDeviceID: String? = nil, showsInDock: Bool? = true, interfaceLanguage: AppLanguage? = .english, appearance: AppAppearance? = .system, tvApplicationBundleIdentifier: String? = nil, tvApplicationName: String? = nil, speechRecognitionLanguage: SpeechRecognitionLanguage? = .automatic, cloudTranscriptionProvider: CloudProvider? = .openAI, cloudProviders: [CloudProvider: CloudProviderConfiguration]? = nil, mappings: [AppProfile: ProfileMappings] = AppConfiguration.defaultMappings) {
         self.gestureTimingVersion = 1
         self.holdThresholdMilliseconds = min(1_500, max(300, holdThresholdMilliseconds))
         self.doubleTapIntervalMilliseconds = doubleTapIntervalMilliseconds.map { min(800, max(150, $0)) }
@@ -282,10 +260,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         self.appearance = appearance
         self.tvApplicationBundleIdentifier = tvApplicationBundleIdentifier
         self.tvApplicationName = tvApplicationName
-        self.voiceInputMode = voiceInputMode
-        self.transcriptionSource = transcriptionSource
         self.speechRecognitionLanguage = speechRecognitionLanguage
-        self.voiceTranscriptionTiming = voiceTranscriptionTiming
         self.cloudTranscriptionProvider = cloudTranscriptionProvider
         self.cloudProviders = cloudProviders
         self.mappings = mappings
@@ -337,6 +312,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
             .terminal: terminal,
             .ghostty: terminal,
             .otty: terminal,
+            .rex: terminal,
             .kitty: terminal,
             .chrome: browser,
             .edge: browser,
@@ -430,11 +406,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
             copy.gestureTimingVersion = 1
         }
         copy.doubleTapIntervalMilliseconds = min(800, max(150, copy.doubleTapIntervalMilliseconds ?? 200))
-        copy.voiceInputMode = copy.voiceInputMode ?? .disabled
-        copy.transcriptionSource = copy.transcriptionSource ?? .localSpeech
         copy.speechRecognitionLanguage = copy.speechRecognitionLanguage ?? .automatic
-        copy.voiceTranscriptionTiming = copy.voiceTranscriptionTiming ?? .afterRecording
-        copy.cloudTranscriptionProvider = copy.cloudTranscriptionProvider ?? .openAI
+        if copy.cloudTranscriptionProvider?.supportsTranscription != true { copy.cloudTranscriptionProvider = .openAI }
         var providers = copy.cloudProviders ?? [:]
         for provider in CloudProvider.allCases where providers[provider] == nil {
             providers[provider] = CloudProviderConfiguration()

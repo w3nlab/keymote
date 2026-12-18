@@ -7,16 +7,46 @@ public final class ConfigurationStore {
 
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
+    // Decode retired fields only during migration. Newly saved configurations
+    // contain no source selector. Local capture never implied consent to upload.
+    private struct LegacyVoice: Decodable {
+        let transcriptionSource: String?
+        let voiceInputMode: String?
+        let voiceTranscriptionTiming: String?
+        var needsMigration: Bool {
+            transcriptionSource != nil || voiceInputMode != nil || voiceTranscriptionTiming != nil
+        }
+    }
+
     public func load() -> AppConfiguration {
         guard let data = defaults.data(forKey: key) ?? defaults.data(forKey: legacyKey),
               let value = try? JSONDecoder().decode(AppConfiguration.self, from: data) else {
             return AppConfiguration()
         }
         var configuration = value
-        for profile in [AppProfile.otty, .chrome, .edge] {
+        let legacyVoice = try? JSONDecoder().decode(LegacyVoice.self, from: data)
+        if let legacyVoice, legacyVoice.needsMigration {
+            if legacyVoice.transcriptionSource != "cloud" {
+                configuration.smartVoice?.enabled = false
+            } else if configuration.smartVoice == nil && legacyVoice.voiceInputMode == "macMicrophone" {
+                var voice = VoiceConfiguration()
+                voice.enabled = true
+                voice.keyboard = false
+                voice.ai = false
+                voice.context = false
+                configuration.smartVoice = voice
+            }
+        }
+        for profile in [AppProfile.otty, .rex, .chrome, .edge] {
             if configuration.mappings[profile] == nil, let defaults = AppConfiguration.defaultMappings[profile] {
                 configuration.mappings[profile] = defaults
             }
+        }
+        // Existing per-remote Apple maps take precedence over the legacy table.
+        let apple = RemoteAdapterRegistry.appleID
+        if configuration.modelMappings?[apple] != nil, configuration.modelMappings?[apple]?[.rex] == nil,
+           configuration.profiles.contains(.rex) {
+            configuration.modelMappings?[apple]?[.rex] = configuration.mappings[.rex]
         }
         configuration = configuration.normalized()
         for profile in AppProfile.allCases where profile != .default {
@@ -71,7 +101,7 @@ public final class ConfigurationStore {
         // must not rewrite choices saved by the multi-remote editor.
         configuration.removeDeletedProfileMappings()
         configuration.mappings = configuration.mappings(for: RemoteAdapterRegistry.appleID)
-        if value.gestureTimingVersion == nil { save(configuration) }
+        if value.gestureTimingVersion == nil || legacyVoice?.needsMigration == true { save(configuration) }
         return configuration
     }
 

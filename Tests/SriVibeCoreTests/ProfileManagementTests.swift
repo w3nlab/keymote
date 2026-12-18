@@ -115,3 +115,40 @@ private func requireProfile(_ candidate: AppProfile?) throws -> AppProfile {
     #expect(decoded[.chrome]?.action(for: .center, gesture: .tap) == .delete)
     #expect(decoded[.default] != nil)
 }
+
+@Test func rexHasIndependentOttyDefaultsAndMigratesExistingRemotes() throws {
+    let fresh = AppConfiguration()
+    let models = [RemoteAdapterRegistry.appleID, RemoteAdapterRegistry.mircID]
+    let bundle = "com.superlogical.rex"
+    #expect(fresh.profile(forBundleIdentifier: bundle) == .rex)
+    #expect(AppConfiguration.allowedActions(for: .rex) == AppConfiguration.allowedActions(for: .otty))
+    var old = fresh.normalized()
+    old.initializeModelMappings()
+    for model in models {
+        let defaults = try #require(fresh.mappings(for: model)[.otty])
+        #expect(fresh.mappings(for: model)[.rex] == defaults)
+        old.setAction(.delete, for: .center, gesture: .tap, profile: .otty, modelID: model)
+        old.modelMappings?[model]?[.rex] = nil
+    }
+    old.mappings[.rex] = nil
+    let suite = "Keymote.Rex.Tests.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = ConfigurationStore(defaults: defaults)
+    store.save(old)
+    var migrated = store.load()
+    for model in models {
+        #expect(migrated.mappings(for: model)[.rex] == fresh.mappings(for: model)[.otty])
+        migrated.setAction(.escape, for: .center, gesture: .tap, profile: .rex, modelID: model)
+    }
+    store.save(migrated)
+    var loaded = store.load()
+    for model in models {
+        #expect(loaded.resolvedAction(for: .center, gesture: .tap, profile: .rex, modelID: model) == .escape)
+        #expect(loaded.resolvedAction(for: .center, gesture: .tap, profile: .otty, modelID: model) == .delete)
+    }
+    let removed = loaded.deleteProfile(.rex)
+    #expect(removed)
+    store.save(loaded)
+    #expect(store.load().profile(forBundleIdentifier: bundle) == .default)
+}

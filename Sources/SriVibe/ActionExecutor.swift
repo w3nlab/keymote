@@ -58,29 +58,21 @@ final class ActionExecutor {
 
     func stopVolumeAdjustment() { volumeTimer?.invalidate(); volumeTimer = nil }
 
-    func pasteFromClipboard() -> Bool {
+    func pasteFromClipboard(targetPID: pid_t? = nil) -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return false }
         down.flags = [.maskCommand]
         up.flags = [.maskCommand]
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        return true
-    }
-
-    /// Replaces text previously inserted by Keymote at the active insertion
-    /// point. Speech partial results are frequently revised, so appending only
-    /// the new suffix is not reliable.
-    func replaceTransientTextAtCursor(previous: String, with replacement: String) -> Bool {
-        guard previous != replacement else { return true }
-        for _ in previous {
-            key(51) // macOS Delete / Backspace
+        if let targetPID {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return false }
+            down.postToPid(targetPID)
+            up.postToPid(targetPID)
+        } else {
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
         }
-        guard !replacement.isEmpty else { return true }
-        NSPasteboard.general.clearContents()
-        guard NSPasteboard.general.setString(replacement, forType: .string) else { return false }
-        return pasteFromClipboard()
+        return true
     }
 
     @discardableResult
@@ -155,8 +147,8 @@ final class ActionExecutor {
     private func sendNextTerminalTabShortcut(for profile: AppProfile) {
         if profile == .chrome || profile == .edge {
             key(124, flags: [.maskCommand, .maskAlternate])
-        } else if profile == .ghostty || profile == .otty {
-            // Ghostty and Otty use Command-Shift-] for the next tab on macOS.
+        } else if profile == .ghostty || profile == .otty || profile == .rex {
+            // Ghostty, Otty and Rex use Command-Shift-] for the next tab on macOS.
             key(30, flags: [.maskCommand, .maskShift])
         } else {
             key(48, flags: [.maskControl])
@@ -166,8 +158,8 @@ final class ActionExecutor {
     private func sendPreviousTerminalTabShortcut(for profile: AppProfile) {
         if profile == .chrome || profile == .edge {
             key(123, flags: [.maskCommand, .maskAlternate])
-        } else if profile == .ghostty || profile == .otty {
-            // Ghostty and Otty use Command-Shift-[ for the previous tab on macOS.
+        } else if profile == .ghostty || profile == .otty || profile == .rex {
+            // Ghostty, Otty and Rex use Command-Shift-[ for the previous tab on macOS.
             key(33, flags: [.maskCommand, .maskShift])
         } else {
             key(48, flags: [.maskControl, .maskShift])

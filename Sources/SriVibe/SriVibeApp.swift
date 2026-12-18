@@ -28,6 +28,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
             showWindow: { [weak self] in self?.showMainWindow() },
             reconnect: { [weak self] in self?.model.reconnect() }
         )
+        VoiceTranscriptionService.clearAbandonedRecordings()
         model.start()
     }
 

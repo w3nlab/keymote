@@ -2,7 +2,6 @@ import AppKit
 import AVFoundation
 import Combine
 import os
-import Speech
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -20,13 +19,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var accessibilityGranted = false
     @Published private(set) var statusRevision = 0
     @Published private(set) var diagnostics: [String] = []
-    @Published private(set) var voiceState: VoiceTranscriptionState = .idle
     @Published private(set) var remoteIsListening = false
     @Published private(set) var learningButton: RemoteButton?
     private var learningTimeout: Timer?
-    @Published private(set) var liveTranscript = ""
     @Published private(set) var microphoneGranted = false
-    @Published private(set) var speechRecognitionGranted = false
     @Published private(set) var loginItemStatus = SMAppService.mainApp.status
     @Published private(set) var loginItemError: String?
     var onDockVisibilityChanged: ((Bool) -> Void)?
@@ -35,7 +31,12 @@ final class AppModel: ObservableObject {
     private let store = ConfigurationStore()
     private let monitor = HIDRemoteMonitor()
     private let executor = ActionExecutor()
-    private let voiceService = VoiceTranscriptionService()
+    let voiceHistory = VoiceHistory()
+    private let smart = VoiceSessionController()
+    private var voiceGestures = ButtonGestureEngine()
+    private var capturedButtons = Set<RemoteButton>()
+    private var decidingSiri = false
+    @Published private(set) var shortcutReady = false
     private let credentialStore = InstallationKeyStore()
     private let nativeMediaEventSuppressor = NativeMediaEventSuppressor()
     private let touchpadEventDiagnostics = TouchpadEventDiagnostics()
@@ -46,13 +47,22 @@ final class AppModel: ObservableObject {
     private var gestureEngine: ButtonGestureEngine
     private var holdTimer: Timer?
     private var workspaceObserver: NSObjectProtocol?
-    private var injectedLiveTranscript = ""
-    private var liveSpeechSegment = ""
 
     init() {
         let loaded = ConfigurationStore().load()
         configuration = loaded
         gestureEngine = ButtonGestureEngine(holdThresholdMilliseconds: loaded.holdThresholdMilliseconds, doubleTapIntervalMilliseconds: loaded.doubleTapIntervalMilliseconds ?? 200)
+        smart.onSleep = { [weak self] in self?.cancelRemoteInput() }
+        smart.onIntent = { [weak self] intent in
+            guard let self else { return }
+            if self.decidingSiri { self.resetVoiceGestures() }
+            self.smart.handle(intent, configuration: self.configuration, remote: false)
+        }
+        smart.onResult = { [weak self] entry in
+            guard let self, self.voiceOptions.saveHistory != false else { return }
+            self.voiceHistory.add(entry)
+        }
+        smart.log = { [weak self] in self?.recordDiagnostic($0) }
         monitor.captureRawInput = diagnosticInputMode
         monitor.mircMappings = loaded.mircHIDMappings ?? []
         monitor.onDevicesChanged = { [weak self] devices in Task { @MainActor in self?.setDevices(devices) } }
@@ -73,10 +83,6 @@ final class AppModel: ObservableObject {
             }
         }
         touchpadEventDiagnostics.onDiagnostic = { [weak self] line in Task { @MainActor in self?.recordDiagnostic(line) } }
-        voiceService.onDiagnostic = { [weak self] line in self?.recordDiagnostic(line) }
-        voiceService.onPartialTranscript = { [weak self] text in
-            Task { @MainActor in self?.receivePartialTranscript(text) }
-        }
     }
 
     var selectedDevice: RemoteDevice? { devices.first { $0.id == configuration.selectedDeviceID } }
@@ -132,6 +138,9 @@ final class AppModel: ObservableObject {
 
     private func cancelRemoteInput() {
         gestureEngine.cancelAll()
+        resetVoiceGestures()
+        capturedButtons.removeAll()
+        if smart.fromRemote { smart.cancel() }
         cancelLearning()
         executor.stopVolumeAdjustment()
         executor.cancelApplicationSwitcher()
@@ -141,10 +150,7 @@ final class AppModel: ObservableObject {
     var showsInDock: Bool { configuration.showsInDock ?? true }
     var language: AppLanguage { configuration.interfaceLanguage ?? .english }
     var appearance: AppAppearance { configuration.appearance ?? .system }
-    var voiceInputMode: VoiceInputMode { configuration.voiceInputMode ?? .disabled }
-    var transcriptionSource: TranscriptionSource { configuration.transcriptionSource ?? .localSpeech }
     var speechRecognitionLanguage: SpeechRecognitionLanguage { configuration.speechRecognitionLanguage ?? .automatic }
-    var voiceTranscriptionTiming: VoiceTranscriptionTiming { configuration.voiceTranscriptionTiming ?? .afterRecording }
     var cloudTranscriptionProvider: CloudProvider { configuration.cloudTranscriptionProvider ?? .openAI }
     var tvApplicationName: String { configuration.tvApplicationName ?? "ChatGPT" }
     var preferredColorScheme: ColorScheme? {
@@ -164,7 +170,7 @@ final class AppModel: ObservableObject {
 
     func start() {
         refreshPermissions(request: true)
-        refreshVoicePermissions()
+        refreshMicrophonePermission()
         nativeMediaEventSuppressor.start()
         if touchpadDiagnosticMode { touchpadEventDiagnostics.start() }
         observeFrontmostApplication()
@@ -178,6 +184,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        smart.stop()
         holdTimer?.invalidate()
         cancelRemoteInput()
         monitor.stop()
@@ -185,13 +192,13 @@ final class AppModel: ObservableObject {
         touchpadEventDiagnostics.stop()
         executor.cancelApplicationSwitcher()
         executor.stopVolumeAdjustment()
-        voiceService.cancel()
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }
     }
 
     func refreshPermissions(request: Bool = false) {
         inputMonitoringGranted = PermissionManager.inputMonitoring(request: request)
         accessibilityGranted = PermissionManager.accessibility(request: request)
+        refreshShortcuts()
         statusRevision += 1
     }
 
@@ -227,21 +234,15 @@ final class AppModel: ObservableObject {
         SMAppService.openSystemSettingsLoginItems()
     }
 
-    func refreshVoicePermissions() {
+    func refreshMicrophonePermission() {
         microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        speechRecognitionGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
         statusRevision += 1
     }
 
-    func requestVoicePermissions() {
+    func requestMicrophonePermission() {
         Task {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
-            if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-                _ = await withCheckedContinuation { continuation in
-                    SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-                }
-            }
-            refreshVoicePermissions()
+            refreshMicrophonePermission()
         }
     }
 
@@ -301,28 +302,8 @@ final class AppModel: ObservableObject {
         persist()
     }
 
-    func setVoiceInputMode(_ mode: VoiceInputMode) {
-        guard mode != .remoteMicrophoneExperimental else {
-            lastMessage = language == .chinese ? "遥控器麦克风方案尚未实现" : "Siri Remote microphone is not implemented"
-            return
-        }
-        if voiceState != .idle { voiceService.cancel(); voiceState = .idle }
-        configuration.voiceInputMode = mode
-        persist()
-    }
-
-    func setTranscriptionSource(_ source: TranscriptionSource) {
-        configuration.transcriptionSource = source
-        persist()
-    }
-
     func setSpeechRecognitionLanguage(_ language: SpeechRecognitionLanguage) {
         configuration.speechRecognitionLanguage = language
-        persist()
-    }
-
-    func setVoiceTranscriptionTiming(_ timing: VoiceTranscriptionTiming) {
-        configuration.voiceTranscriptionTiming = timing
         persist()
     }
 
@@ -336,27 +317,17 @@ final class AppModel: ObservableObject {
         configuration.cloudProviders?[provider] ?? CloudProviderConfiguration()
     }
 
-    func saveCloudConfiguration(_ value: CloudProviderConfiguration, provider: CloudProvider, plainAPIKey: String?) {
+    func saveCloudConfiguration(_ value: CloudProviderConfiguration, provider: CloudProvider, plainAPIKey: String?) throws {
         var copy = value
         if let plainAPIKey, !plainAPIKey.isEmpty {
-            do { copy.encryptedAPIKey = try credentialStore.encrypt(plainAPIKey) }
-            catch { lastMessage = error.localizedDescription; return }
+            copy.encryptedAPIKey = try credentialStore.encrypt(plainAPIKey)
         }
+        copy.textModel = copy.textModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        copy.transcriptionModel = copy.transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var providers = configuration.cloudProviders ?? [:]
         providers[provider] = copy
         configuration.cloudProviders = providers
         persist()
-    }
-
-    func testCloudProvider(_ provider: CloudProvider) {
-        let configuration = cloudConfiguration(for: provider)
-        lastMessage = language == .chinese ? "正在测试 \(provider.rawValue)…" : "Testing \(provider.rawValue)…"
-        Task {
-            do {
-                _ = try await CloudModelGateway().generateText("Reply only with OK.", provider: provider, configuration: configuration)
-                lastMessage = language == .chinese ? "\(provider.rawValue) 连接成功" : "\(provider.rawValue) connection succeeded"
-            } catch { lastMessage = error.localizedDescription }
-        }
     }
 
     var profiles: [AppProfile] { configuration.profiles }
@@ -368,6 +339,7 @@ final class AppModel: ObservableObject {
         case .terminal: return "Terminal"
         case .ghostty: return "Ghostty"
         case .otty: return "Otty"
+        case .rex: return "Rex"
         case .kitty: return "Kitty"
         case .chrome: return "Chrome"
         case .edge: return "Edge"
@@ -461,16 +433,94 @@ final class AppModel: ObservableObject {
         let next = configuration.profile(forBundleIdentifier: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         guard currentProfile != next else { return }
         currentProfile = next
-        if voiceState != .idle {
-            voiceService.cancel()
-            voiceState = .idle
-            lastMessage = language == .chinese ? "因切换应用已取消录音" : "Recording cancelled because the active profile changed"
-        }
         statusRevision += 1
+    }
+
+    var voiceOptions: VoiceConfiguration {
+        get { configuration.smartVoice ?? VoiceConfiguration() }
+        set {
+            let old = voiceOptions
+            if old.remote != newValue.remote { resetVoiceGestures() }
+            if (smart.fromRemote && !newValue.remote) || (!smart.fromRemote && !newValue.keyboard) {
+                smart.cancel()
+            }
+            if old.enabled != newValue.enabled {
+                resetVoiceGestures()
+                smart.cancel()
+            }
+            configuration.smartVoice = newValue
+            if old.keyboard != newValue.keyboard || old.enabled != newValue.enabled { refreshShortcuts() }
+            persist()
+        }
+    }
+
+    func refreshShortcuts() {
+        shortcutReady = smart.listen(!diagnosticInputMode && voiceOptions.enabled && voiceOptions.keyboard)
+    }
+
+    private func resetVoiceGestures() {
+        voiceGestures.cancelAll()
+        if decidingSiri { smart.clearIndicator() }
+        decidingSiri = false
+    }
+
+    var siriMappingConflict: Bool {
+        let id = RemoteAdapterRegistry.appleID
+        let profile = currentProfile
+        return configuration.resolvedAction(for: .siri, gesture: .tap, profile: profile, modelID: id) != .toggleVoiceTranscription
+            || [.doubleTap, .hold].contains { configuration.resolvedAction(for: .siri, gesture: $0, profile: profile, modelID: id) != .none }
+    }
+
+    private func voiceOutput(_ outputs: [GestureOutput]) {
+        guard decidingSiri, case .perform(_, let gesture)? = outputs.first else { return }
+        decidingSiri = false
+        voiceGestures.cancelAll()
+        let mode: VoiceMode = gesture == .tap ? .dictate : gesture == .hold ? .translate : .edit
+        smart.handle(.start(mode), configuration: configuration, remote: true)
+    }
+
+    private func handleVoiceButton(_ button: RemoteButton, pressed: Bool) -> Bool {
+        if !pressed, capturedButtons.remove(button) != nil {
+            if button == .siri && decidingSiri { voiceOutput(voiceGestures.release(.siri, at: Date())) }
+            return true
+        }
+        guard pressed, !diagnosticInputMode, !isMIRC, voiceOptions.enabled,
+              voiceOptions.remote else { return false }
+        if capturedButtons.contains(button) { return true }
+        if smart.active || decidingSiri {
+            let intent: VoiceIntent?
+            switch button {
+            case .back: intent = .cancel
+            case .siri where smart.active: intent = smart.hasResult ? .confirm : .finish
+            case .left, .up: intent = smart.translating ? .previousLanguage : nil
+            case .right, .down: intent = smart.translating ? .nextLanguage : nil
+            case .center: intent = smart.preview ? .confirm : nil
+            default: intent = nil
+            }
+            if let intent {
+                capturedButtons.insert(button)
+                resetVoiceGestures()
+                smart.handle(intent, configuration: configuration, remote: true)
+                return true
+            }
+        }
+        guard button == .siri, !smart.active else { return false }
+        if !decidingSiri {
+            updateProfile()
+            guard voiceOptions.overrideSiri || !siriMappingConflict else { return false }
+            decidingSiri = true
+            voiceGestures = ButtonGestureEngine(holdThresholdMilliseconds: configuration.holdThresholdMilliseconds,
+                                                 doubleTapIntervalMilliseconds: configuration.doubleTapIntervalMilliseconds ?? 200)
+            smart.primeRemote(configuration)
+        }
+        capturedButtons.insert(button)
+        voiceGestures.press(button, at: Date())
+        return true
     }
 
     private func handle(_ button: RemoteButton, isPressed: Bool) {
         guard learningButton == nil else { return }
+        if handleVoiceButton(button, pressed: isPressed) { return }
         if button == .playPause, isPressed {
             nativeMediaEventSuppressor.suppressNextPlayPauseEvent()
         }
@@ -496,7 +546,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func flushHolds() { perform(gestureEngine.advance(to: Date())) }
+    private func flushHolds() {
+        if decidingSiri { voiceOutput(voiceGestures.advance(to: Date())) }
+        perform(gestureEngine.advance(to: Date()))
+    }
 
     private func perform(_ outputs: [GestureOutput]) {
         guard !outputs.isEmpty else { return }
@@ -516,11 +569,11 @@ final class AppModel: ObservableObject {
             let action = self.action(for: button, gesture: gesture, profile: actionProfile)
             recordDiagnostic("\(currentProfile.rawValue): \(button.rawValue) \(gesture.rawValue) → \(action.rawValue)")
             if action == .toggleVoiceTranscription {
-                guard voiceInputMode == .macMicrophone else {
-                    lastMessage = language == .chinese ? "请先在设备设置中启用 Mac 麦克风转写" : "Enable Mac microphone transcription in Device settings first"
+                guard voiceOptions.enabled, isMIRC || voiceOptions.remote else {
+                    lastMessage = language == .chinese ? "请先在语音输入中启用云端听写" : "Enable cloud dictation in Voice first"
                     continue
                 }
-                toggleVoiceTranscription()
+                smart.handle(smart.active ? .finish : .start(.dictate), configuration: configuration, remote: true)
                 continue
             }
             guard accessibilityGranted else {
@@ -537,142 +590,6 @@ final class AppModel: ObservableObject {
             }
         }
     }
-
-    private func toggleVoiceTranscription() {
-        recordDiagnostic("Voice: voice button received state=\(voiceState) mode=\(voiceInputMode.rawValue) profile=\(currentProfile.rawValue)")
-        if voiceState == .idle {
-            let source = transcriptionSource
-            let recognitionLanguage = speechRecognitionLanguage
-            let timing = voiceTranscriptionTiming
-            if source == .cloud {
-                let provider = cloudTranscriptionProvider
-                guard provider.supportsTranscription else {
-                    lastMessage = language == .chinese ? "Claude 当前不支持云端语音转写" : "Claude does not support cloud transcription"
-                    return
-                }
-                let cloud = cloudConfiguration(for: provider)
-                guard cloud.isEnabled, cloud.encryptedAPIKey != nil, !cloud.transcriptionModel.isEmpty else {
-                    lastMessage = language == .chinese ? "请先配置云端转写提供者和模型" : "Configure a cloud transcription provider and model first"
-                    return
-                }
-            }
-            // Reserve the toggle immediately so repeated HID events cannot
-            // launch multiple concurrent audio/Speech initialization tasks.
-            voiceState = .transcribing
-            liveTranscript = ""
-            injectedLiveTranscript = ""
-            liveSpeechSegment = ""
-            lastMessage = language == .chinese ? "正在启动录音…" : "Starting recording…"
-            Task {
-                do {
-                    try await voiceService.start(source: source, localeIdentifier: recognitionLanguage.localeIdentifier, timing: timing)
-                    voiceState = .recording
-                    lastMessage = language == .chinese ? "正在录音，再次轻按语音键结束" : "Recording — tap the voice button again to stop"
-                } catch {
-                    voiceState = .idle
-                    lastMessage = error.localizedDescription
-                    recordDiagnostic("Voice: start failed: \(error.localizedDescription)")
-                    refreshVoicePermissions()
-                }
-            }
-        } else if voiceState == .recording {
-            voiceState = .transcribing
-            lastMessage = language == .chinese ? "正在转写…" : "Transcribing…"
-            let source = transcriptionSource
-            let provider = cloudTranscriptionProvider
-            let cloud = cloudConfiguration(for: provider)
-            let languageCode = speechRecognitionLanguage.languageCode ?? Locale.autoupdatingCurrent.language.languageCode?.identifier
-            Task {
-                do {
-                    let text = try await voiceService.stop(source: source, cloudProvider: provider, cloudConfiguration: cloud, languageCode: languageCode)
-                    recordDiagnostic("Voice: transcription returned length=\(text.count)")
-                    let copied: Bool
-                    let pasted: Bool
-                    if accessibilityGranted {
-                        let hasLiveText = voiceTranscriptionTiming == .realtime && !injectedLiveTranscript.isEmpty
-                        if hasLiveText, text == injectedLiveTranscript {
-                            NSPasteboard.general.clearContents()
-                            copied = NSPasteboard.general.setString(text, forType: .string)
-                            pasted = copied // The final text is already at the cursor.
-                        } else if hasLiveText {
-                            pasted = executor.replaceTransientTextAtCursor(previous: injectedLiveTranscript, with: text)
-                            copied = pasted
-                        } else {
-                            NSPasteboard.general.clearContents()
-                            copied = NSPasteboard.general.setString(text, forType: .string)
-                            pasted = copied && executor.pasteFromClipboard()
-                        }
-                        if pasted { injectedLiveTranscript = text }
-                    } else {
-                        NSPasteboard.general.clearContents()
-                        copied = NSPasteboard.general.setString(text, forType: .string)
-                        pasted = false
-                    }
-                    liveTranscript = text
-                    liveSpeechSegment = ""
-                    recordDiagnostic("Voice: clipboard write=\(copied)")
-                    recordDiagnostic("Voice: paste attempted=\(accessibilityGranted) result=\(pasted)")
-                    lastMessage = accessibilityGranted
-                        ? (language == .chinese ? "已转写并粘贴" : "Transcribed and pasted")
-                        : (language == .chinese ? "已转写并复制到剪贴板（需要辅助功能权限以自动粘贴）" : "Transcribed and copied; Accessibility is required to paste")
-                    recordDiagnostic("Voice transcription completed using \(source.rawValue)")
-                } catch {
-                    lastMessage = error.localizedDescription
-                    recordDiagnostic("Voice transcription failed: \(error.localizedDescription)")
-                }
-                voiceState = .idle
-            }
-        }
-    }
-
-    private func receivePartialTranscript(_ text: String) {
-        guard voiceTranscriptionTiming == .realtime, voiceState == .recording else { return }
-        liveTranscript = text
-        guard accessibilityGranted else { return }
-        applyLiveSpeechCandidate(text)
-    }
-
-    /// Speech may restart its partial hypothesis after a short pause. Keep the
-    /// text that was already committed to the target app and only revise the
-    /// current trailing hypothesis.
-    private func applyLiveSpeechCandidate(_ candidate: String) {
-        guard !candidate.isEmpty else { return }
-        guard candidate != liveSpeechSegment else { return }
-
-        if liveSpeechSegment.isEmpty {
-            replaceLiveSuffix(previous: "", with: candidate)
-            return
-        }
-
-        let prefixLength = commonPrefixLength(liveSpeechSegment, candidate)
-        // A meaningful shared prefix means Speech is revising the same phrase.
-        // Otherwise it has begun a new utterance after a pause: append it.
-        if prefixLength >= 2 {
-            let previousSuffix = String(liveSpeechSegment.dropFirst(prefixLength))
-            let replacementSuffix = String(candidate.dropFirst(prefixLength))
-            replaceLiveSuffix(previous: previousSuffix, with: replacementSuffix, replacingSegmentWith: candidate)
-        } else {
-            let separator = injectedLiveTranscript.isEmpty || injectedLiveTranscript.hasSuffix(" ") || injectedLiveTranscript.hasSuffix("\n") ? "" : " "
-            replaceLiveSuffix(previous: "", with: separator + candidate, replacingSegmentWith: candidate)
-        }
-    }
-
-    private func replaceLiveSuffix(previous: String, with replacement: String, replacingSegmentWith segment: String? = nil) {
-        guard executor.replaceTransientTextAtCursor(previous: previous, with: replacement) else {
-            recordDiagnostic("Voice: live text update failed")
-            return
-        }
-        if !previous.isEmpty { injectedLiveTranscript.removeLast(previous.count) }
-        injectedLiveTranscript += replacement
-        liveSpeechSegment = segment ?? replacement
-        liveTranscript = injectedLiveTranscript
-        recordDiagnostic("Voice: live text updated length=\(injectedLiveTranscript.count)")
-    }
-
-    private func commonPrefixLength(_ lhs: String, _ rhs: String) -> Int {
-        zip(lhs, rhs).prefix { $0 == $1 }.count
-    }
-
 
     private func performApplicationSwitcherAction(for button: RemoteButton) -> String? {
         guard executor.isApplicationSwitcherActive else { return nil }

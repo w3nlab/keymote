@@ -45,7 +45,6 @@ import Foundation
     #expect(AppProfile.forBundleIdentifier("com.microsoft.edgemac") == .edge)
     #expect(AppProfile.forBundleIdentifier("unknown") == .default)
     let config = AppConfiguration()
-    #expect(config.voiceTranscriptionTiming == .afterRecording)
     #expect(config.holdThresholdMilliseconds == 400)
     #expect(config.doubleTapIntervalMilliseconds == 200)
     #expect(config.mappings[.terminal]?.action(for: .center, gesture: .tap) == .confirm)
@@ -98,10 +97,9 @@ import Foundation
     #expect(adapter.button(for: .init(page: 0x0C, usage: 0xFFFF)) == nil)
 }
 
-@Test func voiceConfigurationDefaultsSafelyToLocalAndDisabled() {
+@Test func cloudVoiceDefaultsToOpenAIAndDisabled() {
     let configuration = AppConfiguration()
-    #expect(configuration.voiceInputMode == .disabled)
-    #expect(configuration.transcriptionSource == .localSpeech)
+    #expect(configuration.smartVoice?.enabled != true)
     #expect(configuration.cloudTranscriptionProvider == .openAI)
     #expect(configuration.normalized().cloudProviders?[.openAI] != nil)
     #expect(CloudProvider.anthropic.supportsTranscription == false)

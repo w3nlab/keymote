@@ -1,0 +1,298 @@
+import SwiftUI
+import SriVibeCore
+
+struct VoiceOverlayPositioner {
+    static func origin(frame: CGRect, visible: CGRect, size: CGSize, dockTop: CGFloat?) -> CGPoint {
+        let bottom = max(visible.minY, dockTop ?? frame.minY)
+        return CGPoint(x: round(frame.midX - size.width / 2),
+                       y: round(bottom > frame.minY ? bottom + 20 : frame.minY + 32))
+    }
+}
+
+private final class OverlayHostingView: NSHostingView<VoiceOverlayView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+final class VoiceOverlayController: ObservableObject {
+    @Published var state: VoiceSessionState = .idle
+    @Published var title = ""
+    @Published var result = ""
+    @Published var offset = 0.0
+    @Published var seconds = 0
+    @Published var levels = Array(repeating: 0.0, count: 10)
+    @Published var mode = VoiceMode.dictate
+    @Published var settings = VoiceConfiguration()
+    var chinese = false
+    var send: ((VoiceIntent) -> Void)?
+    var selectLanguage: ((Int) -> Void)?
+    var retry: (() -> Void)?
+    private var screenNumber: AnyHashable?
+    private var tick: Timer?
+    private var start = Date()
+    private var size = CGSize.zero
+    private var nextMove = Date()
+    var volume: (() -> Double)?
+    private lazy var panel: NSPanel = {
+        let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
+        p.isFloatingPanel = true
+        p.hidesOnDeactivate = false
+        p.backgroundColor = .clear
+        p.isOpaque = false
+        p.hasShadow = true
+        p.isReleasedWhenClosed = false
+        let hosting = OverlayHostingView(rootView: VoiceOverlayView(hud: self))
+        hosting.sizingOptions = []
+        p.contentView = hosting
+        return p
+    }()
+
+    private func displayID(_ screen: NSScreen) -> AnyHashable? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? AnyHashable
+    }
+    private var mouseScreen: NSScreen? {
+        NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    }
+    func pin(_ screen: NSScreen?) {
+        screenNumber = (screen ?? mouseScreen).flatMap(displayID)
+        if tick != nil { position() }
+    }
+
+    private func position() {
+        guard let s = NSScreen.screens.first(where: { displayID($0) == screenNumber }) ?? mouseScreen else { return }
+        var dockTop: CGFloat?
+        // An auto-hidden Dock may be visible without changing visibleFrame.
+        if s.visibleFrame.minY == s.frame.minY,
+           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+            let top = NSScreen.screens.first?.frame.maxY ?? 0
+            for window in windows where window[kCGWindowOwnerName as String] as? String == "Dock" {
+                guard let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
+                      let y = bounds["Y"], let x = bounds["X"], let w = bounds["Width"], let h = bounds["Height"],
+                      w > h, h < 240, x <= s.frame.midX, x+w >= s.frame.midX,
+                      abs(top-y-h-s.frame.minY) < 12, top-y > s.frame.minY + 12 else { continue }
+                dockTop = max(dockTop ?? s.frame.minY, top-y)
+            }
+        }
+        let origin = VoiceOverlayPositioner.origin(frame: s.frame, visible: s.visibleFrame, size: size, dockTop: dockTop)
+        let frame = CGRect(origin: origin, size: size)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    func show(_ phase: VoiceSessionState, _ message: String, text: String = "") {
+        let expanded = phase == .preview || phase == .failed
+        if phase == .recording && state != .recording {
+            start = Date(); seconds = 0
+            levels = Array(repeating: 0, count: 10)
+        }
+        state = phase
+        title = message
+        result = text
+        guard expanded || (settings.hud && (phase != .completed || settings.success)) else { hide(); return }
+        if expanded {
+            size = CGSize(width: 380, height: text.isEmpty ? 108 : 202)
+        } else if phase == .recording {
+            if mode == .translate {
+                let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
+                size = CGSize(width: min(320, max(112, ceil(label.width) + (chinese ? 92 : 124))), height: 66)
+            } else if mode == .edit {
+                size = CGSize(width: 112, height: 66)
+            } else {
+                size = CGSize(width: 112, height: 32)
+            }
+        } else {
+            size = CGSize(width: 152, height: 32)
+        }
+        panel.ignoresMouseEvents = !expanded && phase != .recording
+        position()
+        guard tick == nil else { return }
+        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        panel.alphaValue = animate ? 0 : 1
+        offset = animate ? 5 : 0
+        panel.orderFrontRegardless()
+        if animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                panel.animator().alphaValue = 1
+                withAnimation(.easeOut(duration: 0.15)) { offset = 0 }
+            }
+        }
+        nextMove = Date().addingTimeInterval(0.35)
+        let timer = Timer(timeInterval: 1/30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        tick = timer
+    }
+
+    private func refresh() {
+        if Date() >= nextMove { position(); nextMove = Date().addingTimeInterval(0.35) }
+        guard state == .recording else { return }
+        let elapsed = Int(Date().timeIntervalSince(start))
+        if seconds != elapsed { seconds = elapsed }
+        if settings.waveform {
+            let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
+            levels = Array(levels.dropFirst()) + [value]
+        }
+    }
+
+    func hide() {
+        tick?.invalidate(); tick = nil
+        guard size != .zero, panel.isVisible else { return }
+        panel.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
+            panel.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.tick == nil else { return }
+                self.panel.orderOut(nil)
+                self.result = ""
+            }
+        }
+    }
+}
+
+private struct RecordingBar: View {
+    @ObservedObject var hud: VoiceOverlayController
+    @State private var hovering = false
+
+    private func action(_ intent: VoiceIntent, symbol: String, label: String) -> some View {
+        let finish = intent == .finish
+        return Button { hud.send?(intent) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: finish ? 14 : 13, weight: finish ? .bold : .medium))
+                .foregroundStyle(finish ? Color.black : Color.white)
+                .frame(width: 23, height: 23)
+                .background(finish ? Color.white : Color(white: 0.21), in: Circle())
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if hud.mode == .translate {
+                HStack(spacing: 5) {
+                    Text(hud.chinese ? "翻译为" : "Translate to").fixedSize().foregroundStyle(.secondary)
+                    Menu {
+                        ForEach(Array(hud.settings.languages.enumerated()), id: \.offset) { index, name in
+                            Button { hud.selectLanguage?(index) } label: {
+                                if name == hud.title { Label(name, systemImage: "checkmark") }
+                                else { Text(name) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(hud.title).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                        }
+                    }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .frame(maxWidth: 232).help(hud.title)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10).frame(height: 28)
+                .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
+            } else if hud.mode == .edit {
+                Label(hud.chinese ? "修改选区" : "Edit selection", systemImage: "pencil")
+                    .font(.system(size: 12, weight: .medium))
+                    .padding(.horizontal, 8).frame(height: 28)
+                    .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
+            }
+            HStack(spacing: 0) {
+                action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
+                Group {
+                    if hud.settings.timer && (hovering || !hud.settings.waveform) {
+                        Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    } else if hud.settings.waveform {
+                        HStack(spacing: 2) {
+                            ForEach(hud.levels.indices, id: \.self) { i in
+                                let weight = 1 - abs(Double(i) - 4.5) / 6
+                                Capsule().frame(width: 2, height: 2 + 14 * weight * hud.levels[i])
+                            }
+                        }
+                    } else {
+                        Image(systemName: "mic.fill")
+                    }
+                }
+                .frame(width: 48, height: 24)
+                action(.finish, symbol: "checkmark", label: hud.chinese ? "结束录音" : "Finish recording")
+            }
+            .background(Color.black, in: Capsule())
+            .onHover { hovering = $0 }
+        }
+        .foregroundStyle(.white)
+    }
+}
+
+struct VoiceOverlayView: View {
+    @ObservedObject var hud: VoiceOverlayController
+
+    var body: some View {
+        Group {
+            if hud.state == .recording {
+                RecordingBar(hud: hud)
+            } else if hud.state == .preview || hud.state == .failed {
+                resultCard
+            } else {
+                HStack(spacing: 5) {
+                    if hud.state == .completed { Image(systemName: "checkmark") }
+                    else if hud.state == .cancelled { Image(systemName: "xmark") }
+                    Text(hud.title).lineLimit(1)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 13)
+                .frame(height: 32)
+                .background(Color.black, in: Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .offset(y: hud.offset)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var resultCard: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                if hud.state == .failed { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
+                else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint) }
+                Text(hud.title).lineLimit(3)
+            }
+            if !hud.result.isEmpty {
+                ScrollView {
+                    Text(hud.result).font(.body).lineSpacing(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(10)
+                }
+                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            }
+            HStack {
+                if hud.state == .preview && hud.settings.remote {
+                    Text(hud.chinese ? "Siri 键复制 · 返回键关闭" : "Siri copies · Back closes")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button((hud.chinese ? "关闭" : "Close") + (hud.settings.keyboard ? " Esc" : "")) { hud.send?(.cancel) }
+                if let retry = hud.retry { Button(hud.chinese ? "重试" : "Retry", action: retry) }
+                if !hud.result.isEmpty {
+                    Button((hud.chinese ? "复制" : "Copy") + (hud.settings.keyboard ? " ↵" : "")) { hud.send?(.confirm) }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.16)))
+    }
+}

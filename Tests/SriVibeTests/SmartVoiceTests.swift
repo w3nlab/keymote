@@ -1,0 +1,238 @@
+import os
+import AppKit
+import Foundation
+import Testing
+import SriVibeCore
+@testable import SriVibe
+
+@Test func hudAvoidsDockOnSecondaryDisplay() {
+    let screen = CGRect(x: -1920, y: 120, width: 1920, height: 1080)
+    let size = CGSize(width: 112, height: 32)
+    let dock = VoiceOverlayPositioner.origin(frame: screen, visible: screen.insetBy(dx: 0, dy: 80), size: size, dockTop: nil)
+    #expect(dock == CGPoint(x: -1016, y: 220))
+    #expect(VoiceOverlayPositioner.origin(frame: screen, visible: screen, size: size, dockTop: nil).y == 152)
+    #expect(VoiceOverlayPositioner.origin(frame: screen, visible: screen, size: size, dockTop: 230).y == 250)
+}
+
+@Test(arguments: [VoiceMode.dictate, .translate, .edit])
+func promptContainsOnlyModeInputs(_ mode: VoiceMode) throws {
+    let request = TextProcessingRequest(mode: mode, transcript: "周五发布 Keymote",
+        targetLanguage: mode == .translate ? "English" : nil, selectedText: mode == .edit ? "original" : nil,
+        style: .development, subject: false, dictionary: [])
+    let prompt = try PromptBuilder.input(request)
+    #expect(!prompt.contains("\"before\"") && !prompt.contains("\"after\""))
+    #expect(prompt.contains("周五发布 Keymote"))
+    #expect(prompt.contains("original") == (mode == .edit))
+    #expect(prompt.contains("English") == (mode == .translate))
+    #expect(!prompt.contains("gpt-transcribe"))
+}
+
+private final class ModelFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let url = request.url!
+        let body: String
+        if url.path.hasSuffix("transcriptions") {
+            var data = request.httpBody ?? Data()
+            if let stream = request.httpBodyStream {
+                stream.open()
+                var bytes = [UInt8](repeating: 0, count: 8192)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&bytes, maxLength: bytes.count)
+                    if n <= 0 { break }
+                    data.append(contentsOf: bytes.prefix(n))
+                }
+                stream.close()
+            }
+            let payload = String(decoding: data, as: UTF8.self)
+            let valid = payload.contains("keywords[]") && payload.contains("languages[]")
+                && !payload.contains("name=\"language\"") && payload.contains("Keymote")
+            if payload.contains("RIFF") && payload.contains("WAVE") && data.count > 3200 {
+                body = #"{"text":"test phrase"}"#
+            } else {
+                body = valid ? #"{"text":"测试"}"# : "{}"
+            }
+        } else {
+            let reason = request.value(forHTTPHeaderField: "Authorization") == "Bearer cutoff" ? "length" : "stop"
+            body = #"{"choices":[{"finish_reason":"\#(reason)","message":{"content":"output"}}]}"#
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@Test func mockGPTMultipartAndTruncatedText() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [ModelFixture.self]
+    let gateway = CloudModelGateway(makeSession: { URLSession(configuration: configuration) }, decrypt: { $0 })
+    var config = CloudProviderConfiguration(isEnabled: true, encryptedAPIKey: "mock", transcriptionModel: "gpt-transcribe", textModel: "mock")
+    let check = try await VoiceModelCheck.run(provider: .openAI, configuration: config, audio: true, gateway: gateway)
+    #expect(check == "test phrase")
+    let result = try await gateway.transcribe(audio: Data([1]), provider: .openAI, configuration: config, languageCode: "zh", keywords: ["Keymote"])
+    #expect(result.text == "测试")
+    let output = try await gateway.generateText("prompt", provider: .openAI, configuration: config)
+    #expect(output == "output")
+    config.encryptedAPIKey = "cutoff"
+    await #expect(throws: CloudModelError.self) {
+        try await gateway.generateText("prompt", provider: .openAI, configuration: config)
+    }
+}
+
+@MainActor private final class FakeAudio: SpeechRecognizer {
+    var level: Double = 0
+    var starts = 0
+    var finishes = 0
+    var cancelled = 0
+    func start() async throws { starts += 1 }
+    func finish() async throws -> VoiceTranscript {
+        finishes += 1
+        try? await Task.sleep(for: .milliseconds(5))
+        throw CancellationError()
+    }
+    func cancel() { cancelled += 1 }
+}
+
+@Test @MainActor func repeatedCancellationIgnoresStaleAudioTasks() async throws {
+    let fake = FakeAudio()
+    let controller = VoiceSessionController(makeRecognizer: { _ in fake }, destination: { _ in TestDestination() })
+    defer { controller.stop() }
+    var settings = VoiceConfiguration()
+    settings.enabled = true
+    settings.hud = false
+    settings.ai = false
+    settings.context = false
+    var config = AppConfiguration()
+    config.smartVoice = settings
+    config.cloudProviders = [.openAI: CloudProviderConfiguration(isEnabled: true, encryptedAPIKey: "fake", transcriptionModel: "test")]
+    for _ in 0..<50 {
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        let id = controller.session?.id
+        controller.handle(.start(.edit), configuration: config, remote: true)
+        #expect(controller.session?.id == id)
+        controller.handle(.finish, configuration: config, remote: true)
+        for _ in 0..<100 where controller.session?.state != .recognizing { await Task.yield() }
+        #expect(controller.session?.state == .recognizing)
+        controller.cancel()
+        #expect(!controller.active)
+    }
+    try await Task.sleep(for: .milliseconds(15))
+    #expect(!controller.active)
+    #expect(fake.starts == 50)
+    #expect(fake.cancelled == 50)
+}
+
+@Test @MainActor func nonActivatingVoicePanelLayout() async throws {
+    let app = NSApplication.shared
+    guard let screen = NSScreen.main else { return }
+    let hud = VoiceOverlayController()
+    hud.pin(screen)
+    let previous = app.keyWindow
+    hud.show(.recording, "Listening")
+    defer { hud.hide() }
+    try await Task.sleep(for: .milliseconds(230))
+    let panel = try #require(app.windows.compactMap { $0 as? NSPanel }.first {
+        $0.isVisible && $0.frame.width == 112 && $0.styleMask.contains(.nonactivatingPanel) && $0.level == .floating
+    })
+    #expect(app.keyWindow === previous)
+    #expect(!panel.ignoresMouseEvents)
+    #expect(panel.frame.size == CGSize(width: 112, height: 32))
+    #expect(abs(panel.frame.midX - screen.frame.midX) <= 1)
+    #expect(panel.frame.minY >= screen.visibleFrame.minY + 20)
+    #expect(panel.alphaValue > 0.9)
+    hud.mode = .translate
+    hud.show(.recording, "English")
+    #expect(panel.frame.width < 200)
+    #expect(panel.frame.height == 66)
+    let base = panel.frame.minY
+    hud.show(.recording, "Português (Brasil)")
+    #expect(panel.frame.width <= 320)
+    #expect(panel.frame.minY == base)
+    hud.show(.processing, "Translating…")
+    #expect(panel.ignoresMouseEvents)
+    #expect(panel.frame.height == 32)
+    hud.show(.preview, "Copy", text: "Result")
+    #expect(panel.frame.height == 202)
+    #expect(!panel.ignoresMouseEvents)
+    #expect(app.keyWindow === previous)
+    hud.hide()
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(!panel.isVisible)
+}
+
+@MainActor @Test func fnConsumesBothEdgesAndFiresOnce() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var intents: [VoiceIntent] = []
+    monitor.send = { intents.append($0) }
+    #expect(monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn))
+    #expect(monitor.consume(.keyDown, code: 63, flags: []))
+    #expect(monitor.consume(.keyDown, code: 63, flags: [], repeating: true))
+    #expect(intents.isEmpty)
+    #expect(monitor.consume(.flagsChanged, code: 63, flags: []))
+    #expect(monitor.consume(.keyUp, code: 63, flags: []))
+    monitor.active = true
+    #expect(monitor.consume(.keyDown, code: 63, flags: []))
+    #expect(monitor.consume(.keyUp, code: 63, flags: []))
+    #expect(intents == [.start(.dictate), .finish])
+}
+
+@MainActor @Test func fnChordsDoNotTriggerDictationOnRelease() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var intents: [VoiceIntent] = []
+    monitor.send = { intents.append($0) }
+    for code in [56, 49, 123, 14] {
+        #expect(monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn))
+        if code == 56 {
+            #expect(!monitor.consume(.flagsChanged, code: code, flags: [.maskShift, .maskSecondaryFn]))
+        } else {
+            #expect(monitor.consume(.keyDown, code: code, flags: .maskSecondaryFn) == (code == 49))
+            #expect(monitor.consume(.keyUp, code: code, flags: .maskSecondaryFn) == (code == 49))
+        }
+        #expect(monitor.consume(.flagsChanged, code: 63, flags: []))
+    }
+    #expect(intents == [.start(.translate), .start(.edit)])
+    #expect(!monitor.consume(.keyDown, code: 49, flags: [.maskCommand, .maskControl]))
+}
+
+private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let audio = request.url?.path.hasSuffix("transcriptions") == true
+        client?.urlProtocol(self, didFailWithError: URLError(audio ? .networkConnectionLost : .timedOut))
+    }
+    override func stopLoading() {}
+}
+
+@Test func failedCloudPostRequiresExplicitRetryOnFreshSession() async throws {
+    let count = OSAllocatedUnfairLock(initialState: 0)
+    let gateway = CloudModelGateway(makeSession: {
+        let attempt = count.withLock { $0 += 1; return $0 }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = attempt == 2 ? [ModelFixture.self] : [DroppedVoiceConnection.self]
+        return URLSession(configuration: config)
+    }, decrypt: { $0 })
+    let config = CloudProviderConfiguration(isEnabled: true, encryptedAPIKey: "mock",
+        transcriptionModel: "gpt-transcribe", textModel: "mock")
+    func transcribe() async throws -> String {
+        try await gateway.transcribe(audio: Data([1]), provider: .openAI, configuration: config,
+            languageCode: "zh", keywords: ["Keymote"]).text
+    }
+    do {
+        _ = try await transcribe()
+        Issue.record("Dropped request should fail without replay")
+    } catch CloudModelError.transport(let code, _) {
+        #expect(code == .networkConnectionLost)
+    }
+    #expect(count.withLock { $0 } == 1)
+    #expect(try await transcribe() == "测试")
+    do {
+        _ = try await gateway.generateText("test", provider: .openAI, configuration: config)
+        Issue.record("Expected text timeout")
+    } catch CloudModelError.transport(let code, _) {
+        #expect(code == .timedOut)
+    }
+    #expect(count.withLock { $0 } == 3)
+}

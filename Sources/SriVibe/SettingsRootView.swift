@@ -11,10 +11,11 @@ struct SettingsRootView: View {
     @State private var selectedTab: SettingsTab = .device
 
     private enum SettingsTab: String, CaseIterable {
-        case device, mappings, cloud, permissions, diagnostics
+        case device, mappings, voice, cloud, permissions, diagnostics
 
         var symbol: String {
             switch self {
+            case .voice: "waveform"
             case .device: "dot.radiowaves.left.and.right"
             case .mappings: "rectangle.3.group"
             case .cloud: "cloud"
@@ -24,48 +25,95 @@ struct SettingsRootView: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
-                    Button { selectedTab = tab } label: {
-                        Label(tab == .cloud ? (model.language == .chinese ? "云端模型" : "Cloud models") : t(tab.rawValue),
-                              systemImage: tab.symbol)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(SettingsTabButtonStyle(isSelected: selectedTab == tab))
-                    .accessibilityAddTraits(selectedTab == tab ? [.isSelected] : [])
-                    .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+    private func title(for tab: SettingsTab) -> String {
+        switch tab {
+        case .voice: localized("语音输入", "Voice")
+        case .cloud: localized("云端模型", "Cloud models")
+        default: t(tab.rawValue)
+        }
+    }
+
+    private func sidebar(compact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable().frame(width: 32, height: 32)
+                if !compact {
+                    Text("Keymote").font(.system(size: 18, weight: .semibold))
                 }
             }
-            .padding(5)
-            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 14))
-            .frame(maxWidth: 820)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 18)
-
-            Divider().overlay(Color.primary.opacity(0.025))
-
-            // Retain each page's local edits and scroll position when switching tabs.
-            ZStack {
-                tabPage(.device) { deviceView }
-                tabPage(.mappings) { mappingsView }
-                tabPage(.cloud) { cloudView }
-                tabPage(.permissions) { permissionsView }
-                tabPage(.diagnostics) { diagnosticsView }
+            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
+            .padding(.horizontal, 6)
+            .padding(.bottom, 21)
+            ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
+                if tab == .permissions {
+                    Divider().padding(10)
+                }
+                SidebarItem(title: title(for: tab), symbol: tab.symbol,
+                            selected: selectedTab == tab, compact: compact) {
+                    selectedTab = tab
+                }
+                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Spacer()
+            HStack(spacing: 8) {
+                Image(systemName: model.statusSymbol).font(.system(size: 19))
+                    .foregroundStyle(model.remoteIsListening ? Color.green : Color.secondary)
+                if !compact {
+                    Text(model.remoteIsListening ? model.selectedDevice?.name ?? model.statusText : localized("遥控器未连接", "Remote offline")).font(.callout).foregroundStyle(.secondary)
+                        .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
+            .padding(10)
+            .help(model.statusText)
         }
-        .frame(minWidth: 900, minHeight: 640)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.horizontal, compact ? 8 : 12)
+        .padding(.top, 45)
+        .padding(.bottom, 12)
+        .frame(width: compact ? 64 : 188)
+        .background(Color.primary.opacity(0.035))
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                sidebar(compact: geometry.size.width < 1089)
+                Divider()
+                pages
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 965, minHeight: 640)
+        .background(Color(nsColor: .textBackgroundColor))
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear { model.refreshLoginItemStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshLoginItemStatus()
+            model.refreshPermissions()
+            model.refreshMicrophonePermission()
         }
         .onChange(of: model.selectedModelID) { _, _ in
             if !model.supportedButtons.contains(selectedButton) { selectedButton = .center }
         }
+    }
+
+    // Retain local edits and scroll position across navigation.
+    private var pages: some View {
+        ZStack {
+            tabPage(.device) { deviceView }
+            tabPage(.mappings) {
+                mappingsView.padding(.top, 32)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+            tabPage(.cloud) { cloudView }
+            tabPage(.permissions) { permissionsView }
+            tabPage(.diagnostics) { diagnosticsView }
+            tabPage(.voice) {
+                VoiceSettingsView(model: model, showCloud: { selectedTab = .cloud }, showPermissions: { selectedTab = .permissions })
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func tabPage<Content: View>(_ tab: SettingsTab, @ViewBuilder content: () -> Content) -> some View {
@@ -78,261 +126,73 @@ struct SettingsRootView: View {
     }
 
     private var deviceView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                pageHeading(t("device"), subtitle: localized("连接遥控器，调整你的操作与语音偏好。", "Connect your remote and personalize controls and voice input."))
-                remoteSettings
-                applicationSettings
-                voiceSettings
-                timingSettings
+        SettingsPage {
+            Text(t("device")).settingsTitle()
+            SettingsSection(title: localized("遥控器", "Remote"), symbol: "dot.radiowaves.left.and.right") {
+                SettingsRow(title: t("activeRemote"), detail: "Apple Siri Remote · Xiaomi MIRC") {
+                    SettingsSelector(title: t("activeRemote"), selection: Binding(
+                        get: { model.configuration.selectedDeviceID ?? "" },
+                        set: { model.selectDevice($0.isEmpty ? nil : $0) }
+                    ), choices: remoteIDs) { id in
+                        id.isEmpty ? t("noRemote") : model.devices.first { $0.id == id }?.name ?? localized("未连接", "Disconnected")
+                    }
+                }
+                SettingsRow(title: localized("连接状态", "Connection")) {
+                    StatusLine(title: model.statusText, active: model.remoteIsListening)
+                    Button { model.reconnect() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(SettingsAction(kind: .icon))
+                        .accessibilityLabel(t("reconnect")).help(t("reconnect"))
+                }
             }
-            .frame(maxWidth: 820)
-            .padding(28)
-            .frame(maxWidth: .infinity)
+            applicationSettings
+            SettingsSection(title: localized("按键时序", "Button timing"), symbol: "timer") {
+                let hold = localized("长按阈值", "Long-press threshold")
+                let double = localized("双击间隔", "Double-tap interval")
+                SettingsRow(title: hold, detail: localized("按住多久触发长按操作", "How long to hold before the action triggers")) {
+                    TimingControl(title: hold, value: Binding(get: { model.configuration.holdThresholdMilliseconds },
+                                                            set: model.updateHoldThreshold), range: 300...1500, step: 50)
+                }
+                SettingsRow(title: double, detail: localized("已配置双击的按键才会等待此间隔", "Only buttons with a double-tap action wait for this interval")) {
+                    TimingControl(title: double, value: Binding(get: { model.configuration.doubleTapIntervalMilliseconds ?? 200 },
+                                                              set: model.updateDoubleTapInterval), range: 150...800, step: 25)
+                }
+            }
         }
     }
 
-    private var remoteSettings: some View {
-        deviceSection(localized("遥控器连接", "Remote connection"), subtitle: "Apple Siri Remote · Xiaomi MIRC", symbol: "dot.radiowaves.left.and.right") {
-            deviceRow(t("activeRemote")) {
-                Picker(t("activeRemote"), selection: Binding(
-                    get: { model.configuration.selectedDeviceID ?? "" },
-                    set: { model.selectDevice($0.isEmpty ? nil : $0) }
-                )) {
-                    Text(t("noRemote")).tag("")
-                    ForEach(model.devices) { device in
-                        Text(device.name).tag(device.id)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 260)
-            }
-            HStack(spacing: 12) {
-                Label(model.statusText, systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 16)
-                Button { model.reconnect() } label: {
-                    Label(t("reconnect"), systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-            }
-            .padding(18)
-            .background(Color.primary.opacity(0.025))
-        }
+    private var remoteIDs: [String] {
+        var ids = [""] + model.devices.map(\.id)
+        if let id = model.configuration.selectedDeviceID, !ids.contains(id) { ids.insert(id, at: 1) }
+        return ids
     }
 
     private var applicationSettings: some View {
-        deviceSection(t("application"), subtitle: localized("显示方式、界面语言与启动应用", "Display, language and launch preferences"), symbol: "app.badge") {
-            deviceRow(localized("登录时启动", "Launch at login"), detail: localized("登录 Mac 后自动运行 Keymote", "Automatically run Keymote when you log in to your Mac")) {
-                Toggle(localized("登录时启动", "Launch at login"), isOn: Binding(
-                    get: { model.launchesAtLogin },
-                    set: { model.setLaunchesAtLogin($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-            }
+        SettingsSection(title: localized("通用", "General"), symbol: "laptopcomputer") {
+            SettingsSwitch(title: localized("登录时启动", "Launch at login"),
+                           detail: localized("登录 Mac 后自动运行 Keymote", "Automatically run Keymote when you log in to your Mac"),
+                           isOn: Binding(get: { model.launchesAtLogin }, set: model.setLaunchesAtLogin))
             if model.loginItemStatus == .requiresApproval {
-                deviceRow(localized("等待系统批准", "System approval required"), detail: localized("请在系统设置中允许 Keymote 登录时运行。", "Allow Keymote to run at login in System Settings.")) {
+                SettingsRow(title: localized("等待系统批准", "System approval required")) {
                     Button(localized("打开登录项设置…", "Open Login Items…")) { model.openLoginItemSettings() }
-                        .buttonStyle(.bordered)
                 }
             }
             if let error = model.loginItemError {
                 Text(localized("无法更改登录时启动：", "Could not change launch at login: ") + error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 14)
+                    .foregroundStyle(.red).textSelection(.enabled)
             }
-            deviceDivider
-            deviceRow(t("showInDock")) {
-                Toggle(t("showInDock"), isOn: Binding(
-                    get: { model.showsInDock },
-                    set: { model.setShowsInDock($0) }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
+            SettingsSwitch(title: t("showInDock"), isOn: Binding(get: { model.showsInDock }, set: model.setShowsInDock))
+            SettingsRow(title: t("language")) {
+                SettingsSelector(title: t("language"), selection: Binding(get: { model.language }, set: model.setLanguage),
+                                 choices: AppLanguage.allCases) { $0.title(model.language) }
             }
-            deviceDivider
-            deviceRow(t("language")) {
-                Picker(t("language"), selection: Binding(get: { model.language }, set: { model.setLanguage($0) })) {
-                    ForEach(AppLanguage.allCases, id: \.self) { Text($0.title(model.language)).tag($0) }
-                }
-                .labelsHidden()
-                .frame(width: 220)
+            SettingsRow(title: t("appearance")) {
+                SettingsSelector(title: t("appearance"), selection: Binding(get: { model.appearance }, set: model.setAppearance),
+                                 choices: AppAppearance.allCases) { $0.title(model.language) }
             }
-            deviceDivider
-            deviceRow(t("appearance")) {
-                Picker(t("appearance"), selection: Binding(get: { model.appearance }, set: { model.setAppearance($0) })) {
-                    ForEach(AppAppearance.allCases, id: \.self) { Text($0.title(model.language)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 260)
-            }
-            deviceDivider
-            deviceRow(localized("启动目标应用", "Launch target app"), detail: model.tvApplicationName) {
-                Button(localized("选择应用…", "Choose app…")) { model.chooseTVApplication() }
-                    .buttonStyle(.bordered)
-            }
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: model.configuration.tvApplicationBundleIdentifier ?? "com.openai.chat")
+            SettingsLink(title: localized("启动目标应用", "Launch target app"), value: model.tvApplicationName,
+                         icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) }) { model.chooseTVApplication() }
         }
-    }
-
-    private var voiceSettings: some View {
-        deviceSection(localized("语音转写", "Voice transcription"), subtitle: localized("选择音频输入与识别方式", "Choose audio input and recognition options"), symbol: "waveform") {
-            deviceRow(localized("输入模式", "Input mode")) {
-                Picker(localized("输入模式", "Input mode"), selection: Binding(get: { model.voiceInputMode }, set: { model.setVoiceInputMode($0) })) {
-                    Text(localized("关闭", "Off")).tag(VoiceInputMode.disabled)
-                    Text(localized("Mac 麦克风转写", "Mac microphone transcription")).tag(VoiceInputMode.macMicrophone)
-                    Text(localized("遥控器麦克风（尚未实现）", "Remote microphone (not implemented)"))
-                        .tag(VoiceInputMode.remoteMicrophoneExperimental)
-                        .disabled(true)
-                }
-                .labelsHidden()
-                .frame(width: 260)
-            }
-            if model.voiceInputMode == .macMicrophone {
-                deviceDivider
-                deviceRow(localized("识别来源", "Recognition source")) {
-                    Picker(localized("识别来源", "Recognition source"), selection: Binding(get: { model.transcriptionSource }, set: { model.setTranscriptionSource($0) })) {
-                        Text(localized("macOS 本地 Speech", "macOS local Speech")).tag(TranscriptionSource.localSpeech)
-                        Text(localized("云端模型", "Cloud model")).tag(TranscriptionSource.cloud)
-                    }
-                    .labelsHidden()
-                    .frame(width: 260)
-                }
-                deviceDivider
-                deviceRow(localized("语音识别语言", "Speech recognition language")) {
-                    Picker(localized("语音识别语言", "Speech recognition language"), selection: Binding(get: { model.speechRecognitionLanguage }, set: { model.setSpeechRecognitionLanguage($0) })) {
-                        Text(localized("跟随 macOS", "Follow macOS")).tag(SpeechRecognitionLanguage.automatic)
-                        Text("English (United States)").tag(SpeechRecognitionLanguage.englishUS)
-                        Text("中文（简体，中国大陆）").tag(SpeechRecognitionLanguage.chineseSimplified)
-                    }
-                    .labelsHidden()
-                    .frame(width: 260)
-                }
-                deviceDivider
-                deviceRow(localized("转写时机", "Transcription timing")) {
-                    Picker(localized("转写时机", "Transcription timing"), selection: Binding(get: { model.voiceTranscriptionTiming }, set: { model.setVoiceTranscriptionTiming($0) })) {
-                        Text(localized("录音结束后", "After recording")).tag(VoiceTranscriptionTiming.afterRecording)
-                        Text(localized("实时转写", "Realtime")).tag(VoiceTranscriptionTiming.realtime)
-                    }
-                    .labelsHidden()
-                    .frame(width: 260)
-                }
-                if model.transcriptionSource == .cloud {
-                    deviceDivider
-                    deviceRow(localized("云端转写提供者", "Cloud transcription provider")) {
-                        Picker(localized("云端转写提供者", "Cloud transcription provider"), selection: Binding(get: { model.cloudTranscriptionProvider }, set: { model.setCloudTranscriptionProvider($0) })) {
-                            ForEach(CloudProvider.allCases.filter(\.supportsTranscription), id: \.self) { provider in
-                                Text(provider.title).tag(provider)
-                            }
-                        }
-                        .labelsHidden()
-                        .frame(width: 260)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    if model.transcriptionSource == .cloud && model.voiceTranscriptionTiming == .realtime {
-                        Label(localized("云端模式会在停止录音后统一提交；实时转写目前仅适用于 macOS 本地 Speech。", "Cloud audio is submitted after recording; realtime transcription currently applies only to macOS local Speech."), systemImage: "info.circle")
-                    }
-                    if model.voiceTranscriptionTiming == .realtime, !model.liveTranscript.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(localized("实时转写", "Live transcription"), systemImage: "waveform")
-                            Text(model.liveTranscript).foregroundStyle(.primary).textSelection(.enabled)
-                        }
-                    }
-                    Label(localized("将语音键轻按设为“语音转写”；非默认 Profile 可设为“默认”以继承默认 Profile。", "Set voice button tap to Voice transcription; non-default profiles can use Default to inherit the Default profile."), systemImage: "mic")
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(18)
-                .background(Color.primary.opacity(0.025))
-            }
-        }
-    }
-
-    private var timingSettings: some View {
-        deviceSection(localized("按键时序", "Button timing"), subtitle: localized("调整长按与双击的识别灵敏度", "Fine-tune hold and double-tap recognition"), symbol: "timer") {
-            deviceRow(localized("长按阈值", "Long-press threshold"), detail: localized("按住多久触发长按操作", "How long to hold before the action triggers")) {
-                Stepper(
-                    value: Binding(
-                        get: { model.configuration.holdThresholdMilliseconds },
-                        set: { model.updateHoldThreshold($0) }
-                    ),
-                    in: 300...1_500,
-                    step: 50
-                ) {
-                    Text("\(model.configuration.holdThresholdMilliseconds) ms").monospacedDigit()
-                }
-                .accessibilityLabel(localized("长按阈值", "Long-press threshold"))
-                .frame(width: 150)
-            }
-            deviceDivider
-            deviceRow(localized("双击间隔", "Double-tap interval"), detail: localized("已配置双击的按键才会等待此间隔", "Only buttons with a double-tap action wait for this interval")) {
-                Stepper(
-                    value: Binding(
-                        get: { model.configuration.doubleTapIntervalMilliseconds ?? 200 },
-                        set: { model.updateDoubleTapInterval($0) }
-                    ),
-                    in: 150...800,
-                    step: 25
-                ) {
-                    Text("\(model.configuration.doubleTapIntervalMilliseconds ?? 200) ms").monospacedDigit()
-                }
-                .accessibilityLabel(localized("双击间隔", "Double-tap interval"))
-                .frame(width: 150)
-            }
-        }
-    }
-
-    private var deviceDivider: some View {
-        Divider().padding(.horizontal, 20)
-    }
-
-    private func deviceSection<Content: View>(_ title: String, subtitle: String, symbol: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.system(size: 20))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 44, height: 44)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 15, weight: .semibold))
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .padding(20)
-            deviceDivider
-            content()
-        }
-        .pickerStyle(.menu)
-        .settingsSurface()
-    }
-
-    private func deviceRow<Content: View>(_ title: String, detail: String? = nil, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 24) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.system(size: 13, weight: .medium))
-                if let detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-            content()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
     }
 
     private var mappingsView: some View {
@@ -401,7 +261,6 @@ struct SettingsRootView: View {
             .padding(12)
             .frame(width: 210)
             .frame(maxHeight: .infinity)
-            .background(Color.primary.opacity(0.025))
             Divider()
             VStack(spacing: 0) {
                 HStack {
@@ -485,182 +344,99 @@ struct SettingsRootView: View {
     }
 
     private var permissionsView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(alignment: .top) {
-                    pageHeading(t("permissions"), subtitle: localized("管理遥控器操作与语音转写所需的系统权限。", "Manage system access for remote control and voice transcription."))
-                    Spacer()
-                    Button { model.refreshPermissions() } label: {
-                        Label(t("refresh"), systemImage: "arrow.clockwise")
-                    }
-                    .controlSize(.large)
-                }
-
-                VStack(alignment: .leading, spacing: 0) {
-                    permissionRow(localized("输入监控", "Input Monitoring"), description: t("inputDescription"), symbol: "keyboard", granted: model.inputMonitoringGranted)
-                    Divider().padding(.leading, 78)
-                    permissionRow(localized("辅助功能", "Accessibility"), description: t("accessibilityDescription"), symbol: "accessibility", granted: model.accessibilityGranted)
-                    permissionAction(localized("遥控器操作", "Remote control"), button: t("requestPermissions")) {
-                        model.refreshPermissions(request: true)
-                    }
-                }
-                .settingsSurface()
-
-                VStack(alignment: .leading, spacing: 0) {
-                    permissionRow(localized("麦克风", "Microphone"), description: localized("使用 Mac 麦克风录制语音。", "Record voice using your Mac microphone."), symbol: "mic", granted: model.microphoneGranted)
-                    Divider().padding(.leading, 78)
-                    permissionRow(localized("语音识别", "Speech Recognition"), description: localized("使用 macOS 本地 Speech 进行语音转写。", "Transcribe speech with macOS local Speech."), symbol: "waveform", granted: model.speechRecognitionGranted)
-                    permissionAction(localized("语音转写", "Voice transcription"), button: localized("请求语音权限", "Request voice permissions")) {
-                        model.requestVoicePermissions()
-                    }
-                }
-                .settingsSurface()
+        SettingsPage {
+            HStack {
+                Text(t("permissions")).settingsTitle()
+                Spacer()
+                Button {
+                    model.refreshPermissions()
+                    model.refreshMicrophonePermission()
+                } label: { Label(t("refresh"), systemImage: "arrow.clockwise") }
             }
-            .frame(maxWidth: 820)
-            .padding(28)
-            .frame(maxWidth: .infinity)
+            SettingsSection(title: localized("系统权限", "System permissions"), symbol: "lock.shield") {
+                permissionRow(localized("输入监控", "Input Monitoring"), description: t("inputDescription"),
+                              symbol: "keyboard", granted: model.inputMonitoringGranted) {
+                    _ = PermissionManager.inputMonitoring(request: true)
+                    model.refreshPermissions()
+                }
+                permissionRow(localized("辅助功能", "Accessibility"), description: t("accessibilityDescription"),
+                              symbol: "accessibility", granted: model.accessibilityGranted) {
+                    _ = PermissionManager.accessibility(request: true)
+                    model.refreshPermissions()
+                }
+                permissionRow(localized("麦克风", "Microphone"), description: localized("使用 Mac 麦克风录制语音。", "Record voice using your Mac microphone."),
+                              symbol: "mic", granted: model.microphoneGranted) { model.requestMicrophonePermission() }
+            }
         }
     }
 
-    private func permissionRow(_ title: String, description: String, symbol: String, granted: Bool) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            Image(systemName: symbol)
-                .font(.system(size: 20))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 44, height: 44)
-                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-            VStack(alignment: .leading, spacing: 6) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                Text(description).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+    private func permissionRow(_ title: String, description: String, symbol: String, granted: Bool,
+                               request: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 17)).frame(width: 24)
+            SettingsRow(title: title, detail: description) {
+                if granted {
+                    StatusLine(title: localized("已授权", "Granted"), active: true)
+                } else {
+                    Button(localized("请求权限", "Request access"), action: request)
+                        .accessibilityLabel(localized("请求权限", "Request access") + " · " + title)
+                }
             }
-            Spacer(minLength: 16)
-            Label(granted ? localized("已授权", "Granted") : localized("待授权", "Not granted"),
-                  systemImage: granted ? "checkmark.circle.fill" : "circle.dashed")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(granted ? Color.teal : Color.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background((granted ? Color.teal : Color.secondary).opacity(0.08), in: Capsule())
-                .fixedSize()
-        }
-        .padding(20)
-    }
-
-    private func permissionAction(_ title: String, button: String, action: @escaping () -> Void) -> some View {
-        HStack {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button(button, action: action).buttonStyle(.bordered).controlSize(.large)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background(Color.primary.opacity(0.025))
+        }.padding(.vertical, 5)
     }
 
     private var cloudView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(model.language == .chinese ? "云端模型" : "Cloud models")
-                        .font(.system(size: 26, weight: .bold))
-                    Text(model.language == .chinese ? "连接模型服务，为语音转写与文本生成配置专属模型。" : "Connect your providers for voice transcription and text generation.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.bottom, 4)
-                ForEach(CloudProvider.allCases, id: \.self) { provider in
-                    CloudProviderCard(model: model, provider: provider)
-                }
-                Label(model.language == .chinese ? "凭据加密保存在本机配置中，解密密钥由 macOS 钥匙串保管。" : "Credentials are encrypted locally. The decryption key is stored in macOS Keychain.", systemImage: "lock.shield")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+        SettingsPage {
+            Text(localized("云端模型", "Cloud models")).settingsTitle()
+            Label(localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。", "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."), systemImage: "lock")
+                .settingsNote().notice()
+            ForEach([CloudProvider.openAI, .openRouter, .anthropic], id: \.self) { provider in
+                CloudProviderCard(model: model, provider: provider)
             }
-            .frame(maxWidth: 820)
-            .padding(28)
-            .frame(maxWidth: .infinity)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private var diagnosticsView: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                pageHeading(t("diagnostics"), subtitle: localized("查看运行状态与最近事件，快速定位连接和按键问题。", "Inspect runtime status and recent events to troubleshoot connection and button issues."))
-
-                HStack(alignment: .top, spacing: 16) {
-                    diagnosticSummary(t("runtimeStatus"), value: model.statusText, symbol: "waveform.path.ecg")
-                    diagnosticSummary(localized("当前应用配置", "Active profile"), value: model.profileName(model.currentProfile), symbol: model.currentProfile.symbol)
-                }
-
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Label(localized("事件日志", "Event log"), systemImage: "text.alignleft")
-                            .font(.headline)
-                        Text(localized("最近 20 条", "Last 20 events"))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button { model.copyDiagnostics() } label: {
-                            Label(t("copyDiagnostics"), systemImage: "doc.on.doc")
-                        }
-                        .buttonStyle(.bordered)
-                    }
-                    .padding(18)
-                    Divider()
-                    Group {
-                        if model.diagnostics.isEmpty {
-                            VStack(spacing: 12) {
-                                Image(systemName: "doc.text").font(.system(size: 30, weight: .light))
-                                Text(t("noDiagnostics")).font(.callout)
-                            }
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, minHeight: 230)
-                        } else {
-                            ScrollView([.horizontal, .vertical]) {
-                                Text(model.diagnostics.suffix(20).joined(separator: "\n"))
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .lineSpacing(7)
-                                    .textSelection(.enabled)
-                                    .padding(20)
-                            }
-                            .frame(height: 250)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.025))
-                }
-                .settingsSurface()
-
-                Label(t("v1Scope"), systemImage: "info.circle")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        SettingsPage {
+            HStack {
+                Text(t("diagnostics")).settingsTitle()
+                Spacer()
+                Button { model.copyDiagnostics() } label: { Label(t("copyDiagnostics"), systemImage: "doc.on.doc") }
             }
-            .frame(maxWidth: 820)
-            .padding(28)
-            .frame(maxWidth: .infinity)
+            SettingsSection(title: t("runtimeStatus"), symbol: "waveform.path.ecg") {
+                SettingsRow(title: localized("遥控器状态", "Remote status")) {
+                    StatusLine(title: model.statusText, active: model.remoteIsListening).textSelection(.enabled)
+                }
+                SettingsRow(title: localized("当前应用配置", "Active profile")) {
+                    Label(model.profileName(model.currentProfile), systemImage: model.currentProfile.symbol).textSelection(.enabled)
+                }
+            }
+            SettingsSection(title: localized("事件日志 · 最近 20 条", "Event log · Last 20 events"), symbol: "text.alignleft") {
+                if model.diagnostics.isEmpty {
+                    Text(t("noDiagnostics")).settingsNote()
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(Array(model.diagnostics.suffix(20).enumerated()), id: \.offset) { _, line in
+                            HStack(alignment: .top, spacing: 18) {
+                                let parts = line.split(separator: " ", maxSplits: 1)
+                                if parts.count == 2, let date = try? Date(String(parts[0]), strategy: .iso8601) {
+                                    Text(date, format: .dateTime.hour(.twoDigits(amPM: .omitted)).minute().second())
+                                        .foregroundStyle(.secondary).fixedSize().help(String(parts[0]))
+                                    Text(verbatim: String(parts[1]))
+                                } else {
+                                    Text(verbatim: line)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.system(size: 12, design: .monospaced))
+                    .textSelection(.enabled)
+                }
+            }
+            Label(t("v1Scope"), systemImage: "info.circle").settingsNote()
         }
-    }
-
-    private func diagnosticSummary(_ title: String, value: String, symbol: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: symbol)
-                .font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 14, weight: .medium))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, minHeight: 70, alignment: .topLeading)
-        .padding(20)
-        .settingsSurface()
-    }
-
-    private func pageHeading(_ title: String, subtitle: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 26, weight: .bold))
-            Text(subtitle).font(.callout).foregroundStyle(.secondary)
-        }
-        .padding(.bottom, 4)
     }
 
     private func localized(_ chinese: String, _ english: String) -> String {
@@ -770,9 +546,9 @@ private struct CreateProfileSheet: View {
 private extension View {
     func settingsSurface() -> some View {
         background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay {
-                RoundedRectangle(cornerRadius: 16)
+                RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
             }
     }
@@ -815,173 +591,6 @@ private struct SettingsTabButtonStyle: ButtonStyle {
     }
 }
 
-private extension CloudProvider {
-    var accent: Color {
-        switch self {
-        case .anthropic: .orange
-        case .openAI: .teal
-        case .openRouter: .indigo
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .anthropic: "sparkle"
-        case .openAI: "waveform"
-        case .openRouter: "arrow.triangle.branch"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .anthropic: "Claude (Anthropic API)"
-        case .openAI: "OpenAI API"
-        case .openRouter: "OpenRouter"
-        }
-    }
-}
-
-private struct CloudProviderCard: View {
-    @ObservedObject var model: AppModel
-    let provider: CloudProvider
-    @State private var enabled = false
-    @State private var apiKey = ""
-    @State private var transcriptionModel = ""
-    @State private var textModel = ""
-    @State private var loaded = false
-    @FocusState private var focusedField: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: provider.symbol)
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(provider.accent)
-                    .frame(width: 46, height: 46)
-                    .background(provider.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(provider.title).font(.system(size: 16, weight: .semibold))
-                    Text(provider.supportsTranscription
-                         ? localized("语音转写 · 文本生成", "Transcription · Text generation")
-                         : localized("文本生成", "Text generation"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Toggle(localized("启用", "Enabled"), isOn: $enabled)
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .tint(provider.accent)
-            }
-            .padding(20)
-
-            Divider().padding(.horizontal, 20)
-
-            VStack(alignment: .leading, spacing: 18) {
-                field(localized("API 密钥", "API key")) {
-                    SecureField(hasStoredKey
-                                ? localized("输入新密钥以替换现有密钥", "Enter a new key to replace the saved key")
-                                : localized("输入 API 密钥", "Enter your API key"), text: $apiKey)
-                }
-                HStack(spacing: 5) {
-                    Image(systemName: hasStoredKey ? "checkmark.circle.fill" : "key")
-                        .foregroundStyle(hasStoredKey ? Color.teal : Color.secondary)
-                    Text(hasStoredKey
-                         ? localized("已保存密钥，留空即可保留", "Key saved. Leave blank to keep it.")
-                         : localized("密钥将在保存时加密", "Your key is encrypted when saved."))
-                        .foregroundStyle(.secondary)
-                }
-                .font(.caption)
-                .padding(.top, -10)
-
-                HStack(alignment: .top, spacing: 16) {
-                    if provider.supportsTranscription {
-                        field(localized("转写模型", "Transcription model")) {
-                            TextField(localized("转写模型 ID", "Transcription model ID"), text: $transcriptionModel)
-                        }
-                    }
-                    field(localized("文本模型", "Text model")) {
-                        TextField(localized("文本模型 ID", "Text model ID"), text: $textModel)
-                    }
-                }
-            }
-            .padding(20)
-
-            HStack(spacing: 10) {
-                Label(enabled ? localized("已启用", "Enabled") : localized("未启用", "Disabled"),
-                      systemImage: enabled ? "checkmark.circle" : "minus.circle")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button(localized("测试连接", "Test connection")) { save(); model.testCloudProvider(provider) }
-                    .buttonStyle(.bordered)
-                Button(localized("保存配置", "Save changes")) { save() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(provider.accent)
-            }
-            .controlSize(.large)
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(Color.primary.opacity(0.025))
-        }
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 16))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-        }
-        .onAppear { load() }
-    }
-
-    private var hasStoredKey: Bool {
-        model.cloudConfiguration(for: provider).encryptedAPIKey?.isEmpty == false
-    }
-
-    private func localized(_ chinese: String, _ english: String) -> String {
-        model.language == .chinese ? chinese : english
-    }
-
-    private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-            content()
-                .textFieldStyle(.plain)
-                .focused($focusedField, equals: title)
-                .font(.system(size: 13, design: .monospaced))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(focusedField == title ? provider.accent : Color.primary.opacity(0.09),
-                                      lineWidth: focusedField == title ? 2 : 1)
-                }
-                .accessibilityLabel(title)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func load() {
-        guard !loaded else { return }
-        let config = model.cloudConfiguration(for: provider)
-        enabled = config.isEnabled
-        transcriptionModel = config.transcriptionModel
-        textModel = config.textModel
-        loaded = true
-    }
-
-    private func save() {
-        model.saveCloudConfiguration(
-            CloudProviderConfiguration(isEnabled: enabled, encryptedAPIKey: model.cloudConfiguration(for: provider).encryptedAPIKey, transcriptionModel: transcriptionModel, textModel: textModel),
-            provider: provider,
-            plainAPIKey: apiKey.isEmpty ? nil : apiKey
-        )
-        apiKey = ""
-    }
-}
-
 private struct MappingRow: View {
     @ObservedObject var model: AppModel
     let profile: AppProfile
@@ -999,7 +608,7 @@ private extension AppProfile {
     var symbol: String {
         switch self {
         case .default: "slider.horizontal.3"
-        case .terminal, .ghostty, .otty, .kitty: "terminal"
+        case .terminal, .ghostty, .otty, .rex, .kitty: "terminal"
         case .chrome, .edge: "globe"
         case .chatGPT: "bubble.left.and.bubble.right"
         default: "person.crop.square"

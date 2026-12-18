@@ -10,7 +10,7 @@ Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi M
 - Interactive Apple and MIRC layouts for selecting and editing buttons.
 - Independent mappings per remote model, with app-specific inheritance within
   each model. Existing Apple mappings are migrated without replacing user choices.
-- App-specific profiles for Terminal, Ghostty, Otty, Kitty, Chrome, Edge, and
+- App-specific profiles for Terminal, Ghostty, Otty, Rex, Kitty, Chrome, Edge, and
   ChatGPT, plus a default profile. Profiles can inherit an action from the
   default profile.
 - Create named profiles with the **+** button beneath the profile list. Choose
@@ -28,9 +28,85 @@ Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi M
   to cancel.
 - Chinese and English interfaces, light/dark/system appearance options, and a
   Dock visibility setting.
-- Optional Siri-button voice transcription using the Mac microphone. Choose
-  on-device macOS Speech by default, or configure OpenAI/OpenRouter cloud
-  transcription; cloud credentials are encrypted in local configuration.
+- Optional cloud voice input using the Mac microphone with OpenAI or OpenRouter.
+  Provider credentials are encrypted in local configuration.
+
+## Smart voice input
+
+Configure your transcription provider in **Cloud models**, then turn on smart
+voice input in **Voice**. The keyboard works without a paired remote. Allow
+microphone, input monitoring and accessibility access. All modes send finished
+recordings to the selected cloud service and require a network connection.
+Voice stays off by default. Upgrading from on-device recognition turns voice
+off until you explicitly enable cloud input.
+
+| Operation | Mac | Apple Siri Remote A2854 |
+| --- | --- | --- |
+| Dictate | Fn | Tap Siri |
+| Translate | Fn + Left Shift | Hold Siri, then release |
+| Edit selected text | Fn + Space | Double tap Siri |
+| Finish | Fn | Tap Siri |
+| Cancel | Esc | Back |
+| Choose translation language | Arrows | Directional pad |
+
+Each translation starts with the first language in the ordered list. Both inputs
+control the same recording. If macOS or another app handles Fn, disable its
+conflicting shortcut. Some external keyboards handle Fn internally. Custom Siri
+bindings take precedence unless you enable the override. Xiaomi continues using
+its existing bindings.
+
+In **Cloud models**, enable the providers you need, enter your own keys, select
+models from each provider’s menus and save. Existing saved IDs remain available
+even when absent from the presets. **Test speech** generates a fixed English sentence locally
+with macOS and sends that synthetic WAV to the chosen speech service. **Test
+text** sends a short fixed prompt. Each check saves the current card and displays
+the response there. No microphone or input context is used. For OpenAI, the
+suggested recording model is
+`gpt-transcribe`. In **Voice**, select recognition and text services independently.
+Cloud recognition sends audio and may include dictionary terms. AI polishing,
+translation and editing send the transcript, scene, active dictionary and, for
+editing, the selected text. With a selection, surrounding text stays local.
+Dictate a replacement directly or use Edit to describe the change. If a response
+appears to include surrounding text and the replacement cannot be isolated,
+Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. This text stays on the Mac. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
+
+When a cloud upload fails, retry within two minutes using Return or the remote
+center button. Keymote keeps only a temporary in-memory retry copy of the failed
+recording until dismissal, timeout or successful recognition. A failed text
+request can be retried using the transcript. If insertion cannot be verified,
+check the destination before copying the result. No automatic repeat paste is
+performed.
+
+In supported terminal apps including Rex, dictation and translation can paste a
+single line into the same focused terminal without pressing Return. Keymote
+checks the foreground process, window and available focus information. Terminal
+scrollback is excluded. “Paste sent” confirms the shortcut was dispatched.
+Terminals may not expose individual panes, cursor movement or password prompts.
+Avoid switching panes during processing. Multiline results and control characters
+require manual review.
+
+When you start dictation or translation outside an editable field, the result
+opens above the Dock. Moving focus later does not redirect the text. Press
+Return, tap Siri or click Copy to copy it. Esc, Back or Close dismiss the result
+without changing the clipboard. Editing still requires an editable selection.
+
+**Voice → Voice history** keeps the latest 100 completed results by default.
+The encrypted file is stored in Application Support/Keymote on this Mac using
+a dedicated Keychain key. Entries include time, mode, target language for
+translations and final text. No audio or separate prompt or context is saved.
+You can copy or delete an entry, clear all entries, or stop saving new results.
+Closing a result does not delete its saved entry.
+
+In **Voice**, choose an app to set its writing context and preferred tone.
+The floating indicator follows the recording, transcription and processing
+stages. Dictate naturally, or explicitly ask for a formatted email without a
+signature. For editing, select editable text first and describe the change.
+If the destination cannot be verified, the preview lets you copy the result
+(Return or remote center), retry where available, or dismiss. Terminal sessions
+use preview. Keymote does not send the resulting message. Smart voice commits
+only the final result.
+
+See [voice acceptance checks](docs/voice-acceptance.md) for verification steps.
 
 ## Roadmap
 

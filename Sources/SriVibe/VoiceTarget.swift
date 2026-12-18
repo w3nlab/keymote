@@ -1,0 +1,251 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+import SriVibeCore
+
+private extension AXUIElement {
+    func attribute(_ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(self, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+    func element(_ name: String) -> AXUIElement? {
+        guard let value = attribute(name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    // Chromium exposes the site on the containing web area for many editable fields.
+    var site: String? {
+        var current: AXUIElement? = self
+        for _ in 0..<12 {
+            guard let element = current else { break }
+            if element.attribute(kAXRoleAttribute) as? String == "AXWebArea" {
+                let url = element.attribute(kAXURLAttribute)
+                if let value = url as? URL { return value.host }
+                return (url as? String).flatMap { URL(string: $0)?.host }
+            }
+            current = element.element(kAXParentAttribute)
+        }
+        return nil
+    }
+
+    func settable(_ name: String) -> Bool {
+        var flag = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(self, name as CFString, &flag) == .success && flag.boolValue
+    }
+    var selection: CFRange? {
+        guard let raw = attribute(kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(raw as! AXValue, .cfRange, &range), range.location >= 0, range.length >= 0, range.location < Int.max - range.length else { return nil }
+        return range
+    }
+    func string(at offset: Int, length: Int) -> String? {
+        guard length > 0 else { return "" }
+        var range = CFRange(location: offset, length: length)
+        guard let param = AXValueCreate(.cfRange, &range) else { return nil }
+        var value: CFTypeRef?
+        AXUIElementCopyParameterizedAttributeValue(self, kAXStringForRangeParameterizedAttribute as CFString, param, &value)
+        return value as? String
+    }
+}
+
+enum InsertionOutcome { case verified, pasteSent, attempted, unsafe }
+
+enum TerminalPaste {
+    // Writing style overrides alone must never grant terminal paste behavior.
+    static let bundles: Set<String> = [
+        "com.superlogical.rex", "com.apple.terminal", "com.googlecode.iterm2",
+        "com.mitchellh.ghostty", "io.appmakes.otty", "net.kovidgoyal.kitty",
+        "org.alacritty", "org.wezfurlong.wezterm", "dev.warp.warp-stable"
+    ]
+
+    static func accepts(bundle: String, role: String?, secure: Bool, selectionLength: Int) -> Bool {
+        guard !secure, selectionLength == 0, bundles.contains(bundle.lowercased()) else { return false }
+        switch role {
+        case "AXTextArea", "AXTextField", "AXGroup", "AXScrollArea", "AXWebArea", "AXUnknown", "AXLayoutArea": return true
+        case "AXWindow", nil: return bundle.lowercased() == "com.superlogical.rex"
+        default: return false
+        }
+    }
+
+    static func safeLine(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil
+    }
+}
+
+@MainActor
+protocol VoiceDestination {
+    var selected: String { get }
+    var editable: Bool { get }
+    var terminalPaste: Bool { get }
+    var secure: Bool { get }
+    var scene: WritingContext { get }
+    var tone: VoiceTone { get }
+    var subject: Bool { get }
+    var screen: NSScreen? { get }
+    var before: String { get }
+    var after: String { get }
+    func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome
+}
+
+@MainActor
+struct VoiceTarget: VoiceDestination {
+    let pid: pid_t
+    let bundle: String
+    let window: AXUIElement?
+    let field: AXUIElement?
+    let range: CFRange?
+    let selected: String
+    let before: String
+    let after: String
+    let secure: Bool
+    let scene: WritingContext
+    let tone: VoiceTone
+    let terminal: Bool
+    let terminalPaste: Bool
+    private let terminalTitle: String?
+    let subject: Bool
+    let screen: NSScreen?
+    let count: Int?
+
+    init(settings: VoiceConfiguration) {
+        let app = NSWorkspace.shared.frontmostApplication
+        pid = app?.processIdentifier ?? -1
+        let id = app?.bundleIdentifier ?? ""
+        bundle = id
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.2)
+        let w = root.element(kAXFocusedWindowAttribute)
+        window = w
+        let native = WritingContext.detect(id)
+        let knownTerminal = TerminalPaste.bundles.contains(id.lowercased())
+        terminal = knownTerminal || native == .terminal
+        let f = root.element(kAXFocusedUIElementAttribute)
+        field = f ?? (knownTerminal ? w : nil)
+        let secret = (knownTerminal && IsSecureEventInputEnabled()) || (f?.attribute(kAXSubroleAttribute) as? String) == "AXSecureTextField"
+            || (f?.attribute("AXProtectedContent") as? Bool) == true
+        secure = secret
+        let documentHost = (w?.attribute(kAXDocumentAttribute) as? String).flatMap { URL(string: $0)?.host }
+        let host = documentHost ?? (secret || native != .general ? nil : f?.site)
+        let style = settings.styles[id] ?? (knownTerminal ? .terminal : WritingContext.detect(id, host: host))
+        scene = style
+        tone = settings.tones?[id] ?? .automatic
+        let label = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute]
+            .compactMap { f?.attribute($0) as? String }.joined(separator: " ").lowercased()
+        subject = style == .email && (label.contains("subject") || label.contains("主题"))
+        let r = secret ? nil : f?.selection
+        range = r
+        let role = f?.attribute(kAXRoleAttribute) as? String
+        terminalPaste = w != nil && TerminalPaste.accepts(bundle: id, role: role, secure: secret, selectionLength: r?.length ?? 0)
+        terminalTitle = terminalPaste && (role == nil || role == "AXWindow" || role == "AXGroup" || role == "AXUnknown") ? w?.attribute(kAXTitleAttribute) as? String : nil
+        let size = secret || terminal ? nil : f?.attribute(kAXNumberOfCharactersAttribute) as? Int
+        count = size
+        if !terminal, let r, r.length > 0, let f {
+            let reported = f.attribute(kAXSelectedTextAttribute) as? String
+            if let reported, reported.utf16.count == r.length { selected = reported }
+            else if let substring = f.string(at: r.location, length: r.length), substring.utf16.count == r.length { selected = substring }
+            else if let value = f.attribute(kAXValueAttribute) as? NSString, r.location + r.length <= value.length {
+                selected = value.substring(with: NSRange(location: r.location, length: r.length))
+            } else { selected = "" }
+        } else { selected = "" }
+        if let r, settings.context, !terminal, let f {
+            let left = min(500, r.location)
+            let end = r.location + r.length
+            let right = min(300, max(0, (size ?? end) - end))
+            let prefix = f.string(at: r.location - left, length: left)
+            let suffix = f.string(at: end, length: right)
+            if (prefix == nil || suffix == nil || size == nil),
+               let value = f.attribute(kAXValueAttribute) as? NSString, end <= value.length {
+                before = value.substring(with: NSRange(location: r.location - left, length: left))
+                after = value.substring(with: NSRange(location: end, length: min(300, value.length - end)))
+            } else {
+                before = String((prefix ?? "").suffix(left))
+                after = String((suffix ?? "").prefix(right))
+            }
+        } else { before = ""; after = "" }
+        var point = CGPoint.zero
+        var dimensions = CGSize.zero
+        if let pos = w?.attribute(kAXPositionAttribute), let dim = w?.attribute(kAXSizeAttribute),
+           CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(dim) == AXValueGetTypeID(),
+           AXValueGetValue(pos as! AXValue, .cgPoint, &point), AXValueGetValue(dim as! AXValue, .cgSize, &dimensions) {
+            let mid = CGPoint(x: point.x + dimensions.width/2, y: (NSScreen.screens.first?.frame.maxY ?? 0) - point.y - dimensions.height/2)
+            screen = NSScreen.screens.first { $0.frame.contains(mid) }
+        } else { screen = nil }
+    }
+
+    var editable: Bool {
+        guard !terminal, !secure, let field, let range, range.length == 0 || !selected.isEmpty else { return false }
+        return field.settable(kAXSelectedTextAttribute) || field.settable(kAXValueAttribute)
+            || (field.attribute("AXEditable") as? Bool == true)
+    }
+
+    func matches(_ other: VoiceTarget) -> Bool {
+        guard let window, let field, let otherWindow = other.window, let otherField = other.field,
+              pid == other.pid, bundle == other.bundle, CFEqual(window, otherWindow), CFEqual(field, otherField) else { return false }
+        if terminal {
+            return terminalPaste && other.terminalPaste && terminalTitle == other.terminalTitle
+                && range?.location == other.range?.location
+        }
+        guard editable, other.editable, let range, let otherRange = other.range else { return false }
+        return range.location == otherRange.location && range.length == otherRange.length
+            && selected == other.selected && count == other.count && before == other.before && after == other.after
+    }
+
+    private func contains(_ text: String) -> Bool {
+        guard let field, let range else { return false }
+        if let readback = field.string(at: range.location, length: text.utf16.count), readback == text { return true }
+        guard let value = field.attribute(kAXValueAttribute) as? NSString,
+              range.location <= value.length, text.utf16.count <= value.length - range.location else { return false }
+        return value.substring(with: NSRange(location: range.location, length: text.utf16.count)) == text
+    }
+
+    func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
+        guard !Task.isCancelled, !terminal || (terminalPaste && TerminalPaste.safeLine(text)),
+              matches(VoiceTarget(settings: settings)), let field else { return .unsafe }
+        if !terminal, field.settable(kAXSelectedTextAttribute),
+           AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
+            if contains(text) { return .verified }
+            return .attempted
+        }
+        let board = NSPasteboard.general
+        let originalGeneration = board.changeCount
+        var saved: [NSPasteboardItem] = []
+        for item in board.pasteboardItems ?? [] {
+            let copy = NSPasteboardItem()
+            for type in item.types {
+                guard let data = item.data(forType: type), copy.setData(data, forType: type) else { return .unsafe }
+            }
+            saved.append(copy)
+        }
+        guard matches(VoiceTarget(settings: settings)), board.changeCount == originalGeneration else { return .unsafe }
+        board.clearContents()
+        let written = board.setString(text, forType: .string)
+        let generation = board.changeCount
+        let sent = written && ActionExecutor().pasteFromClipboard(targetPID: terminal ? pid : nil)
+        // Once posted, the paste cannot be recalled. Always finish restoring the
+        // clipboard, even when a new session cancels the caller while awaiting it.
+        let verified = await Task { @MainActor in
+            defer {
+                if board.changeCount == generation {
+                    board.clearContents()
+                    if !saved.isEmpty { board.writeObjects(saved) }
+                }
+            }
+            guard sent else { return false }
+            if terminal {
+                // Terminal screens are not editable AX documents. Never read back
+                // scrollback or send a second paste just because the cursor moved.
+                try? await Task.sleep(for: .milliseconds(350))
+                return false
+            }
+            for delay in [60, 140, 300] {
+                try? await Task.sleep(for: .milliseconds(delay))
+                if contains(text) { return true }
+            }
+            return false
+        }.value
+        if terminal && sent { return .pasteSent }
+        return verified ? .verified : (sent ? .attempted : .unsafe)
+    }
+}

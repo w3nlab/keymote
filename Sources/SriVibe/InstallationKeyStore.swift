@@ -6,7 +6,11 @@ import Security
 /// remain in the app configuration as encrypted text.
 final class InstallationKeyStore {
     private let service = "app.keymote.remote.configuration"
-    private let account = "cloud-credential-encryption-key"
+    private let account: String
+
+    init(account: String = "cloud-credential-encryption-key") {
+        self.account = account
+    }
 
     func encrypt(_ value: String) throws -> String {
         let key = try symmetricKey()
@@ -24,7 +28,7 @@ final class InstallationKeyStore {
         return result
     }
 
-    private func symmetricKey() throws -> SymmetricKey {
+    func symmetricKey() throws -> SymmetricKey {
         if let existing = try read() { return SymmetricKey(data: existing) }
         let data = Data((0..<32).map { _ in UInt8.random(in: .min ... .max) })
         try write(data)
