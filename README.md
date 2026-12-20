@@ -28,8 +28,13 @@ Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi M
   to cancel.
 - Chinese and English interfaces, light/dark/system appearance options, and a
   Dock visibility setting.
-- Optional cloud voice input using the Mac microphone with OpenAI or OpenRouter.
+- Optional cloud voice input using the selected microphone with OpenAI or OpenRouter.
   Provider credentials are encrypted in local configuration.
+
+Under **Device → Language**, Follow System uses the first supported macOS
+language (Simplified Chinese for Chinese, otherwise English with English as
+the fallback). Existing language selections are preserved. Changing the UI
+language leaves speech recognition and translation preferences unchanged.
 
 ## Smart voice input
 
@@ -37,6 +42,12 @@ Configure your transcription provider in **Cloud models**, then turn on smart
 voice input in **Voice**. The keyboard works without a paired remote. Allow
 microphone, input monitoring and accessibility access. All modes send finished
 recordings to the selected cloud service and require a network connection.
+Recording follows the system input by default. You can pin a microphone in
+Voice settings. If unavailable at startup, the system input is used instead.
+After manual stop, continuous near-silence longer than five seconds is
+shortened locally before upload to one second between phrases or 0.3 seconds
+at either end. Pauses of five seconds or less remain intact.
+
 Voice stays off by default. Upgrading from on-device recognition turns voice
 off until you explicitly enable cloud input.
 
@@ -119,6 +130,14 @@ Closing a result does not delete its saved entry.
 New terms stay local until approved for cloud use. Existing terms retain prior
 permissions. Local correction learning covers all supported apps by default and can be limited to selected apps. Only verified dictations in supported fields qualify, for up to 30
 seconds. Suggestions require review. No terminal observation or sync is used.
+
+**Local noise suppression and voice detection** is on by default under Voice → Input, learning and statistics.
+Apple Voice Processing handles echo cancellation, noise suppression and automatic gain during capture.
+Unsupported setups fall back to standard capture. The level test reports which path was used.
+Before upload, Sound Analysis checks the recording locally for speech and whispers. Background-only
+detections skip the cloud request. Short recordings under 0.5 seconds, uncertain results and unavailable
+classifiers pass through. This is not speaker separation. Music with vocals or nearby conversations may
+still be transcribed. Saved audio uses the same signal as the upload.
 
 **Input, learning and statistics** includes microphone selection, an offline
 level test, sound and attenuation options, additional key/mouse bindings,

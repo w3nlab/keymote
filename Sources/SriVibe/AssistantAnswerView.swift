@@ -4,68 +4,69 @@ struct AssistantAnswerView: View {
     let answer: AssistantAnswer
     let chinese: Bool
 
-    // Normalize display spacing only, after citation offsets have been resolved.
-    static func compact(_ markdown: String) -> String {
-        var lines: [String] = []
-        var fence: String?
-        var pendingBlank = false
-        var inList = false
-        for line in markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let delimiter = fence {
-                lines.append(line)
-                if trimmed.hasPrefix(delimiter), trimmed.allSatisfy({ $0 == delimiter.first }) {
-                    fence = nil
-                }
-                continue
-            }
-            if trimmed.isEmpty {
-                pendingBlank = true
-                continue
-            }
-            let isItem = trimmed.starts(with: /(?:[-*+•‣◦▪–]|\d{1,9}[.)、])[ \t]+/)
-            let continuation = inList && line.first?.isWhitespace == true
-            if pendingBlank && !lines.isEmpty && !(inList && isItem) {
-                lines.append("")
-            }
-            pendingBlank = false
-            if let match = trimmed.prefixMatch(of: /`{3,}|~{3,}/) {
-                fence = String(match.0)
-            }
-            inList = isItem || continuation
-            lines.append(line)
-        }
-        return lines.joined(separator: "\n")
+    static func allows(_ url: URL, in answer: AssistantAnswer) -> Bool {
+        if answer.sources.contains(where: { $0.url == url }) { return true }
+        // Weather results often include a Maps heading outside the citation list.
+        guard AssistantSource.valid(url.absoluteString) != nil, url.host == "www.google.com",
+              url.standardized.path.hasPrefix("/maps/search/") else { return false }
+        return true
     }
 
-    // Untrusted Markdown may style text, but only response annotations may create links.
     static func formatted(_ answer: AssistantAnswer) -> AttributedString {
-        let markdown = compact(answer.rendered ?? answer.text)
-        var result =
-            (try? AttributedString(
-                markdown: markdown,
-                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(markdown)
-        for run in Array(result.runs) {
-            guard let link = run.link else { continue }
-            result[run.range].link = nil
-            if link.scheme == "keymote-source", link.host == "citation",
-                let index = Int(link.lastPathComponent), answer.sources.indices.contains(index)
-            {
-                result[run.range].link = answer.sources[index].url
-                result[run.range].underlineStyle = .single
+        let source = answer.rendered ?? answer.text
+        var value = (try? AttributedString(markdown: source, options: .init(
+            interpretedSyntax: .full, failurePolicy: .throwError))) ?? AttributedString(source)
+        for run in Array(value.runs) {
+            guard let url = run.link else { continue }
+            let destination: URL?
+            if url.scheme == "keymote-source", url.host == "citation",
+               let index = Int(url.lastPathComponent), answer.sources.indices.contains(index) {
+                destination = answer.sources[index].url
+            } else {
+                destination = allows(url, in: answer) ? url : nil
             }
+            value[run.range].link = destination
+            if destination != nil { value[run.range].underlineStyle = .single }
         }
+        // Match the parsed hyperlink, never the provider's character offsets.
+        // Keep descriptive titles, including linked place names, intact.
+        var result = AttributedString()
+        var cursor = value.startIndex
+        let chars = value.characters
+        for (link, range) in value.runs[\.link] {
+            guard let link, let index = answer.sources.firstIndex(where: { $0.url == link }),
+                  range.lowerBound > cursor, range.upperBound < value.endIndex else { continue }
+            let before = chars.index(before: range.lowerBound)
+            let pair = (chars[before], chars[range.upperBound])
+            guard pair == ("(", ")") || pair == ("（", "）"),
+                  value.runs[before].presentationIntent == value.runs[range.lowerBound].presentationIntent,
+                  value.runs[range.upperBound].presentationIntent == value.runs[range.lowerBound].presentationIntent
+            else { continue }
+            let label = String(chars[range]).lowercased()
+            let host = link.host?.lowercased() ?? ""
+            guard label == host || host == "www." + label || label == String(index + 1) else { continue }
+            result.append(AttributedString(value[cursor..<before]))
+            var marker = AttributedString("〔\(index + 1)〕")
+            marker.presentationIntent = value.runs[range.lowerBound].presentationIntent
+            marker.link = link
+            marker.font = .caption
+            result.append(marker)
+            cursor = chars.index(after: range.upperBound)
+        }
+        if cursor == value.startIndex { return value }
+        result.append(AttributedString(value[cursor..<value.endIndex]))
         return result
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(Self.formatted(answer)).lineSpacing(1).fixedSize(horizontal: false, vertical: true)
+            AssistantMarkdown(document: Self.formatted(answer), showHourly: answer.showHourly)
+                .id(answer.text)
                 .textSelection(.enabled)
             if let date = answer.date {
                 Divider()
                 Label(
-                    (chinese ? "来源 · " : "Sources · ") + date.formatted(date: .abbreviated, time: .shortened),
+                    (chinese ? "来源 · " : "Sources · ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: chinese ? "zh-Hans" : "en"))),
                     systemImage: "globe"
                 ).font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(answer.sources.enumerated()), id: \.offset) { index, source in
@@ -94,7 +95,7 @@ struct AssistantAnswerView: View {
         .environment(
             \.openURL,
             OpenURLAction { url in
-                answer.sources.contains(where: { $0.url == url }) ? .systemAction : .discarded
+                Self.allows(url, in: answer) ? .systemAction : .discarded
             })
     }
 }

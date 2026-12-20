@@ -156,7 +156,7 @@ struct VoiceHistoryView: View {
     private func dayTitle(_ day: Date) -> String {
         if Calendar.current.isDateInToday(day) { return l("今天", "Today") }
         if Calendar.current.isDateInYesterday(day) { return l("昨天", "Yesterday") }
-        return day.formatted(date: .abbreviated, time: .omitted)
+        return day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(model.language.locale))
     }
 
     private func entry(_ item: VoiceHistory.Entry) -> some View {

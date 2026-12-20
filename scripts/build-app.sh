@@ -11,6 +11,10 @@ rm -rf "$output_dir"
 mkdir -p "$output_dir/Contents/MacOS" "$output_dir/Contents/Resources"
 cp ".build/release/Keymote" "$output_dir/Contents/MacOS/Keymote"
 cp "Resources/Info.plist" "$output_dir/Contents/Info.plist"
+for locale in en zh-Hans; do
+    mkdir -p "$output_dir/Contents/Resources/$locale.lproj"
+    cp "Resources/$locale.lproj/InfoPlist.strings" "$output_dir/Contents/Resources/$locale.lproj/"
+done
 cp "Resources/Keymote.icns" "$output_dir/Contents/Resources/Keymote.icns"
 signing_identity="${KEYMOTE_SIGNING_IDENTITY:-${SRI_VIBE_SIGNING_IDENTITY:-}}"
 if [[ -z "$signing_identity" ]]; then

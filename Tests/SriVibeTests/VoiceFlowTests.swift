@@ -749,3 +749,77 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     try await Task.sleep(for: .milliseconds(1700))
     try await waitUntil { !hud.panel.isVisible }
 }
+
+@Test @MainActor func resultToolbarCopyShowsConfirmationAndPreservesFollowUp() async throws {
+    let field = TestDestination(), hud = VoiceOverlayController(), audio = SampleRecognition()
+    field.selected = ""
+    var config = configuration()
+    config.cloudProviders?[.openAI]?.textModel = "test"
+    config.interfaceLanguage = .chinese
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field },
+        processor: { _,_ in TestProcessor() })
+    controller.assistantService = AssistantFixture.service()
+    defer { controller.stop() }
+    var copies: [String] = []
+    controller.copyResult = { copies.append($0); return true }
+    audio.spoken = "查询明天安曼的天气"
+    controller.handle(.start(.edit),configuration: config,remote: false)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish,configuration: config,remote: false)
+    try await waitUntil { controller.hasAssistantAnswer }
+    let answer = try #require(hud.answer)
+    hud.copyFromToolbar?()
+    hud.copyFromToolbar?()
+    #expect(hud.copied && copies == [answer.text])
+    hud.followUp?()
+    try await waitUntil { controller.session?.state == .recording }
+    try await Task.sleep(for: .milliseconds(650))
+    #expect(!hud.copied && controller.session?.state == .recording)
+    audio.spoken = "风速如何？"
+    controller.handle(.finish,configuration: config,remote: false)
+    try await waitUntil { controller.hasAssistantAnswer }
+    hud.copyFromToolbar?()
+    try await Task.sleep(for: .milliseconds(600))
+    try await waitUntil { !controller.active }
+    #expect(copies.count == 2 && field.writes.isEmpty)
+}
+
+@MainActor private final class DelayedRecognition: SpeechRecognizer {
+    let level = 0.0
+    var starting = false
+    var ready = false
+    var finishes = 0
+    var cancelled = false
+
+    func start() async throws {
+        starting = true
+        while !ready { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    func finish() async throws -> VoiceTranscript {
+        finishes += 1
+        return VoiceTranscript(text: "")
+    }
+
+    func cancel() { cancelled = true }
+}
+
+@Test @MainActor func shortcutDuringPreparationCanFinishOrCancel() async throws {
+    for cancel in [false, true] {
+        let config = configuration()
+        let audio = DelayedRecognition()
+        let hud = VoiceOverlayController()
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio },
+            destination: { _ in TestDestination() })
+        defer { controller.stop() }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { audio.starting }
+        #expect(hud.state == .preparing)
+        controller.handle(cancel ? .cancel : .finish, configuration: config, remote: false)
+        audio.ready = true
+        try await waitUntil { !controller.active }
+        #expect(audio.finishes == (cancel ? 0 : 1))
+        #expect(hud.state == (cancel ? .cancelled : .noSpeech))
+        #expect(audio.cancelled)
+    }
+}

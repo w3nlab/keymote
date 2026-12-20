@@ -21,7 +21,10 @@ final class VoiceSessionController {
     private(set) var session: VoiceSession?
     private let destination: (VoiceConfiguration) -> any VoiceDestination
     private let makeProcessor: (CloudProvider, CloudProviderConfiguration) -> any VoiceTextProcessor
-    private let makeRecognizer: (AppConfiguration) -> any SpeechRecognizer
+    private let customRecognizer: ((AppConfiguration) -> any SpeechRecognizer)?
+    private func makeRecognizer(_ config: AppConfiguration, warmup: VoiceTranscriptionService.Warmup? = nil) -> any SpeechRecognizer {
+        customRecognizer?(config) ?? VoiceTranscriptionService(config, warmup: warmup)
+    }
     private var pendingStart: Task<Void, Error>?
     private var sleepObserver: NSObjectProtocol?
     private var primed: (audio: any SpeechRecognizer, task: Task<Void, Error>, input: any VoiceDestination, configuration: AppConfiguration)?
@@ -70,7 +73,7 @@ final class VoiceSessionController {
     var log: ((String) -> Void)?
 
     init(hud: VoiceOverlayController = VoiceOverlayController(),
-         makeRecognizer: @escaping (AppConfiguration) -> any SpeechRecognizer = { VoiceTranscriptionService($0) },
+         makeRecognizer: ((AppConfiguration) -> any SpeechRecognizer)? = nil,
          destination: @escaping (VoiceConfiguration) -> any VoiceDestination = { VoiceTarget(settings: $0) },
          processor: @escaping (CloudProvider, CloudProviderConfiguration) -> any VoiceTextProcessor = {
              CloudTextProcessor(provider: $0, configuration: $1)
@@ -78,10 +81,11 @@ final class VoiceSessionController {
         self.hud = hud
         self.destination = destination
         self.makeProcessor = processor
-        self.makeRecognizer = makeRecognizer
+        self.customRecognizer = makeRecognizer
         keyboard.send = { [weak self] intent in
             Task { @MainActor in self?.onIntent?(intent) }
         }
+        hud.copyFromToolbar = { [weak self] in self?.copyPreview(feedback: true) }
         hud.followUp = { [weak self] in self?.followUp() }
         hud.send = { [weak self] intent in self?.onIntent?(intent) }
         hud.selectLanguage = { [weak self] index in
@@ -121,7 +125,7 @@ final class VoiceSessionController {
         hud.settings = configuration.smartVoice ?? VoiceConfiguration()
         hud.settings.words = []
         hud.microphoneFallback = false; hud.asking = false
-        hud.chinese = configuration.interfaceLanguage == .chinese
+        hud.chinese = (configuration.interfaceLanguage ?? .system).resolved() == .chinese
         hud.mode = .dictate
         hud.pin(nil)
         hud.show(.preparing, message("准备中…","Preparing…"))
@@ -154,6 +158,8 @@ final class VoiceSessionController {
             if mode == .edit && keyboard.canFollowUp { followUp(); return }
             guard !active, let settings = configuration.smartVoice, settings.enabled else { return }
             if let primed, primed.configuration != configuration { clearIndicator() }
+            let warmup = customRecognizer == nil && primed == nil && !remote
+                ? VoiceTranscriptionService.prewarm(settings.preferences) : nil
             if primed == nil { prepareIndicator(configuration) }
             stopObservation?()
             let input = primed?.input ?? destination(settings)
@@ -213,7 +219,7 @@ final class VoiceSessionController {
             let pending = primed
             primed = nil
             pendingStart = pending?.task
-            let audio = pending?.audio ?? makeRecognizer(config)
+            let audio = pending?.audio ?? makeRecognizer(config, warmup: warmup)
             recognizer = audio
             (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
                 guard let self, self.session?.id == current.id else { return }
@@ -246,17 +252,33 @@ final class VoiceSessionController {
                 if hud.retry != nil { retry() } else { cancel() }
                 return
             }
-            if copyResult(hud.result) {
-                done(message("已复制","Copied"))
-            } else {
-                hud.title = message("复制失败，请重试", "Copy failed. Try again.")
-            }
+            copyPreview(feedback: false)
+        }
+    }
+
+    private func copyPreview(feedback: Bool) {
+        guard preview, let id = session?.id, !hud.result.isEmpty, !hud.copied else { return }
+        guard copyResult(hud.result) else {
+            hud.title = message("复制失败，请重试", "Copy failed. Try again.")
+            return
+        }
+        guard feedback else { done(message("已复制","Copied")); return }
+        hud.copied = true
+        dismiss?.cancel()
+        dismiss = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+            guard let self, session?.id == id, preview, hud.copied else { return }
+            done(message("已复制","Copied"))
+            hud.hide()
         }
     }
 
     private func recording() {
         let title = session?.mode == .translate ? session?.language ?? "" : message("正在听","Listening")
         let fallback = (recognizer as? VoiceTranscriptionService)?.fallback == true
+        if let audio = recognizer as? VoiceTranscriptionService {
+            trace(audio.processingActive ? "audio voiceProcessing" : "audio standard")
+        }
         hud.microphoneFallback = fallback
         update(.recording, title)
     }
@@ -340,8 +362,8 @@ final class VoiceSessionController {
         let asking = canAsk && (choice ?? (conversation != nil || (!explicitEdit &&
             (intent != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
         if asking, case .browse(let url) = intent {
-            guard prefs.search else { fail(AssistantProblem.disabled.localizedDescription); return }
-            guard !Task.isCancelled, openBrowser(url) else { fail(AssistantProblem.openFailed.localizedDescription); return }
+            guard prefs.search else { fail(explain(AssistantProblem.disabled)); return }
+            guard !Task.isCancelled, openBrowser(url) else { fail(explain(AssistantProblem.openFailed)); return }
             report("browserOpened")
             done(message("已打开浏览器","Browser opened"))
             return
@@ -388,7 +410,7 @@ final class VoiceSessionController {
                     if target.editable && !replacing && !target.terminalPaste {
                         offerDraft(answer.text,sessionID:current.id)
                     }
-                    update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : message("联网回答","Web answer"),text:answer.text)
+                    update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : "", text: answer.text)
                     report(answer.sources.isEmpty ? "assistantCard" : "webAnswer")
                     return
                 }
@@ -453,7 +475,7 @@ final class VoiceSessionController {
         update(.preparing,message("准备追问…","Follow up…"))
         (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
             guard let self, self.session?.id == current.id else { return }
-            self.fail(VoiceTranscriptionError.deviceChanged.localizedDescription)
+            self.fail(self.explain(VoiceTranscriptionError.deviceChanged))
         }
         task = Task {
             do {
@@ -558,11 +580,11 @@ final class VoiceSessionController {
             case .invalidResponse: return message("模型结果为空或不完整", "Empty or incomplete output")
             case .transport(.networkConnectionLost, _): return message("网络连接中断", "Connection lost")
             case .transport(.timedOut, _): return message("网络请求超时", "Request timed out")
-            case .transport(_, let detail): return detail
+            case .transport: break
             default: break
             }
         }
-        return error.localizedDescription
+        return L10n.error(error, hud.chinese ? .chinese : .english)
     }
 
     private func fail(_ reason: String) {

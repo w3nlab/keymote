@@ -9,7 +9,23 @@ public enum ButtonGesture: String, CaseIterable, Codable, Hashable, Sendable {
 }
 
 public enum AppLanguage: String, CaseIterable, Codable, Hashable, Sendable {
-    case english, chinese
+    case system, english, chinese
+
+    public func resolved(preferredLanguages: [String]? = nil) -> AppLanguage {
+        guard self == .system else { return self }
+        for identifier in preferredLanguages ?? Locale.preferredLanguages {
+            switch Locale.Language(identifier: identifier).languageCode?.identifier {
+            case "zh": return .chinese
+            case "en": return .english
+            default: continue
+            }
+        }
+        return .english
+    }
+
+    public var locale: Locale {
+        Locale(identifier: resolved() == .chinese ? "zh-Hans" : "en")
+    }
 }
 
 public enum AppAppearance: String, CaseIterable, Codable, Hashable, Sendable {
@@ -250,7 +266,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         }
     }
 
-    public init(holdThresholdMilliseconds: Int = 400, doubleTapIntervalMilliseconds: Int? = 200, selectedDeviceID: String? = nil, showsInDock: Bool? = true, interfaceLanguage: AppLanguage? = .english, appearance: AppAppearance? = .system, tvApplicationBundleIdentifier: String? = nil, tvApplicationName: String? = nil, speechRecognitionLanguage: SpeechRecognitionLanguage? = .automatic, cloudTranscriptionProvider: CloudProvider? = .openAI, cloudProviders: [CloudProvider: CloudProviderConfiguration]? = nil, mappings: [AppProfile: ProfileMappings] = AppConfiguration.defaultMappings) {
+    public init(holdThresholdMilliseconds: Int = 400, doubleTapIntervalMilliseconds: Int? = 200, selectedDeviceID: String? = nil, showsInDock: Bool? = true, interfaceLanguage: AppLanguage? = .system, appearance: AppAppearance? = .system, tvApplicationBundleIdentifier: String? = nil, tvApplicationName: String? = nil, speechRecognitionLanguage: SpeechRecognitionLanguage? = .automatic, cloudTranscriptionProvider: CloudProvider? = .openAI, cloudProviders: [CloudProvider: CloudProviderConfiguration]? = nil, mappings: [AppProfile: ProfileMappings] = AppConfiguration.defaultMappings) {
         self.gestureTimingVersion = 1
         self.holdThresholdMilliseconds = min(1_500, max(300, holdThresholdMilliseconds))
         self.doubleTapIntervalMilliseconds = doubleTapIntervalMilliseconds.map { min(800, max(150, $0)) }

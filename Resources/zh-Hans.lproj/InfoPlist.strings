@@ -1,0 +1,2 @@
+"NSAppleEventsUsageDescription" = "Keymote 检查当前终端会话，以便粘贴多行 Markdown 并避免自动提交。不会读取终端内容。";
+"NSMicrophoneUsageDescription" = "Keymote 使用所选麦克风录音，结束后将录音发送至你选择的云端转写服务。";

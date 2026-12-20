@@ -1,3 +1,4 @@
+import CoreText
 import KeymoteDotMatrix
 import SwiftUI
 import SriVibeCore
@@ -32,6 +33,9 @@ final class VoiceOverlayController: ObservableObject {
 
     var isTextResult: Bool { state == .preview && answer == nil && chooseAction == nil && !result.isEmpty }
 
+    var isWebResult: Bool { state == .preview && answer?.sources.isEmpty == false }
+    var showsResultTitle: Bool { !isTextResult && !isWebResult }
+
     var indicator: DotMatrixState {
         switch state {
         case .idle: .idle
@@ -57,9 +61,12 @@ final class VoiceOverlayController: ObservableObject {
     var chooseAction: ((Bool) -> Void)?
     @Published var answer: AssistantAnswer?
     var followUp: (() -> Void)?
+    var copyFromToolbar: (() -> Void)?
+    @Published var copied = false
     var insertDraft: (() -> Void)?
     var retry: (() -> Void)?
     private var screenNumber: AnyHashable?
+    private var preparationLabel: (deadline: ContinuousClock.Instant, text: String)?
     private var tick: Timer?
     private var start = Date()
     private var size = CGSize.zero
@@ -113,6 +120,7 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false) {
+        copied = false
         self.searching = searching
         let expanded = phase == .preview || phase == .failed
         if phase == .recording && state != .recording {
@@ -120,11 +128,12 @@ final class VoiceOverlayController: ObservableObject {
             levels = Array(repeating: 0, count: 10)
         }
         state = phase
-        title = message
+        preparationLabel = phase == .preparing ? (.now + .milliseconds(500), message) : nil
+        title = phase == .preparing ? "" : message
         result = text
         if expanded {
             size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : (isTextResult ? 176 : 202)) :
-                CGSize(width: 490, height: answer?.sources.isEmpty == false ? 376 : 292)
+                CGSize(width: 490, height: isWebResult ? 350 : 292)
         } else if phase == .recording {
             if mode == .translate {
                 let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
@@ -169,6 +178,10 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     private func refresh() {
+        if let label = preparationLabel, .now >= label.deadline {
+            preparationLabel = nil
+            title = label.text
+        }
         if Date() >= nextMove { position(); nextMove = Date().addingTimeInterval(0.35) }
         guard state == .recording else { return }
         let elapsed = Int(Date().timeIntervalSince(start))
@@ -178,6 +191,7 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func hide() {
+        preparationLabel = nil
         tick?.invalidate(); tick = nil
         guard size != .zero, panel.isVisible else { return }
         panel.ignoresMouseEvents = true
@@ -272,6 +286,25 @@ private struct RecordingBar: View {
     }
 }
 
+// Center the visible glyphs, since English and Chinese have different
+// ascenders and descenders even at the same point size.
+struct StatusLabel: View {
+    let text: String
+
+    var body: some View {
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        let bounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let center = bounds.isEmpty ? font.capHeight / 2 : bounds.midY
+        Text(verbatim: text)
+            .font(Font(font))
+            .lineLimit(1)
+            .alignmentGuide(VerticalAlignment.center) { dimensions in
+                dimensions[.firstTextBaseline] - center
+            }
+    }
+}
+
 struct VoiceOverlayView: View {
     @ObservedObject var hud: VoiceOverlayController
 
@@ -282,11 +315,10 @@ struct VoiceOverlayView: View {
             } else if hud.state == .preview || hud.state == .failed {
                 resultCard
             } else {
-                HStack(spacing: 5) {
-                    DotMatrix(hud.indicator, size: 18)
-                    Text(hud.title).lineLimit(1)
+                HStack(alignment: .center, spacing: 5) {
+                    DotMatrix(hud.indicator, size: 18).frame(height: 24)
+                    if !hud.title.isEmpty { StatusLabel(text: hud.title) }
                 }
-                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.white)
                 .padding(.horizontal, 13)
                 .frame(height: 32)
@@ -295,12 +327,13 @@ struct VoiceOverlayView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .offset(y: hud.offset)
+        .environment(\.locale, (hud.chinese ? AppLanguage.chinese : .english).locale)
         .environment(\.colorScheme, .dark)
     }
 
     private var resultCard: some View {
         VStack(spacing: 8) {
-            if !hud.isTextResult {
+            if hud.showsResultTitle {
                 HStack(spacing: 6) {
                     DotMatrix(hud.indicator, size: 18)
                     Text(hud.title).lineLimit(3)
@@ -320,40 +353,105 @@ struct VoiceOverlayView: View {
                 }
                 .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
             }
-            if hud.isTextResult && !hud.title.isEmpty {
+            if !hud.showsResultTitle && !hud.title.isEmpty {
                 Text(hud.title).font(.caption).foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
-                if let answer = hud.answer {
-                    Button(hud.chinese ? "追问" : "Follow up") { hud.followUp?() }
-                        .help(hud.chinese ? "Fn、Fn + 空格或遥控器右键。附带首轮和最近两轮问答片段。" : "Fn, Fn + Space or Remote Right. Includes excerpts from the first and two most recent exchanges.")
-                    if let url = answer.browser {
-                        Link(hud.chinese ? "浏览器打开" : "Browser",destination:url)
-                            .help(url.host ?? "")
-                    }
-                } else if hud.state == .preview && hud.settings.remote && hud.insertDraft == nil && hud.chooseAction == nil {
-                    Text(hud.chinese ? "Siri 键复制 · 返回键关闭" : "Siri copies · Back closes")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button((hud.chinese ? "关闭" : "Close") + (hud.settings.keyboard ? " Esc" : "")) { hud.send?(.cancel) }
-                if let choice = hud.chooseAction {
-                    Button(hud.chinese ? "提问" : "Ask") { choice(true) }
-                    Button(hud.chinese ? "修改选区" : "Edit") { choice(false) }
-                }
-                if let action = hud.insertDraft { Button(hud.chinese ? "插入" : "Insert",action:action) }
-                if let retry = hud.retry { Button(hud.chinese ? "重试" : "Retry", action: retry) }
-                if !hud.result.isEmpty {
-                    Button((hud.chinese ? "复制" : "Copy") + (hud.settings.keyboard ? " ↵" : "")) { hud.send?(.confirm) }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
+            ResultToolbar(hud: hud)
         }
         .font(.system(size: 13, weight: .medium))
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.16)))
+    }
+}
+
+private struct ToolbarHover: ViewModifier {
+    @State private var hovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: 28, minHeight: 28)
+            .background(.white.opacity(hovered ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+struct ResultToolbar: View {
+    @ObservedObject var hud: VoiceOverlayController
+    private func l(_ zh: String, _ en: String) -> String { hud.chinese ? zh : en }
+
+    private func icon(_ symbol: String, _ label: String, hint: String = "", action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .foregroundStyle(symbol == "checkmark" ? Color.green : Color.primary)
+                .modifier(ToolbarHover())
+        }
+        .accessibilityLabel(label)
+        .help(label + hint)
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if hud.answer != nil {
+                Button { hud.followUp?() } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "mic")
+                        Text(l("追问", "Follow up")).font(.system(size: 13, weight: .medium))
+                        if hud.settings.keyboard {
+                            Text("Fn").font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 4).frame(height: 16)
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.24)))
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                    .modifier(ToolbarHover())
+                }
+                .help(l("继续追问，附带首轮和最近两轮问答片段", "Follow up with excerpts from the first and two most recent exchanges")
+                      + (hud.settings.keyboard ? " · Fn / Fn + Space" : "")
+                      + (hud.settings.remote ? l(" · 遥控器右键", " · Remote Right") : ""))
+            } else if let choice = hud.chooseAction {
+                Button(l("提问", "Ask")) { choice(true) }
+                Button(l("修改选区", "Edit")) { choice(false) }
+            } else if let retry = hud.retry {
+                Button { retry() } label: {
+                    Label(l("重试", "Retry"), systemImage: "arrow.clockwise")
+                        .padding(.horizontal, 6).modifier(ToolbarHover())
+                }
+            } else if hud.state == .preview && hud.settings.remote && hud.insertDraft == nil {
+                Text(l("Siri 键复制 · 返回键关闭", "Siri copies · Back closes"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if !hud.result.isEmpty {
+                icon(hud.copied ? "checkmark" : "doc.on.doc",
+                     hud.copied ? l("已复制", "Copied") : l("复制", "Copy"),
+                     hint: (hud.settings.keyboard ? " · ↵" : "") + (hud.settings.remote ? " · Siri" : "")) {
+                    hud.copyFromToolbar?()
+                }
+            }
+            if let url = hud.answer?.browser {
+                Link(destination: url) {
+                    Image(systemName: "arrow.up.right.square").modifier(ToolbarHover())
+                }
+                .accessibilityLabel(l("浏览器打开", "Open in browser"))
+                .help(l("浏览器打开", "Open in browser") + " · " + (url.host ?? ""))
+            }
+            if let insert = hud.insertDraft {
+                icon("text.insert", l("插入", "Insert"), action: insert)
+            }
+            icon("xmark", l("关闭", "Close"), hint: (hud.settings.keyboard ? " · Esc" : "")
+                 + (hud.settings.remote ? l(" · 返回键", " · Back") : "")) { hud.send?(.cancel) }
+        }
+        .font(.system(size: 14, weight: .medium))
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .frame(height: 36)
+        .overlay(alignment: .top) { Divider().opacity(0.55) }
     }
 }

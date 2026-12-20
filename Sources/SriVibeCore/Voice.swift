@@ -175,6 +175,8 @@ public struct AdvancedVoice: Codable, Hashable, Sendable {
     public var microphone = ""
     public var sound = true
     public var duck = true
+    public var localVoiceProcessing: Bool?
+    public var usesLocalVoiceProcessing: Bool { localVoiceProcessing ?? true }
     public var bindings = [String: VoiceMode]()
     public init() {}
 }

@@ -94,7 +94,7 @@ struct AssistantView: View {
                     previous = nil
                     response = result
                 }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch { if !Task.isCancelled { self.error = L10n.error(error, model.language) } }
         }
     }
     var body: some View {
@@ -170,7 +170,7 @@ struct AssistantView: View {
                         Link(l("打开搜索页", "Open search"), destination: url)
                     }
                 }
-                if let date { Text(date.formatted()).settingsNote() }
+                if let date { Text(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(model.language.locale))).settingsNote() }
                 ForEach(results, id: \.self) { url in
                     Link(url.lastPathComponent, destination: url)
                         .buttonStyle(.plain)

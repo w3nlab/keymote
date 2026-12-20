@@ -86,6 +86,7 @@ struct SettingsRootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 965, minHeight: 640)
         .background(Color(nsColor: .textBackgroundColor))
+        .environment(\.locale, model.language.locale)
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear { model.refreshLoginItemStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -182,7 +183,7 @@ struct SettingsRootView: View {
             }
             SettingsSwitch(title: t("showInDock"), isOn: Binding(get: { model.showsInDock }, set: model.setShowsInDock))
             SettingsRow(title: t("language")) {
-                SettingsSelector(title: t("language"), selection: Binding(get: { model.language }, set: model.setLanguage),
+                SettingsSelector(title: t("language"), selection: Binding(get: { model.languagePreference }, set: model.setLanguage),
                                  choices: AppLanguage.allCases) { $0.title(model.language) }
             }
             SettingsRow(title: t("appearance")) {
@@ -364,7 +365,7 @@ struct SettingsRootView: View {
                     _ = PermissionManager.accessibility(request: true)
                     model.refreshPermissions()
                 }
-                permissionRow(localized("麦克风", "Microphone"), description: localized("使用 Mac 麦克风录制语音。", "Record voice using your Mac microphone."),
+                permissionRow(localized("麦克风", "Microphone"), description: localized("使用所选麦克风录制语音。", "Record voice using the selected microphone."),
                               symbol: "mic", granted: model.microphoneGranted) { model.requestMicrophonePermission() }
             }
         }
@@ -688,7 +689,7 @@ extension RemoteAction {
 }
 
 private extension AppLanguage {
-    func title(_ language: AppLanguage) -> String { L10n.text(self == .english ? "english" : "chinese", language) }
+    func title(_ language: AppLanguage) -> String { L10n.text(rawValue, language) }
 }
 
 private extension AppAppearance {

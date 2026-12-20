@@ -1,0 +1,2 @@
+"NSAppleEventsUsageDescription" = "Keymote checks the active terminal session to paste multiline Markdown into your TUI without submitting it. Terminal contents are not read.";
+"NSMicrophoneUsageDescription" = "Keymote records your voice with the selected microphone and sends the recording to your selected cloud transcription provider when you finish.";

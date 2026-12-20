@@ -3,14 +3,15 @@ import SriVibeCore
 
 enum AssistantProblem: LocalizedError {
     case disabled, privateQuery, noSources, missingProvider, missingQuery, openFailed
-    var errorDescription: String? {
+    var errorDescription: String? { message(chinese: AppLanguage.system.resolved() == .chinese) }
+    func message(chinese: Bool) -> String {
         switch self {
-        case .disabled: "联网查询已关闭 / Web search is off"
-        case .privateQuery: "内容可能敏感或过长，未检索 / Sensitive or oversized query"
-        case .noSources: "未找到可核实的来源 / No verified sources"
-        case .missingProvider: "联网回答需要配置 OpenAI 文本模型 / Configure OpenAI for web answers"
-        case .missingQuery: "请说明要搜索的内容 / Missing search query"
-        case .openFailed: "无法打开浏览器 / Could not open browser"
+        case .disabled: chinese ? "联网查询已关闭" : "Web search is off"
+        case .privateQuery: chinese ? "内容可能敏感或过长，未检索" : "Sensitive or oversized query"
+        case .noSources: chinese ? "未找到可核实的来源" : "No verified sources"
+        case .missingProvider: chinese ? "联网回答需要配置 OpenAI 文本模型" : "Configure OpenAI for web answers"
+        case .missingQuery: chinese ? "请说明要搜索的内容" : "Missing search query"
+        case .openFailed: chinese ? "无法打开浏览器" : "Could not open browser"
         }
     }
 }
@@ -122,6 +123,7 @@ struct AssistantAnswer: Sendable {
     var date: Date?
     var browser: URL?
     var rendered: String?  // Markdown with verified source links.
+    var showHourly = false
 }
 
 struct WebAssistant: Sendable {
@@ -159,6 +161,8 @@ struct WebAssistant: Sendable {
             let payload = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
             var answer = try await gateway.webAnswer(payload, configuration: openAI, required: explicit)
             answer.browser = AssistantIntent.browserURL(query, engine: engine)
+            answer.showHourly = query.range(of: #"(?i)逐时|逐小时|每小时|按小时|小时预报|hourly|hour.by.hour"#,
+                                            options: .regularExpression) != nil
             return answer
         }
         guard let processor else { throw CloudModelError.invalidResponse }
@@ -198,24 +202,20 @@ extension AssistantAnswer {
                         citations.append((start, end, index))
                     }
                 }
+                // Offsets may refer to text before a provider inserted a widget. Never
+                // splice arbitrary Markdown or prose. Only replace complete opaque tokens.
                 let scalars = body.unicodeScalars
                 var upper = scalars.count
                 for (start, end, index) in citations.sorted(by: { $0.0 > $1.0 }) {
-                    let marker = " [**\(index+1)**](keymote-source://citation/\(index))"
-                    guard end <= upper else {
-                        rendered += marker
-                        continue
-                    }
+                    guard end <= upper, end > start, end - start <= 256 else { continue }
                     let lo = scalars.index(scalars.startIndex, offsetBy: start)
-                    let hi = scalars.index(scalars.startIndex, offsetBy: end)
-                    let range = lo..<hi
-                    let selected = String(scalars[range])
-                    let replacing =
-                        selected.contains("](https://") || selected.hasPrefix("【") || selected.hasPrefix("cite")
-                    let from = replacing ? start : end
+                    let hi = scalars.index(lo, offsetBy: end - start)
+                    let token = String(scalars[lo..<hi])
+                    guard token.wholeMatch(of: /(?:【[^【】\n]*†[^【】\n]*】|cite[^\n]+)/) != nil else { continue }
+                    let marker = "[〔\(index + 1)〕](keymote-source://citation/\(index))"
                     let view = rendered.unicodeScalars
-                    let a = view.index(view.startIndex, offsetBy: from)
-                    let b = view.index(view.startIndex, offsetBy: end)
+                    let a = view.index(view.startIndex, offsetBy: start)
+                    let b = view.index(a, offsetBy: end - start)
                     rendered.unicodeScalars.replaceSubrange(a..<b, with: marker.unicodeScalars)
                     upper = start
                 }

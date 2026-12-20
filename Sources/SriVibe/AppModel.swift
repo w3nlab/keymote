@@ -218,7 +218,9 @@ final class AppModel: ObservableObject {
     }
 
     var showsInDock: Bool { configuration.showsInDock ?? true }
-    var language: AppLanguage { configuration.interfaceLanguage ?? .english }
+    var languagePreference: AppLanguage { configuration.interfaceLanguage ?? .system }
+    var language: AppLanguage { languagePreference.resolved() }
+    private var localeObserver: AnyCancellable?
     var appearance: AppAppearance { configuration.appearance ?? .system }
     var speechRecognitionLanguage: SpeechRecognitionLanguage { configuration.speechRecognitionLanguage ?? .automatic }
     var cloudTranscriptionProvider: CloudProvider { configuration.cloudTranscriptionProvider ?? .openAI }
@@ -248,6 +250,12 @@ final class AppModel: ObservableObject {
                 if self.voiceOptions.preferences.days > 0 || self.voiceHistory.audioBytes > 0 { self.voiceHistory.trim() }
             }
         }
+        localeObserver = NotificationCenter.default.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.languagePreference == .system else { return }
+                self.statusRevision += 1
+            }
         refreshPermissions(request: true)
         refreshMicrophonePermission()
         nativeMediaEventSuppressor.start()

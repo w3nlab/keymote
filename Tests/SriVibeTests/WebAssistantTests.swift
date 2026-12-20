@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 import SriVibeCore
 import Testing
@@ -163,8 +164,9 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     guard NSScreen.main != nil else { return }
     defer { hud.hide() }
     hud.answer = try AssistantAnswer.decode(answerData, required: true)
-    hud.show(.preview, "联网回答", text: hud.answer?.text ?? "")
-    #expect(hud.panel.frame.height == 376)
+    hud.show(.preview, "", text: hud.answer?.text ?? "")
+    #expect(!hud.showsResultTitle && hud.panel.frame.height == 350)
+    #expect(hud.answer?.sources.count == 1)
     #expect(!hud.panel.ignoresMouseEvents && NSApplication.shared.keyWindow === previous)
     hud.answer = nil
     hud.show(.preview, "", text: "plain text")
@@ -174,16 +176,22 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
 @Test @MainActor func assistantListsAreCompactWithoutChangingClipboardOrCitations() throws {
     let input = "概述\n\n- **第一项**\n \n- 第二项\n\n  * 子项\n  补充说明\n\n• 第三项\n\n结尾"
     let answer = AssistantAnswer(text: input)
-    let displayed = String(AssistantAnswerView.formatted(answer).characters)
-    #expect(displayed == "概述\n\n- 第一项\n- 第二项\n  * 子项\n  补充说明\n• 第三项\n\n结尾")
+    let blocks = AssistantMarkdown.blocks(AssistantAnswerView.formatted(answer))
+    #expect(blocks.map(\.depth) == [0, 1, 1, 2, 0, 0])
+    #expect(blocks[1].marker == "•" && blocks[2].spacing == 2)
+    #expect(String(blocks[1].text.characters) == "第一项")
+    #expect(blocks[1].text.runs.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+    #expect(String(blocks[3].text.characters) == "子项\n补充说明")
     #expect(answer.text == input)
-    #expect(AssistantAnswerView.compact("1. One\r\n\r\n2. Two\n\n\n\nNext") == "1. One\n2. Two\n\nNext")
+    let ordered = AssistantMarkdown.blocks(AssistantAnswerView.formatted(.init(text: "1. One\r\n\r\n2. Two\n\n\n\nNext")))
+    #expect(ordered.compactMap(\.marker) == ["1.", "2."])
     let code = "~~~swift\n- one\n\n- two\n~~~"
-    #expect(AssistantAnswerView.compact(code) == code)
+    let snippet = try #require(AssistantMarkdown.blocks(AssistantAnswerView.formatted(.init(text: code))).first)
+    #expect(snippet.code && String(snippet.text.characters) == "- one\n\n- two\n")
     var cited = try AssistantAnswer.decode(answerData, required: true)
     cited.rendered = "- One\n\n- Two [**1**](keymote-source://citation/0)"
     let formatted = AssistantAnswerView.formatted(cited)
-    #expect(String(formatted.characters) == "- One\n- Two 1")
+    #expect(AssistantMarkdown.blocks(formatted).map { String($0.text.characters) } == ["One", "Two 1"])
     #expect(formatted.runs.compactMap(\.link) == [cited.sources[0].url])
 }
 
@@ -200,4 +208,126 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     #expect(history.resolve(.answer, question: "那晚上呢") == .web)
     #expect(history.resolve(.answer, question: "帮我写一封邮件") == .answer)
     #expect(history.resolve(.blocked, question: "谷歌搜索 sk-123456") == .blocked)
+}
+
+@Test @MainActor func weatherMarkdownRendersLinkedHeadingsAndHourlyList() throws {
+    let url = "https://www.google.com/maps/search/%E4%BD%A9%E7%89%B9%E6%8B%89%EF%BC%8C%E7%BA%A6%E6%97%A6?utm_source=openai"
+    let hours = """
+    * 11:00：44°F (6°C)，晴
+    * 12:00：47°F (9°C)，晴
+    * 13:00：48°F (9°C)，晴
+    * 14:00：50°F (10°C)，晴
+    * 15:00：49°F (9°C)，晴
+    * 16:00：49°F (9°C)，晴
+    * 17:00：47°F (9°C)，晴
+    * 18:00：45°F (7°C)，晴
+    * 19:00：45°F (7°C)，晴
+    * 20:00：44°F (7°C)，晴
+    * 21:00：44°F (6°C)，晴
+    * 22:00：43°F (6°C)，晴
+    * 23:00：43°F (6°C)，大部晴朗
+    """
+    let raw = """
+    ## [佩特拉，约旦](\(url))
+
+
+    今天（2026年12月20日），佩特拉（约旦）的天气预报如下：
+
+    ## 佩特拉, 约旦 的天气：
+    当前状况：晴，40°F (4°C)
+
+    逐小时预报：
+    \(hours)
+
+
+    请注意，天气情况可能会有所变化，建议您在出行前查看最新的天气预报。
+    """
+    let answer = AssistantAnswer(text: raw)
+    let blocks = AssistantMarkdown.blocks(AssistantAnswerView.formatted(answer))
+    #expect(blocks.compactMap(\.heading) == [2, 2])
+    #expect(String(blocks[0].text.characters) == "佩特拉，约旦")
+    #expect(blocks[0].text.runs.first?.link?.absoluteString == url)
+    #expect(blocks.filter { $0.marker == "•" }.count == 13)
+    #expect(answer.text == raw)
+    let view = NSHostingView(rootView: AssistantAnswerView(answer: answer, chinese: true).frame(width: 446))
+    let render = ImageRenderer(content: AssistantAnswerView(answer: answer, chinese: true)
+        .frame(width: 446).padding(12).foregroundStyle(.white).background(Color(white: 0.14)).environment(\.colorScheme, .dark))
+    render.scale = 2
+    #expect(render.cgImage != nil)
+    #expect(AssistantMarkdown.hourlyRange(blocks)?.count == 14)
+    var detailed = answer
+    detailed.showHourly = true
+    let full = NSHostingView(rootView: AssistantAnswerView(answer: detailed, chinese: true).frame(width: 446))
+    #expect(full.fittingSize.height > 250 && full.fittingSize.height < 550)
+    #expect(view.fittingSize.height < full.fittingSize.height - 150)
+}
+
+@Test @MainActor func assistantMarkdownTableQuoteAndUnsafeLinks() {
+    let markdown = """
+    > A quote
+
+    |Time|Temp|
+    |---|---|
+    |11|6°C|
+
+    ---
+
+    [bad](file:///tmp/test) [bad](https://www.google.com/url?q=example) [bad](https://www.google.com.evil.org/maps/search/foo)
+    """
+    let formatted = AssistantAnswerView.formatted(.init(text: markdown))
+    let blocks = AssistantMarkdown.blocks(formatted)
+    #expect(blocks.first?.quote == true)
+    #expect(blocks.contains { $0.divider })
+    #expect(blocks.flatMap(\.rows).map(\.count) == [2, 2])
+    #expect(formatted.runs.compactMap(\.link).isEmpty)
+}
+
+@Test @MainActor func shiftedWeatherCitationsCannotReplaceLocationOrLeaveDanglingNumbers() throws {
+    let first = "https://www.qweather.com/weather30d/at-tayyibah-745B1.html?type=6&utm_source=openai"
+    let second = "https://www.jordandiscover.com/zh/guides/jordan-in-december?utm_source=openai"
+    let body = """
+    ## [佩特拉，约旦](https://www.google.com/maps/search/Petra?utm_source=openai)
+
+    今天（2026年12月20日），佩特拉的天气晴朗，白天气温约为14°C，夜间降至3°C。 ([qweather.com](\(first)))
+
+    建议携带保暖衣物。 ([jordandiscover.com](\(second)))
+
+    1) 正常列表
+    2) 保留编号
+    """
+    let annotations: [[String: Any]] = [
+        ["type":"url_citation", "url":first, "start_index":3, "end_index":69],
+        ["type":"url_citation", "url":second, "start_index":170, "end_index":999]
+    ]
+    let part: [String:Any] = ["type":"output_text","text":body,"annotations":annotations]
+    let output: [[String:Any]] = [
+        ["type":"web_search_call","status":"completed"], ["type":"message","content":[part]]
+    ]
+    let data = try JSONSerialization.data(withJSONObject: ["status":"completed","output":output])
+    let answer = try AssistantAnswer.decode(data, required: true)
+    let displayed = AssistantAnswerView.formatted(answer)
+    let blocks = AssistantMarkdown.blocks(displayed)
+    #expect(answer.text == body)
+    #expect(String(blocks.first!.text.characters) == "佩特拉，约旦")
+    #expect(String(displayed.characters).contains("夜间降至3°C。 〔1〕"))
+    #expect(String(displayed.characters).contains("建议携带保暖衣物。 〔2〕"))
+    #expect(!String(displayed.characters).contains("1)"))
+    #expect(blocks.compactMap(\.marker) == ["1.", "2."])
+    #expect(displayed.runs.compactMap(\.link).suffix(2).map(\.absoluteString) == [first, second])
+}
+
+@Test @MainActor func assistantToolbarFitsCompactPanelWithAllActions() throws {
+    let hud = VoiceOverlayController()
+    hud.chinese = true
+    hud.settings.keyboard = true
+    hud.answer = AssistantAnswer(text: "示例", browser: URL(string: "https://www.google.com/search?q=test"))
+    hud.result = "示例"
+    hud.insertDraft = {}
+    let toolbar = ResultToolbar(hud: hud)
+    let size = NSHostingView(rootView: toolbar).fittingSize
+    #expect(size.height == 36 && size.width <= 356)
+    let render = ImageRenderer(content: toolbar.frame(width: 466).padding(8)
+        .background(Color(white: 0.13)).environment(\.colorScheme, .dark))
+    render.scale = 2
+    #expect(render.cgImage != nil)
 }

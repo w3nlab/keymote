@@ -6,17 +6,7 @@ import SriVibeCore
 enum VoiceTranscriptionError: LocalizedError {
     case busy, deviceChanged, microphoneDenied, noInput, notRecording, emptyRecording, unexpectedLanguage
 
-    var errorDescription: String? {
-        switch self {
-        case .busy: "Recording in progress / 已有录音正在进行"
-        case .deviceChanged: "Audio device changed. Please record again. / 音频设备发生变化，请重新录音。"
-        case .microphoneDenied: "Microphone permission is required"
-        case .noInput: "No microphone is available"
-        case .notRecording: "No recording is in progress"
-        case .unexpectedLanguage: "Transcription language mismatch"
-        case .emptyRecording: "No sound was recorded"
-        }
-    }
+    var errorDescription: String? { L10n.error(self, .system) }
 }
 
 // Build signed, mono PCM in memory. No plaintext WAV is written during capture.
@@ -85,6 +75,56 @@ final class AudioCaptureSink: @unchecked Sendable {
     }
 }
 
+// Only the startup worker touches the engine until its task returns. After
+// that handoff the main actor owns it and the tap only writes to the locked sink.
+fileprivate final class PreparedInput: @unchecked Sendable {
+    let engine = AVAudioEngine()
+    let capture: AudioCaptureSink
+    let fallback: Bool
+    let enhanced: Bool
+
+    init(options: AdvancedVoice, enhanced: Bool) throws {
+        self.enhanced = enhanced
+        try Task.checkCancellation()
+        let input = engine.inputNode
+        if enhanced {
+            try input.setVoiceProcessingEnabled(true)
+            guard input.isVoiceProcessingEnabled else { throw VoiceTranscriptionError.noInput }
+            input.isVoiceProcessingBypassed = false
+            input.isVoiceProcessingAGCEnabled = true
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                enableAdvancedDucking: false, duckingLevel: options.duck ? .mid : .min)
+        }
+        let fallback = !VoiceAudio.select(options.microphone, input: input)
+        if enhanced && fallback { throw VoiceTranscriptionError.noInput }
+        let format = input.outputFormat(forBus: 0)
+        let capture = try AudioCaptureSink(format: format)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+            capture.append(buffer)
+        }
+        self.capture = capture
+        self.fallback = fallback
+        try Task.checkCancellation()
+        engine.prepare()
+    }
+
+    func start(microphone: String) throws {
+        let input = engine.inputNode
+        do {
+            try Task.checkCancellation()
+            try engine.start()
+            try Task.checkCancellation()
+            if enhanced && (!input.isVoiceProcessingEnabled || !VoiceAudio.matches(microphone, input: input)) {
+                throw VoiceTranscriptionError.noInput
+            }
+        } catch {
+            input.removeTap(onBus: 0)
+            engine.stop()
+            throw error
+        }
+    }
+}
+
 /// One instance per recording. Cancelling a stale session never stops its successor.
 @MainActor
 final class VoiceTranscriptionService: SpeechRecognizer {
@@ -100,10 +140,29 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         }
     }
 
+    // Prepare hardware alongside focus lookup. Only start() may begin capture.
+    final class Warmup: Sendable {
+        fileprivate let task: Task<PreparedInput, Error>
+        fileprivate init(_ options: AdvancedVoice) {
+            task = Task.detached(priority: .userInitiated) {
+                try PreparedInput(options: options, enhanced: options.usesLocalVoiceProcessing)
+            }
+        }
+        deinit { task.cancel() }
+    }
+
+    static func prewarm(_ options: AdvancedVoice) -> Warmup? {
+        guard recording == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return nil }
+        return Warmup(options)
+    }
+
+    private var warmup: Warmup?
+    private var startup: Task<PreparedInput, Error>?
     private let options: AdvancedVoice
     private var attenuation: VoiceAudio.Attenuation?
     private(set) var fallback = false
-    private let engine = AVAudioEngine()
+    private var engine: AVAudioEngine?
+    private(set) var processingActive = false
     private let gateway: CloudModelGateway
     private let provider: CloudProvider
     private let cloud: CloudProviderConfiguration
@@ -118,10 +177,12 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     static func cancelActive() { recording?.cancel() }
     private var sink: AudioCaptureSink?
     private var pendingAudio: Data?
+    private var preparedForUpload = false
     var level: Double { sink?.level ?? 0 }
     var canRetry: Bool { pendingAudio != nil }
 
-    init(_ configuration: AppConfiguration, metering:Bool = false, gateway: CloudModelGateway = CloudModelGateway()) {
+    init(_ configuration: AppConfiguration, metering:Bool = false, warmup: Warmup? = nil, gateway: CloudModelGateway = CloudModelGateway()) {
+        self.warmup = warmup
         self.metering = metering
         options = configuration.smartVoice?.preferences ?? .init()
         self.gateway = gateway
@@ -138,45 +199,77 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard metering || (provider.supportsTranscription && cloud.isReadyForTranscription) else {
             throw CloudModelError.notConfigured(provider)
         }
-        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+        if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized,
+           !(await AVCaptureDevice.requestAccess(for: .audio)) {
             throw VoiceTranscriptionError.microphoneDenied
         }
         try Task.checkCancellation()
         guard Self.recording == nil else { throw VoiceTranscriptionError.busy }
-        let input = engine.inputNode
-        fallback = !VoiceAudio.select(options.microphone,input:input)
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceTranscriptionError.noInput }
-        do {
-            let capture = try AudioCaptureSink(format:format)
-            Self.recording = self
-            sink = capture
-            input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
-                capture.append(buffer)
-            }
-            if options.sound { NSSound(named:"Pop")?.play() }
-            if options.duck { attenuation = VoiceAudio.Attenuation.start() }
-            engine.prepare()
-            try engine.start()
-            deviceObserver = NotificationCenter.default.addObserver(forName:.AVAudioEngineConfigurationChange,
-                object:engine,queue:.main) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, self.sink != nil else { return }
-                    self.interrupted = true
-                    self.cancel()
-                    self.onInterruption?()
-                }
-            }
-        } catch {
-            cancel()
-            throw error
+        Self.recording = self
+        defer {
+            startup = nil
+            warmup = nil
+            if sink == nil && Self.recording === self { Self.recording = nil }
         }
+        let worker = Task.detached(priority: .userInitiated) { [options, warmup] in
+            let ready = await warmup?.task.result
+            var started: PreparedInput?
+            try Task.checkCancellation()
+            _ = try Self.startWithFallback(enabled: options.usesLocalVoiceProcessing) { enhanced in
+                let input: PreparedInput
+                if let ready, enhanced == options.usesLocalVoiceProcessing {
+                    input = try ready.get()
+                } else {
+                    input = try PreparedInput(options: options, enhanced: enhanced)
+                }
+                try input.start(microphone: options.microphone)
+                started = input
+            }
+            guard let started else { throw VoiceTranscriptionError.noInput }
+            return started
+        }
+        startup = worker
+        let input = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, !worker.isCancelled, Self.recording === self else {
+            input.engine.inputNode.removeTap(onBus: 0)
+            input.engine.stop()
+            throw CancellationError()
+        }
+        engine = input.engine
+        sink = input.capture
+        processingActive = input.enhanced
+        fallback = input.fallback
+        if options.sound { NSSound(named:"Pop")?.play() }
+        if options.duck && !processingActive { attenuation = VoiceAudio.Attenuation.start() }
+        deviceObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
+            object: engine, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.sink != nil else { return }
+                self.interrupted = true
+                self.cancel()
+                self.onInterruption?()
+            }
+        }
+    }
+
+    nonisolated static func startWithFallback(enabled: Bool, start: (Bool) throws -> Void) throws -> Bool {
+        if enabled {
+            do { try start(true); return true }
+            catch is CancellationError { throw CancellationError() }
+            catch { /* A fresh standard engine will retry the same microphone. */ }
+        }
+        try Task.checkCancellation()
+        try start(false)
+        return false
     }
 
     private func endCapture(discard:Bool) throws {
         if let deviceObserver { NotificationCenter.default.removeObserver(deviceObserver); self.deviceObserver = nil }
         attenuation?.restore(); attenuation = nil
-        guard let capture = sink else { return }
+        guard let capture = sink, let engine else { return }
+        self.engine = nil
         sink = nil
         if Self.recording === self { Self.recording = nil }
         let running = engine.isRunning
@@ -185,6 +278,11 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         if options.sound { NSSound(named:"Tink")?.play() }
         if discard { return }
         guard running else { throw VoiceTranscriptionError.deviceChanged }
+        try finalizeRecording(capture)
+    }
+
+    func finalizeRecording(_ capture: AudioCaptureSink) throws {
+        preparedForUpload = false
         pendingAudio = try capture.close()
     }
 
@@ -193,6 +291,22 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard !interrupted else { throw VoiceTranscriptionError.deviceChanged }
         guard !metering else { cancel(); throw VoiceTranscriptionError.notRecording }
         try endCapture(discard:false)
+        if !preparedForUpload, let original = pendingAudio {
+            let compact = try await VoiceActivity.compressPauses(original)
+            try Task.checkCancellation()
+            guard pendingAudio != nil else { throw CancellationError() }
+            if options.usesLocalVoiceProcessing {
+                let decision = try await VoiceActivity.detect(compact)
+                try Task.checkCancellation()
+                guard pendingAudio != nil else { throw CancellationError() }
+                if decision == .background {
+                    pendingAudio = nil
+                    throw VoiceTranscriptionError.emptyRecording
+                }
+            }
+            pendingAudio = compact
+            preparedForUpload = true
+        }
         guard let audio = pendingAudio else { throw VoiceTranscriptionError.notRecording }
         let transcript = try await gateway.transcribe(audio: audio, provider: provider, configuration: cloud,
                                                        languageCode: language, keywords: keywords)
@@ -204,6 +318,9 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     }
 
     func cancel() {
+        warmup?.task.cancel()
+        startup?.cancel()
+        if Self.recording === self { Self.recording = nil }
         try? endCapture(discard:true)
         pendingAudio = nil
     }

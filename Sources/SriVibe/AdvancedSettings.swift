@@ -8,6 +8,7 @@ struct AdvancedSettings: View {
     @State private var test: VoiceTranscriptionService?
     @State private var task: Task<Void, Never>?
     @State private var meter = 0.0
+    @State private var meterStatus = ""
     @State private var error = ""
     @State private var mode = VoiceMode.dictate
     @State private var trigger = "mouse.2"
@@ -47,7 +48,7 @@ struct AdvancedSettings: View {
             }
             ForEach(values.bindings.keys.sorted(), id: \.self) { key in
                 HStack {
-                    Text(keyLabel(key) + "   " + (values.bindings[key]?.rawValue ?? ""))
+                    Text(keyLabel(key) + "   " + (values.bindings[key]?.title(model.language) ?? ""))
                     Spacer()
                     Button(l("移除", "Remove")) { model.voiceOptions.preferences.bindings[key] = nil }
                 }
@@ -66,6 +67,7 @@ struct AdvancedSettings: View {
         test?.cancel()
         test = nil
         meter = 0
+        meterStatus = ""
     }
     private func toggleTest() {
         if test != nil {
@@ -82,12 +84,17 @@ struct AdvancedSettings: View {
         task = Task {
             do {
                 try await service.start()
+                try Task.checkCancellation()
+                if values.usesLocalVoiceProcessing {
+                    meterStatus = service.processingActive ? l("本地降噪已启用", "Noise suppression active")
+                        : l("设备不支持降噪，已回退到普通录音", "Standard capture · noise suppression unavailable")
+                }
                 if service.fallback { error = l("已切回默认设备", "Using default device") }
                 for _ in 0..<150 {
                     try await Task.sleep(for: .milliseconds(100))
                     meter = service.level
                 }
-            } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+            } catch { if !Task.isCancelled { self.error = L10n.error(error, model.language) } }
             service.cancel()
             if test === service { stopTest() }
         }
@@ -105,8 +112,17 @@ struct AdvancedSettings: View {
                 Button(l("刷新", "Refresh")) { inputs = VoiceAudio.inputs }
                 Button(test == nil ? l("测试电平", "Test level") : l("停止", "Stop"), action: toggleTest)
             }
-            if test != nil { ProgressView(value: meter) }
+            if test != nil {
+                ProgressView(value: meter)
+                if !meterStatus.isEmpty { Text(meterStatus).settingsNote() }
+            }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            Toggle(l("本地降噪与人声检测", "Local noise suppression and voice detection"), isOn: Binding(
+                get: { values.usesLocalVoiceProcessing },
+                set: { model.voiceOptions.preferences.localVoiceProcessing = $0 }
+            )).disabled(test != nil)
+            Text(l("录音时抑制回声和背景噪声，检测到整段无人声时不上传。设备不兼容时使用普通录音。",
+                   "Reduce echo and noise during capture. Skip uploads for non-speech recordings. Unsupported devices use standard capture.")).settingsNote()
             Toggle(l("录音提示音", "Recording sounds"), isOn: prefs.sound)
             Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
         }.onDisappear { stopTest() }
@@ -211,7 +227,7 @@ struct AdvancedSettings: View {
                 ForEach(["field", "rex", "otty"], id: \.self) { group in
                     let subset = items.filter { $0.category == group }
                     Text(
-                        group + "    "
+                        (group == "field" ? l("输入框", "Text field") : group.capitalized) + "    "
                             + [\VoiceSample.asr, \.ai, \.write, \.total].map { VoiceMetrics.times(subset, $0) }.joined(
                                 separator: "    ")
                     ).monospacedDigit()

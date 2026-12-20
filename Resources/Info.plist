@@ -2,6 +2,13 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Keymote</string>
     <key>CFBundleIconFile</key>
@@ -25,6 +32,6 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>Keymote checks the active terminal session to paste multiline Markdown into your TUI without submitting it. Terminal contents are not read.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Keymote records your voice with the Mac microphone and sends the recording to your selected cloud transcription provider when you finish.</string>
+    <string>Keymote records your voice with the selected microphone and sends the recording to your selected cloud transcription provider when you finish.</string>
 </dict>
 </plist>

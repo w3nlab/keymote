@@ -134,7 +134,7 @@ struct VocabularyView: View {
             } catch {
                 service.cancel()
                 recording = nil
-                self.error = error.localizedDescription
+                self.error = L10n.error(error, model.language)
             }
         }
     }

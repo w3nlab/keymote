@@ -50,7 +50,7 @@ struct HistoryDetail: View {
                 try Task.checkCancellation()
                 draft = result
                 status = l("已生成预览，确认后保存", "Preview ready. Save to confirm.")
-            } catch { status = error.localizedDescription }
+            } catch { status = L10n.error(error, model.language) }
         }
     }
     private func commit(undo: Bool) {
@@ -99,7 +99,7 @@ struct HistoryDetail: View {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Keymote.wav"
         if panel.runModal() == .OK, let url = panel.url {
-            do { try data.write(to: url, options: .atomic) } catch { status = error.localizedDescription }
+            do { try data.write(to: url, options: .atomic) } catch { status = L10n.error(error, model.language) }
         }
     }
     var body: some View {
@@ -113,7 +113,7 @@ struct HistoryDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(
                         [
-                            item.app, item.scene?.rawValue, item.format?.rawValue, item.delivery, item.models,
+                            item.app, item.scene.map { l($0.chineseName, $0.rawValue.capitalized) }, item.format?.title(model.language), item.delivery.map { L10n.delivery($0, model.language) }, item.models,
                             "v\(item.version ?? 1)",
                         ].compactMap { $0 }.joined(separator: " · ")
                     ).settingsNote()
@@ -144,12 +144,12 @@ struct HistoryDetail: View {
                     ).settingsNote()
                     HStack {
                         Picker("", selection: $provider) {
-                            ForEach(CloudProvider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(CloudProvider.allCases, id: \.self) { Text($0.title).tag($0) }
                         }.labelsHidden().fixedSize()
                         Picker("", selection: $name) { ForEach(choices, id: \.self) { Text($0).tag($0) } }
                             .labelsHidden()
                         Picker("", selection: $format) {
-                            ForEach(VoiceFormatting.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            ForEach(VoiceFormatting.allCases, id: \.self) { Text($0.title(model.language)).tag($0) }
                         }.labelsHidden().fixedSize()
                         Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
                             busy || !model.cloudConfiguration(for: provider).isEnabled)
@@ -158,7 +158,7 @@ struct HistoryDetail: View {
                         HStack {
                             Button(l("下载 WAV", "Export WAV")) { download(data) }
                             Button(
-                                l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.rawValue + " / "
+                                l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
                                     + model.cloudConfiguration(for: audioProvider).transcriptionModel
                             ) { run(audio: true) }.disabled(busy)
                             Button(l("删除录音", "Delete audio")) {

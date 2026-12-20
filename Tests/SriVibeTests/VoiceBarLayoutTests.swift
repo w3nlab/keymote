@@ -30,3 +30,38 @@ import SriVibeCore
     #expect(hud.waveformHeight(at: 4) == hud.waveformHeight(at: 5))
     #expect(hud.levels.indices.allSatisfy { hud.waveformHeight(at: $0) <= 24 })
 }
+
+@Test @MainActor func statusCapsuleCentersVisibleGlyphs() throws {
+    for text in ["正在识别…", "Transcribing…", "Preparing…", "已取消"] {
+        let view = HStack(alignment: .center, spacing: 5) {
+            Color.clear.frame(width: 18, height: 24)
+            StatusLabel(text: text)
+        }.frame(height: 32).foregroundStyle(.white)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        var rows: [Int] = []
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.25 {
+                rows.append(y)
+                break
+            }
+        }
+        let top = try #require(rows.first)
+        let bottom = try #require(rows.last)
+        #expect(abs(top + bottom + 1 - bitmap.pixelsHigh) <= 6, "\(text) \(top)...\(bottom)")
+    }
+}
+
+@Test @MainActor func preparationLabelOnlyAppearsAfterDelay() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.show(.preparing, "Preparing…")
+    #expect(hud.title.isEmpty && hud.indicator == .connecting)
+    try await Task.sleep(for: .milliseconds(650))
+    #expect(hud.title == "Preparing…")
+    hud.show(.preparing, "准备中…")
+    hud.show(.recording, "正在听")
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(hud.title == "正在听")
+}

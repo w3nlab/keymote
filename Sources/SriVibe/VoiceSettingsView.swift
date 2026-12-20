@@ -46,7 +46,7 @@ struct VoiceSettingsView: View {
                     Spacer()
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
                 }
-                Text(l("使用 Mac 麦克风，结束后将录音和授权的词典术语发送至所选云端识别服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "The selected cloud recognizer receives your Mac microphone recording and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
+                Text(l("使用所选麦克风，结束后将录音和授权的词典术语发送至所选云端识别服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "The selected cloud recognizer receives audio from the selected microphone and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
@@ -206,11 +206,7 @@ struct VoiceSettingsView: View {
                     get: { model.voiceOptions.formatting ?? .automatic },
                     set: { model.voiceOptions.formatting = $0 }
                 ), choices: VoiceFormatting.allCases) { format in
-                    switch format {
-                    case .automatic: l("自动", "Automatic")
-                    case .markdown: "Markdown"
-                    case .plainText: l("纯文本", "Plain text")
-                    }
+                    format.title(model.language)
                 }
             }
             let text = l("文本处理","Text provider")

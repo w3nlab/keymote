@@ -102,7 +102,7 @@ struct CloudProviderCard: View {
                         .disabled(!enabled || textModel.isEmpty)
                     Button(localized("保存配置", "Save changes")) {
                         do { try save(); report = localized("配置已保存", "Configuration saved") }
-                        catch { report = error.localizedDescription }
+                        catch { report = L10n.error(error, model.language) }
                     }.buttonStyle(SettingsAction(kind: .primary))
                 }.disabled(testing)
                 if !report.isEmpty { Text(report).textSelection(.enabled).settingsNote().notice() }
@@ -120,7 +120,7 @@ struct CloudProviderCard: View {
                     enabled = false
                     apiKey = ""
                     report = localized("密钥已清除", "Key removed")
-                } catch { report = error.localizedDescription }
+                } catch { report = L10n.error(error, model.language) }
             }
         } message: { Text(provider.title) }
     }
@@ -156,7 +156,7 @@ struct CloudProviderCard: View {
     }
 
     private func check(audio: Bool) {
-        do { try save() } catch { report = error.localizedDescription; return }
+        do { try save() } catch { report = L10n.error(error, model.language); return }
         testing = true
         report = audio ? localized("正在发送合成测试语音，不使用麦克风。", "Testing with synthetic speech. No microphone used.") : localized("正在测试文本模型…", "Testing text model…")
         let config = model.cloudConfiguration(for: provider)
@@ -165,7 +165,7 @@ struct CloudProviderCard: View {
             do {
                 let result = try await VoiceModelCheck.run(provider: provider, configuration: config, audio: audio)
                 report = (audio ? localized("识别结果 · ", "Transcript · ") : localized("文本响应 · ", "Text response · ")) + String(result.prefix(200))
-            } catch { report = error.localizedDescription }
+            } catch { report = L10n.error(error, model.language) }
         }
     }
 

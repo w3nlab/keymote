@@ -46,6 +46,15 @@ enum VoiceAudio {
         return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, 4)
             == noErr
     }
+    static func matches(_ uid: String, input: AVAudioInputNode) -> Bool {
+        guard !uid.isEmpty else { return true }
+        guard let unit = input.audioUnit else { return false }
+        var device = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global,
+                                   0, &device, &size) == noErr else { return false }
+        return inputs.contains { $0.device == device && $0.id == uid }
+    }
     struct Attenuation {
         let device: AudioDeviceID
         let initial: Float32
