@@ -100,6 +100,8 @@ final class VoiceOverlayController: ObservableObject {
     var selectLanguage: ((Int) -> Void)?
     @Published var microphoneFallback = false
     @Published var asking = false
+    var suggestedApp: (name: String, open: () -> Void)?
+    var commandChoice = false
     var chooseAction: ((Bool) -> Void)?
     @Published var answer: AssistantAnswer?
     var followUp: (() -> Void)?
@@ -585,8 +587,11 @@ struct ResultToolbar: View {
                 .help(l("继续追问，附带首轮和最近两轮问答片段", "Follow up with excerpts from the first and two most recent exchanges")
                       + (hud.settings.keyboard ? " · Fn / Fn + Space" : "")
                       + (hud.settings.remote ? l(" · 遥控器右键", " · Remote Right") : ""))
+            } else if let suggestion = hud.suggestedApp {
+                Button(l("打开 ", "Open ") + suggestion.name, action: suggestion.open)
+                    .lineLimit(1).padding(.horizontal, 6).modifier(ToolbarHover())
             } else if let choice = hud.chooseAction {
-                Button(l("提问", "Ask")) { choice(true) }
+                Button(hud.commandChoice ? l("执行指令", "Run") : l("提问", "Ask")) { choice(true) }
                 Button(l("修改选区", "Edit")) { choice(false) }
             } else if let retry = hud.retry {
                 Button { retry() } label: {

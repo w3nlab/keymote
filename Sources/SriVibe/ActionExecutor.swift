@@ -26,10 +26,10 @@ final class ActionExecutor {
         case .escape: key(53); return "Escape"
         case .delete: key(51); return "Delete"
         case .nextTerminalTab:
-            sendNextTerminalTabShortcut(for: profile)
+            _ = Self.sendTab(next: true, profile: profile)
             return "Next terminal tab"
         case .previousTerminalTab:
-            sendPreviousTerminalTabShortcut(for: profile)
+            _ = Self.sendTab(next: false, profile: profile)
             return "Previous terminal tab"
         case .togglePlayPause: return postMediaKey(16) ? "Play/Pause" : "Could not create media key events"
         case .toggleMute: return postMediaKey(7) ? "Toggle mute" : "Could not create media key events"
@@ -144,26 +144,27 @@ final class ActionExecutor {
         return events
     }
 
-    private func sendNextTerminalTabShortcut(for profile: AppProfile) {
+    static func sendTab(next: Bool, profile: AppProfile, pid: pid_t? = nil) -> Bool {
+        let code: CGKeyCode
+        let flags: CGEventFlags
         if profile == .chrome || profile == .edge {
-            key(124, flags: [.maskCommand, .maskAlternate])
+            code = next ? 124 : 123
+            flags = [.maskCommand, .maskAlternate]
         } else if profile == .ghostty || profile == .otty || profile == .rex {
-            // Ghostty, Otty and Rex use Command-Shift-] for the next tab on macOS.
-            key(30, flags: [.maskCommand, .maskShift])
+            code = next ? 30 : 33
+            flags = [.maskCommand, .maskShift]
         } else {
-            key(48, flags: [.maskControl])
+            code = 48
+            flags = next ? [.maskControl] : [.maskControl, .maskShift]
         }
-    }
-
-    private func sendPreviousTerminalTabShortcut(for profile: AppProfile) {
-        if profile == .chrome || profile == .edge {
-            key(123, flags: [.maskCommand, .maskAlternate])
-        } else if profile == .ghostty || profile == .otty || profile == .rex {
-            // Ghostty, Otty and Rex use Command-Shift-[ for the previous tab on macOS.
-            key(33, flags: [.maskCommand, .maskShift])
-        } else {
-            key(48, flags: [.maskControl, .maskShift])
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
+        for event in [down, up] {
+            event.flags = flags
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
         }
+        return true
     }
 
     private func activateApplication(bundleIdentifier: String) -> String {

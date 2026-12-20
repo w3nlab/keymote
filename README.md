@@ -186,6 +186,19 @@ Esc or Back during a follow-up restores the last successful answer. To start
 a fresh voice conversation, close the answer card with Esc or Back, then use
 Fn + Space. The manual assistant has a separate conversation.
 
+**Local commands.** Say “Open Telegram”, “Open Downloads”, “Set volume to 30%”,
+“Mute”, “Unmute”, or “Next tab” in the assistant. Chinese commands also work.
+Voice still uses cloud transcription. These actions run locally without a
+text model or web search. With editable text selected, choose Run or Edit.
+The manual assistant accepts app, folder and audio commands with no pasted material.
+
+**Page summaries.** Start a fresh assistant session in a browser and say
+“Summarize this page”. Keymote uses Accessibility to read up to 8,000 characters
+of static web text and sends them to the configured text model. It does not
+record the screen or run a web search for this summary. If the page cannot
+be read, select the relevant text and ask “Summarize the selection”.
+See the [command guide](docs/assistant-system-actions-plan-zh.md).
+
 Web search uses the configured OpenAI text model and API key. Supported models
 can decide to search during ordinary OpenAI questions. Live lookups can incur
 tool and token fees. Other text providers handle ordinary answers and drafting.
@@ -225,7 +238,7 @@ application updates. Named app profiles are now available.
 The [assistant roadmap](docs/assistant-roadmap-zh.md) outlines six proposed
 features beyond [multi-turn conversations](docs/assistant-conversation-results-zh.md).
 The [Skydive and Freefall research notes](docs/skydive-freefall-research-zh.md)
-record options for desktop control. Implementation is on hold.
+record options for desktop control. Continuous screen capture and visual automation remain on hold.
 
 ## Run and build
 

@@ -183,7 +183,7 @@ struct AssistantTurnPlan: Sendable {
 
     init(
         _ q: String, prior: AssistantContext? = nil, material: String? = nil,
-        parsed: AssistantIntent? = nil,
+        parsed: AssistantIntent? = nil, pageSession: Bool = false,
         now: Date = Date(), calendar: Calendar = AssistantTurnPlan.localCalendar
     ) {
         question = q
@@ -201,7 +201,7 @@ struct AssistantTurnPlan: Sendable {
         let explain = q.matches(#"为什么|解释|什么意思|为何|\b(why|explain|meaning)\b"#)
         let writing = VoicePolicy.draft(q) || q.matches(#"拟回复|拟一封|回一封"#)
         compare = q.matches(#"对比|比较|compare|comparison"#)
-        useOriginal = material?.isEmpty == false || q.matches(#"原文|原邮件|原始|选中|选文|original|selection"#)
+        useOriginal = (pageSession && !edit && parsed == .answer) || material?.isEmpty == false || q.matches(#"原文|原邮件|原始|选中|选文|original|selection"#)
         useDraft = state.draft != nil && (edit || explain || useOriginal || writing)
         document = !explain && (writing || edit)
         let only = q.matches(
@@ -220,7 +220,7 @@ struct AssistantTurnPlan: Sendable {
         let parsed = parsed ?? AssistantIntent.parse(q)
         switch parsed {
         case .answer, .web:
-            if only
+            if only || (pageSession && (first || (!lookup && parsed == .answer)))
                 || (!lookup
                     && (writing || edit || review))
             {

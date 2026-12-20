@@ -52,6 +52,7 @@ struct AssistantView: View {
     private var enabled: Bool { model.voiceOptions.preferences.search }
     @State private var results = [URL]()
     @State private var date: Date?
+    @State private var actionResult = ""
     @State private var error = ""
     @State private var busy = false
     @State private var task: Task<Void, Never>?
@@ -69,10 +70,12 @@ struct AssistantView: View {
         material = ""
         query = ""
         error = ""
+        actionResult = ""
     }
     private func run(_ search: URL? = nil) {
         busy = true
         error = ""
+        actionResult = ""
         task = Task {
             defer { busy = false }
             do {
@@ -87,6 +90,17 @@ struct AssistantView: View {
                     if links.isEmpty { error = l("未找到来源", "No sources found") }
                 } else {
                     let parsed = AssistantIntent.parse(question, engine: engine)
+                    if model.voiceOptions.preferences.assistant, material.isEmpty,
+                       let command = parsed.localCommand(question) {
+                        let result = await AssistantActions.run(command, target:nil, device:AssistantActions.output,
+                                                                chinese:model.language == .chinese)
+                        try Task.checkCancellation()
+                        if result.succeeded { actionResult = result.text }
+                        else if let name = result.suggestion {
+                            error = result.text + l("，你是指 ", ". Did you mean ") + name + l("？", "?")
+                        } else { error = result.text }
+                        return
+                    }
                     let plan = AssistantTurnPlan(question, prior: continuing ? lastContext : nil, material: material, parsed: parsed)
                     let intent = plan.intent
                     if case .browse(let url) = intent {
@@ -122,6 +136,10 @@ struct AssistantView: View {
                     "When enabled, missing or read-only selections use the assistant. Selection questions share the selection and show answers only. Dictation stays unchanged."
                 )
             ).settingsNote()
+            if model.voiceOptions.preferences.assistant {
+                Text(l("试试“打开 Telegram”“音量调到 30%”。在浏览器按 Fn + 空格说“总结当前页面”，会将可读取的网页正文发给文本模型，不截屏。",
+                       "Try “Open Telegram” or “Set volume to 30%”. In a browser, press Fn + Space and say “Summarize this page” to send accessible page text to your text model without screenshots.")).settingsNote()
+            }
             Toggle(l("助手联网搜索", "Assistant web search"), isOn: $model.voiceOptions.preferences.search)
             if enabled {
                 Text(
@@ -167,6 +185,7 @@ struct AssistantView: View {
                 Text(l("追问会按需引用本次会话的材料、草稿和近期问答。清空后即忘记。", "Follow-ups use relevant material, drafts and recent turns until cleared.")).settingsNote()
             }
             if let response { AssistantAnswerView(answer: response, chinese: model.language == .chinese) }
+            if !actionResult.isEmpty { Text(actionResult).settingsNote() }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             if enabled {
                 Divider()

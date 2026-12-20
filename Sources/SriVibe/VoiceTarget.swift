@@ -165,6 +165,14 @@ final class VoiceTarget: VoiceDestination {
     let terminalPaste: Bool
     private let terminalTitle: String?
     private let document: String?
+    private let windowTitle: String?
+    var matchesOriginalWindow: Bool {
+        guard isForeground, !secure, !IsSecureEventInputEnabled(), let window,
+              let focused = AXUIElementCreateApplication(pid).element(kAXFocusedWindowAttribute),
+              CFEqual(window, focused) else { return false }
+        return (focused.attribute(kAXDocumentAttribute) as? String) == document &&
+            (focused.attribute(kAXTitleAttribute) as? String) == windowTitle
+    }
     let subject: Bool
     let screen: NSScreen?
     let count: Int?
@@ -204,6 +212,7 @@ final class VoiceTarget: VoiceDestination {
         if !secret { onSafeFocus() }
         let w = root.element(kAXFocusedWindowAttribute)
         window = w
+        windowTitle = w?.attribute(kAXTitleAttribute) as? String
         field = f ?? (knownTerminal ? w : nil)
         document = w?.attribute(kAXDocumentAttribute) as? String
         let documentHost = document.flatMap { URL(string: $0)?.host }

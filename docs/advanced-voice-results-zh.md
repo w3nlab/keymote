@@ -48,7 +48,7 @@
 
 [底部工具栏预览](assistant-toolbar.png) 覆盖全部操作，已验证复制后的绿色对勾反馈和立即追问。[逐小时展开示例](assistant-markdown-weather.png) 使用用户提供的天气文本，未查询实时预报。已验证标题、列表、引用、代码和表格，链接仅开放已验证的来源与 Google Maps 搜索。点阵测试覆盖 20 个状态的亮度、减少动态效果、音量响应、动画方向和转录状态映射。模拟静音和空白转写，验证原位置短提示自动关闭，不写入正文或历史。模拟按住 Fn 连续点按左 Shift，在准备和录音期间循环选择翻译语言，验证松开后继续录音、重新按组合键切换，以及最终模型请求的目标语言。模拟 Fn 63 和 Globe 179 的单独、交叠和连续事件，模拟会话层 Fn 单按、跨层按键与组合键去重。模拟 Fn 与静音、音量、播放键组合，确认系统事件放行且不触发听写。模拟连续询问安曼明天天气、风速、湿度，验证追问请求保留首轮地点和日期。未实测实体键盘和实时天气。
 
-既有基线 76 项。本轮自动化 177 项，其中应用 133 项，核心 44 项。多轮助手的测试范围见[回归记录](assistant-conversation-results-zh.md)。运行 swift test、git diff --check、scripts/build-app.sh 及 codesign 严格校验。使用本地 Apple Development 签名，未公证。合成数据和模拟网络测试不能替代真实口述。未发起付费云请求，未向真实联系人发送内容，未在用户会话输入测试命令。
+既有基线 76 项。本轮自动化 188 项，其中应用 133 项，核心 44 项。多轮助手的测试范围见[回归记录](assistant-conversation-results-zh.md)。运行 swift test、git diff --check、scripts/build-app.sh 及 codesign 严格校验。使用本地 Apple Development 签名，未公证。合成数据和模拟网络测试不能替代真实口述。未发起付费云请求，未向真实联系人发送内容，未在用户会话输入测试命令。
 
 [转录失败胶囊预览](transcription-retry-zh.png) 使用模拟超时生成。可重试时点击取消左侧的圆形箭头、按回车或遥控器中心键。没有可复用录音时仅显示原因和取消。已验证中英文渲染、连续点击只提交一次、复用原录音及取消流程。
 
@@ -72,4 +72,4 @@ ChatGPT 桌面版在原窗口、输入框和选区核验通过后发送一次 �
 
 在签名版「助手与联网查询」中输入「GitHub 搜索 swiftlang swift in:name」，实际返回 5 个公开仓库，包含 swiftlang/swift。已核对检索时间、5 条可点击来源及浏览器打开链接，随后清空测试问题。默认搜索引擎为 Google。Google、Bing、YouTube 的 URL 路由与普通听写隔离通过自动化测试，未实际打开浏览器。OpenAI Responses 搜索及引用使用模拟 HTTP 返回值验证，未消耗用户 API 额度。实体 Siri Remote 未连接，当前自定义按键优先。
 
-ZIP SHA-256 为 f4643dc8a016ccd8304772ddcdd882fa739b81d6fe9b031bb85d2061b7acb013。
+ZIP SHA-256 为 aa9495524a42a4d20b9dd1e52c82ef769e0fab54caa5a9f5d8d069f696f135f4。

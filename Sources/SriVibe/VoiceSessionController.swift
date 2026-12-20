@@ -6,6 +6,13 @@ import SriVibeCore
 final class VoiceSessionController {
     private let hud: VoiceOverlayController
     var assistantService = WebAssistant()
+    var executeCommand = AssistantActions.run
+    var readPage: @MainActor (any VoiceDestination) async -> PageSnapshot? = { destination in
+        guard let target = destination as? VoiceTarget else { return nil }
+        return await PageReader.read(target)
+    }
+    private var outputDevice: AudioDeviceID?
+    private var page: PageSnapshot?
     var openBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     private var assistantConfig: AppConfiguration?
     private var conversation: AssistantContext?
@@ -209,10 +216,10 @@ final class VoiceSessionController {
             stopObservation?()
             let provider = configuration.cloudTranscriptionProvider ?? .openAI
             let asrReady = provider.supportsTranscription && configuration.cloudProviders?[provider]?.isReadyForTranscription == true
-            let canBrowse = mode == .edit && settings.preferences.assistant && settings.preferences.search
+            let canAct = mode == .edit && settings.preferences.assistant
             let configuredText = configuration.cloudProviders?[settings.textProvider]
             let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
-            let needsText = ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canBrowse)
+            let needsText = ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
             let input = primed?.input ?? customDestination?(settings) ?? VoiceTarget(settings: settings) {
                 // Start before site, selection and surrounding text lookups. Edits
                 // still wait for selection validation when assistant mode is off.
@@ -223,6 +230,7 @@ final class VoiceSessionController {
             }
             let config = scoped(configuration,input)
             if mode == .edit && settings.preferences.assistant {
+                outputDevice = AssistantActions.output
                 assistantConfig = config
                 assistantConfig?.smartVoice?.words = []
             }
@@ -428,6 +436,56 @@ final class VoiceSessionController {
         trace("\(phase) \(ms) ms")
         began = Date()
     }
+    private func runCommand(_ command: AssistantCommand, text: String, current: VoiceSession, target: any VoiceDestination) {
+        let token = nextAttempt()
+        let reading = command == .summarizePage
+        update(.processing, reading ? message("正在读取网页…","Reading page…") : message("正在执行…","Working…"))
+        task = Task { [self] in
+            guard !Task.isCancelled, attempt == token else { return }
+            if reading {
+                guard processor != nil else { fail(message("请配置文本模型","Configure a text model")); return }
+                guard conversation == nil else {
+                    fail(message("请先关闭助手，再对新页面提问","Close the assistant before reading a new page"))
+                    return
+                }
+                let snapshot = await readPage(target)
+                guard !Task.isCancelled, attempt == token, session?.id == current.id else { return }
+                guard let snapshot, target.isForeground else {
+                    fail(message("无法读取原网页，请回到网页或选中正文后说“总结选文”",
+                                 "Page unavailable. Return to it or select text and ask for a summary."))
+                    return
+                }
+                page = snapshot
+                process(text, choice: true)
+                return
+            }
+            let feedback = await executeCommand(command, target as? VoiceTarget, outputDevice, hud.chinese)
+            guard !Task.isCancelled, attempt == token, session?.id == current.id else { return }
+            guard feedback.succeeded else {
+                if let name = feedback.suggestion {
+                    hud.suggestedApp = (name, { [weak self] in
+                        guard let self, self.attempt == token, self.session?.state == .failed else { return }
+                        self.hud.suggestedApp = nil
+                        self.runCommand(.application(name), text: text, current: current, target: target)
+                    })
+                }
+                fail(feedback.text)
+                return
+            }
+            report("localAction")
+            if followingUp {
+                update(.completed, feedback.text)
+                dismiss = Task {
+                    do { try await Task.sleep(for: .milliseconds(950)) } catch { return }
+                    guard attempt == token else { return }
+                    restoreAnswer()
+                }
+            } else {
+                done(feedback.text, duration: 1100)
+            }
+        }
+    }
+
     private func process(_ text: String, choice:Bool? = nil) {
         guard let current = session, let target else { return }
         hud.retry = nil
@@ -442,7 +500,24 @@ final class VoiceSessionController {
         let canAsk = current.mode == .edit && prefs.assistant
         let engine = prefs.browserEngine ?? "google"
         let parsed = canAsk ? AssistantIntent.parse(text,engine:engine) : .answer
-        let selected = current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil
+        let command = canAsk && choice != false ? parsed.localCommand(text) : nil
+        let pageRequest = page != nil && conversation == nil
+        if let command, !pageRequest {
+            if replacing && conversation == nil && choice == nil {
+                hud.commandChoice = true
+                hud.chooseAction = { [weak self] execute in
+                    guard let self, self.hud.commandChoice, self.session?.id == current.id else { return }
+                    self.hud.chooseAction = nil
+                    self.hud.commandChoice = false
+                    self.process(text, choice: execute)
+                }
+                update(.preview, message("执行指令或修改选区？","Run command or edit selection?"),text:text)
+            } else {
+                runCommand(command, text:text, current:current, target:target)
+            }
+            return
+        }
+        let selected = pageRequest ? page?.text : (current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil)
         let explicitEdit = replacing && conversation == nil && (VoicePolicy.explicitEdit(text)
             || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
                 text.trimmingCharacters(in:CharacterSet(charactersIn:" 。."))))
@@ -456,7 +531,7 @@ final class VoiceSessionController {
         }
         let asking = canAsk && (choice ?? (conversation != nil || (!explicitEdit &&
             (parsed != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
-        let plan = asking ? AssistantTurnPlan(text, prior: conversation, material: selected, parsed: parsed) : nil
+        let plan = asking ? AssistantTurnPlan(text, prior: conversation, material: selected, parsed: parsed, pageSession: page != nil) : nil
         let intent = plan?.intent ?? parsed
         if asking, case .browse(let url) = intent {
             guard prefs.search else { fail(explain(AssistantProblem.disabled)); return }
@@ -499,10 +574,13 @@ final class VoiceSessionController {
                 if let plan {
                     var cloud = assistantConfig?.cloudProviders?[.openAI]
                     if current.settings.textProvider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
-                    let answer = try await assistantService.respond(request,intent:intent,enabled:prefs.search,
+                    var answer = try await assistantService.respond(request,intent:intent,enabled:prefs.search,
                         openAI:cloud,processor:processor,autoSearch:current.settings.textProvider == .openAI,engine:engine,plan:plan)
                     try Task.checkCancellation()
                     guard session?.id == current.id, attempt == token else { return }
+                    if pageRequest && page?.partial == true {
+                        answer = AssistantAnswer(text: message("仅总结已读取的部分正文。","Summary covers only the extracted excerpt.") + "\n\n" + answer.text)
+                    }
                     conversation = plan.committing(answer)
                     followingUp = false
                     audioData = nil
@@ -568,6 +646,7 @@ final class VoiceSessionController {
               let current = session, current.state == .preview else { return }
         dismiss?.cancel()
         followingUp = true
+        outputDevice = AssistantActions.output
         let capture = nextAttempt()
         hud.answer = nil; hud.insertDraft = nil; hud.asking = true
         captureRequested = .now
@@ -764,6 +843,7 @@ final class VoiceSessionController {
         update(.failed, reason)
     }
     private func restoreAnswer() {
+        hud.suggestedApp = nil
         guard followingUp, let answer = conversation?.last, let current = session else { return }
         attempt = UUID()
         followingUp = false
@@ -810,11 +890,12 @@ final class VoiceSessionController {
         recognizer?.cancel()
         done("", phase: .cancelled)
     }
-    private func done(_ title: String, phase: VoiceSessionState = .completed) {
+    private func done(_ title: String, phase: VoiceSessionState = .completed, duration: Int = 600) {
         attempt = UUID()
         followingUp = false
         savedPendingID = nil
         expireRecording?.cancel(); expireRecording = nil
+        page = nil; outputDevice = nil; hud.commandChoice = false; hud.suggestedApp = nil
         hud.answer = nil; conversation = nil; assistantConfig = nil; textModel = ""
         original = nil; audioData = nil; enhancedProcessor = nil; hud.insertDraft = nil; hud.chooseAction = nil
         hud.retry = nil
@@ -824,8 +905,7 @@ final class VoiceSessionController {
         keyboard.active = false
         guard phase != .cancelled else { return }
         dismiss = Task {
-            let duration = phase == .noSpeech ? 1500 : 600
-            try? await Task.sleep(for: .milliseconds(duration))
+            try? await Task.sleep(for: .milliseconds(phase == .noSpeech ? 1500 : duration))
             if !Task.isCancelled { hud.hide() }
         }
     }
