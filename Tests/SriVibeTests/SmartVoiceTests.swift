@@ -7,9 +7,9 @@ import SriVibeCore
 
 @Test func hudAvoidsDockOnSecondaryDisplay() {
     let screen = CGRect(x: -1920, y: 120, width: 1920, height: 1080)
-    let size = CGSize(width: 112, height: 32)
+    let size = CGSize(width: 128, height: 32)
     let dock = VoiceOverlayPositioner.origin(frame: screen, visible: screen.insetBy(dx: 0, dy: 80), size: size, dockTop: nil)
-    #expect(dock == CGPoint(x: -1016, y: 220))
+    #expect(dock == CGPoint(x: -1024, y: 220))
     #expect(VoiceOverlayPositioner.origin(frame: screen, visible: screen, size: size, dockTop: nil).y == 152)
     #expect(VoiceOverlayPositioner.origin(frame: screen, visible: screen, size: size, dockTop: 230).y == 250)
 }
@@ -141,7 +141,7 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     #expect(panel.level == .floating)
     #expect(app.keyWindow === previous)
     #expect(!panel.ignoresMouseEvents)
-    #expect(panel.frame.size == CGSize(width: 112, height: 32))
+    #expect(panel.frame.size == CGSize(width: 128, height: 32))
     #expect(abs(panel.frame.midX - screen.frame.midX) <= 1)
     #expect(panel.frame.minY >= screen.visibleFrame.minY + 20)
     #expect(panel.alphaValue > 0.9)
@@ -156,8 +156,8 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     hud.show(.processing, "Translating…")
     #expect(panel.ignoresMouseEvents)
     #expect(panel.frame.height == 32)
-    hud.show(.preview, "Copy", text: "Result")
-    #expect(panel.frame.height == 202)
+    hud.show(.preview, "", text: "Result")
+    #expect(panel.frame.height == 176)
     #expect(!panel.ignoresMouseEvents)
     #expect(app.keyWindow === previous)
     hud.hide()
@@ -255,4 +255,93 @@ private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
     #expect(decoded == current)
     let saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? [String: Any])
     for key in retired { #expect(saved[key] == nil) }
+}
+
+@MainActor @Test func fnWithMediaKeysPassesThroughWithoutStartingOrStoppingVoice() throws {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sent = [VoiceIntent]()
+    monitor.send = { sent.append($0) }
+    for active in [false, true] {
+        monitor.active = active
+        for key in [7, 0, 1, 16] {
+            _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+            for state in [0xA00, 0xB00] {
+                let event = try #require(NSEvent.otherEvent(
+                    with: .systemDefined, location: .zero, modifierFlags: .init(rawValue: UInt(state)),
+                    timestamp: 0, windowNumber: 0, context: nil, subtype: 8,
+                    data1: (key << 16) | state, data2: -1)?.cgEvent)
+                #expect(!monitor.handle(event.type, event))
+            }
+            _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+        }
+        _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+        #expect(!monitor.consume(.keyUp, code: 109, flags: .maskSecondaryFn))
+        _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+    }
+    #expect(sent.isEmpty)
+    monitor.active = false
+    _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+    _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+    #expect(sent == [.start(.dictate)])
+}
+
+@MainActor @Test func sessionGlobeFilterConsumesOnlyFnAndSharesShortcutState() throws {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sent = [VoiceIntent]()
+    monitor.send = { sent.append($0) }
+    func edge(_ down: Bool, session: Bool) throws -> Bool {
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 63, keyDown: down))
+        event.flags = down ? .maskSecondaryFn : []
+        return monitor.handle(.flagsChanged, event, fnOnly: session)
+    }
+    #expect(try edge(true, session: true))
+    #expect(try edge(false, session: true))
+    #expect(sent == [.start(.dictate)])
+    #expect(try edge(true, session: false))
+    #expect(try edge(true, session: true))
+    #expect(monitor.consume(.keyDown, code: 49, flags: .maskSecondaryFn))
+    #expect(monitor.consume(.keyUp, code: 49, flags: .maskSecondaryFn))
+    #expect(try edge(false, session: true))
+    #expect(try edge(false, session: false))
+    #expect(sent == [.start(.dictate), .start(.edit)])
+    let arrow = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true))
+    arrow.flags = .maskSecondaryFn
+    monitor.active = true
+    monitor.translating = true
+    #expect(!monitor.handle(.keyDown, arrow, fnOnly: true))
+    #expect(sent.count == 2)
+}
+
+@MainActor @Test func globe179IsSuppressedInBothTapsAndDeduplicatedWithFn63() throws {
+    for session in [false, true] {
+        for sequence in [[179,-179], [63,179,-179,-63], [179,63,-63,-179],
+                         [63,-63,179,-179], [179,-179,63,-63]] {
+            let monitor = GlobalVoiceShortcutMonitor()
+            var sent = [VoiceIntent]()
+            monitor.send = { sent.append($0) }
+            for edge in sequence {
+                let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(abs(edge)), keyDown: edge > 0))
+                event.flags = edge > 0 ? .maskSecondaryFn : []
+                let type: CGEventType = abs(edge) == 63 ? .flagsChanged : (edge > 0 ? .keyDown : .keyUp)
+                #expect(monitor.handle(type, event, fnOnly: session))
+            }
+            #expect(sent == [.start(.dictate)])
+        }
+    }
+}
+
+@MainActor @Test func globeAliasAfterShortcutCannotTriggerDictation() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sent = [VoiceIntent]()
+    monitor.send = { sent.append($0) }
+    for key in [74, 49] {
+        #expect(monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn))
+        _ = monitor.consume(.keyDown, code: key, flags: .maskSecondaryFn)
+        _ = monitor.consume(.keyUp, code: key, flags: .maskSecondaryFn)
+        #expect(monitor.consume(.flagsChanged, code: 63, flags: []))
+        #expect(monitor.consume(.keyDown, code: 179, flags: []))
+        #expect(monitor.consume(.keyUp, code: 179, flags: []))
+    }
+    #expect(sent == [.start(.edit)])
+    #expect(!monitor.consume(.keyDown, code: 49, flags: [.maskCommand,.maskControl]))
 }

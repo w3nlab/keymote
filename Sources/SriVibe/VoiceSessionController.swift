@@ -4,11 +4,11 @@ import SriVibeCore
 
 @MainActor
 final class VoiceSessionController {
-    private let hud = VoiceOverlayController()
+    private let hud: VoiceOverlayController
     var assistantService = WebAssistant()
     var openBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     private var assistantConfig: AppConfiguration?
-    private var previousAnswer: String?
+    private var conversation: AssistantContext?
     var hasAssistantAnswer: Bool { hud.answer != nil }
     var assistantSources: [AssistantSource] { hud.answer?.sources ?? [] }
     private let keyboard = GlobalVoiceShortcutMonitor()
@@ -69,11 +69,13 @@ final class VoiceSessionController {
     var onIntent: ((VoiceIntent) -> Void)?
     var log: ((String) -> Void)?
 
-    init(makeRecognizer: @escaping (AppConfiguration) -> any SpeechRecognizer = { VoiceTranscriptionService($0) },
+    init(hud: VoiceOverlayController = VoiceOverlayController(),
+         makeRecognizer: @escaping (AppConfiguration) -> any SpeechRecognizer = { VoiceTranscriptionService($0) },
          destination: @escaping (VoiceConfiguration) -> any VoiceDestination = { VoiceTarget(settings: $0) },
          processor: @escaping (CloudProvider, CloudProviderConfiguration) -> any VoiceTextProcessor = {
              CloudTextProcessor(provider: $0, configuration: $1)
          }) {
+        self.hud = hud
         self.destination = destination
         self.makeProcessor = processor
         self.makeRecognizer = makeRecognizer
@@ -105,12 +107,12 @@ final class VoiceSessionController {
     }
 
     private func message(_ zh: String, _ en: String) -> String { hud.chinese ? zh : en }
-    private func update(_ state: VoiceSessionState, _ title: String, text: String = "") {
+    private func update(_ state: VoiceSessionState, _ title: String, text: String = "", searching: Bool = false) {
         session?.state = state
         keyboard.preview = state == .preview || state == .failed
         keyboard.canFollowUp = state == .preview && hud.answer != nil
         keyboard.translating = state == .recording && session?.mode == .translate
-        hud.show(state, title, text: text)
+        hud.show(state, title, text: text, searching: searching)
     }
 
     private func prepareIndicator(_ configuration: AppConfiguration) {
@@ -269,10 +271,19 @@ final class VoiceSessionController {
             do {
                 let transcript = try await recognizer.finish()
                 guard session?.id == id else { return }
+                guard !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw VoiceTranscriptionError.emptyRecording
+                }
                 self.recognizer = nil
                 elapsed("ASR")
                 original = transcript.text; audioData = transcript.audio
                 process(transcript.text)
+            } catch VoiceTranscriptionError.emptyRecording {
+                guard session?.id == id else { return }
+                recognizer.cancel()
+                elapsed("ASR")
+                trace("noSpeech")
+                done(message("未识别到内容", "No speech detected"), phase: .noSpeech)
             } catch {
                 guard session?.id == id else { return }
                 let reason = failure(error, stage: "ASR", label: message("语音转写", "Transcription"))
@@ -313,11 +324,12 @@ final class VoiceSessionController {
         let replacing = startedInField && !target.selected.isEmpty
         let canAsk = current.mode == .edit && prefs.assistant
         let engine = prefs.browserEngine ?? "google"
-        let intent = canAsk ? AssistantIntent.parse(text,engine:engine) : .answer
-        let explicitEdit = replacing && previousAnswer == nil && (VoicePolicy.explicitEdit(text)
+        let parsed = canAsk ? AssistantIntent.parse(text,engine:engine) : .answer
+        let intent = conversation?.resolve(parsed, question: text) ?? parsed
+        let explicitEdit = replacing && conversation == nil && (VoicePolicy.explicitEdit(text)
             || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
                 text.trimmingCharacters(in:CharacterSet(charactersIn:" 。."))))
-        if canAsk && replacing && choice == nil && previousAnswer == nil && VoicePolicy.ambiguous(text) {
+        if canAsk && replacing && choice == nil && conversation == nil && VoicePolicy.ambiguous(text) {
             hud.chooseAction = { [weak self] answer in
                 self?.hud.chooseAction = nil
                 self?.process(text,choice:answer)
@@ -325,7 +337,7 @@ final class VoiceSessionController {
             update(.preview,message("请选择操作","Choose an action"),text:text)
             return
         }
-        let asking = canAsk && (choice ?? (previousAnswer != nil || (!explicitEdit &&
+        let asking = canAsk && (choice ?? (conversation != nil || (!explicitEdit &&
             (intent != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
         if asking, case .browse(let url) = intent {
             guard prefs.search else { fail(AssistantProblem.disabled.localizedDescription); return }
@@ -336,12 +348,12 @@ final class VoiceSessionController {
         }
         var request = TextProcessingRequest(mode: current.mode, transcript: text,
             targetLanguage: current.mode == .translate ? current.language : nil,
-            selectedText: current.mode == .edit && previousAnswer == nil && !target.terminalPaste ? target.selected : nil,
+            selectedText: current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil,
             style: target.scene, subject: target.subject,
             dictionary: asking ? [] : current.settings.terms, tone: target.tone, replacingSelection: replacing,
             formatting: current.settings.formatting ?? .automatic)
         request.assistant = asking
-        if asking { request.previousAnswer = previousAnswer }
+        if asking { request.previousAnswer = conversation?.text }
         if current.mode == .dictate && !replacing {
             if prefs.suggest, let field = target as? VoiceTarget {
                 request.preference = prefs.preferences[field.bundle]?.pinned
@@ -360,7 +372,7 @@ final class VoiceSessionController {
         case .translate: message("正在翻译…","Translating…")
         }
         let searching = asking && intent != .answer
-        update(.processing, searching ? message("正在联网查询…","Searching…") : title)
+        update(.processing, searching ? message("正在联网查询…","Searching…") : title, searching: searching)
         let processor = self.processor
         task = Task {
             do {
@@ -412,7 +424,7 @@ final class VoiceSessionController {
                 if asking {
                     let reason = failure(error,stage:"Assistant",label:message("助手","Assistant"))
                     if !(error is AssistantProblem) { setRetry(text,choice:choice) }
-                    update(.failed,reason,text:text)
+                    update(.failed,reason)
                     return
                 }
                 setRetry(text,choice:choice)
@@ -431,7 +443,7 @@ final class VoiceSessionController {
     func followUp() {
         guard let config = assistantConfig, let answer = hud.answer, let question = original,
               let current = session, current.state == .preview else { return }
-        previousAnswer = answer.followUpContext(question:question)
+        conversation = AssistantContext(question: question, answer: answer, prior: conversation)
         hud.answer = nil; hud.insertDraft = nil; hud.asking = true
         original = nil; audioData = nil; finishPending = false
         sample = VoiceSample(category:sample.category)
@@ -485,8 +497,7 @@ final class VoiceSessionController {
         guard let target, let current = session else { return }
         hud.retry = nil
         guard startedInField else {
-            let title = current.mode == .translate ? message("翻译完成", "Translation ready") : message("听写完成", "Dictation ready")
-            update(.preview, title, text: text)
+            update(.preview, "", text: text)
             remember(text, for: current, outcome:"noField")
             return
         }
@@ -565,21 +576,22 @@ final class VoiceSessionController {
         task?.cancel()
         recognizer?.cancel()
         if hasResult {
-            done(message("已关闭","Closed"), cancelled: true)
+            done(message("已关闭","Closed"), phase: .cancelled)
             hud.hide()
-        } else { done(message("已取消","Cancelled"), cancelled: true) }
+        } else { done(message("已取消","Cancelled"), phase: .cancelled) }
     }
-    private func done(_ title: String, cancelled: Bool = false) {
+    private func done(_ title: String, phase: VoiceSessionState = .completed) {
         expireRecording?.cancel(); expireRecording = nil
-        hud.answer = nil; previousAnswer = nil; assistantConfig = nil; textModel = ""
+        hud.answer = nil; conversation = nil; assistantConfig = nil; textModel = ""
         original = nil; audioData = nil; enhancedProcessor = nil; hud.insertDraft = nil; hud.chooseAction = nil
         hud.retry = nil
-        update(cancelled ? .cancelled : .completed, title)
+        update(phase, title)
         session = nil; task = nil; pendingStart = nil; processor = nil; target = nil; recognizer = nil
         fromRemote = false
         keyboard.active = false
         dismiss = Task {
-            try? await Task.sleep(for: .milliseconds(cancelled ? 400 : 600))
+            let duration = phase == .noSpeech ? 1500 : (phase == .cancelled ? 400 : 600)
+            try? await Task.sleep(for: .milliseconds(duration))
             if !Task.isCancelled { hud.hide() }
         }
     }

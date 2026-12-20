@@ -215,7 +215,8 @@ private actor TransientProcessingFailure: VoiceTextProcessor {
 @Test @MainActor func noFieldNeverPastesIntoLaterFocus() async throws {
     let field = TestDestination()
     let processor = TestProcessor()
-    let controller = VoiceSessionController(makeRecognizer: { _ in SampleRecognition() },
+    let hud = VoiceOverlayController()
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in SampleRecognition() },
         destination: { _ in field }, processor: { _, _ in processor })
     defer { controller.stop() }
     var saved: [VoiceHistory.Entry] = []
@@ -229,6 +230,7 @@ private actor TransientProcessingFailure: VoiceTextProcessor {
         field.editable = true
         controller.handle(.finish, configuration: config, remote: true)
         try await waitUntil { controller.hasResult }
+        #expect(hud.isTextResult && hud.title.isEmpty && hud.panel.frame.height == 176)
         let request = try #require(await processor.requests.last)
         #expect(request.selectedText == nil)
         #expect(field.writes.isEmpty && copied.isEmpty)
@@ -669,4 +671,81 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     try await speak(.edit,"打开 GitHub")
     #expect(controller.session?.state == .failed && opened.count == 1)
     #expect(field.writes.count == 2)
+}
+
+@Test @MainActor func weatherFollowUpsKeepLocationDateAndWebSearchAcrossTurns() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), processor = TestProcessor()
+    field.selected = ""
+    var config = configuration()
+    config.cloudProviders?[.openAI]?.textModel = "test"
+    let controller = VoiceSessionController(makeRecognizer:{ _ in audio },destination:{ _ in field },processor:{ _,_ in processor })
+    controller.assistantService = AssistantFixture.service()
+    defer { controller.stop() }
+    for question in ["查询明天安曼的天气", "风速如何？", "湿度呢？"] {
+        audio.spoken = question
+        controller.handle(.start(.edit),configuration:config,remote:false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish,configuration:config,remote:false)
+        try await waitUntil { controller.preview }
+        try #require(controller.hasAssistantAnswer && controller.assistantSources.count == 1)
+        #expect(field.writes.isEmpty)
+    }
+    controller.cancel()
+    audio.spoken = "风速如何？"
+    controller.handle(.start(.dictate),configuration:config,remote:false)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish,configuration:config,remote:false)
+    try await waitUntil { !controller.active }
+    #expect(field.writes == ["final dictate"])
+}
+
+@Test func blankTranscriptionIsDistinctFromMalformedResponse() throws {
+    for text in ["", " \n\t "] {
+        let data = try JSONEncoder().encode(["text":text])
+        #expect(throws: VoiceTranscriptionError.emptyRecording) {
+            try CloudModelGateway.decodeTranscript(data)
+        }
+    }
+    #expect(throws: CloudModelError.self) {
+        try CloudModelGateway.decodeTranscript(Data("{}".utf8))
+    }
+}
+
+@Test @MainActor func silentRecordingUsesTransientToastAndReleasesSession() async throws {
+    @MainActor final class Silence: SpeechRecognizer {
+        let level = 0.0
+        let canRetry = true
+        var blank = false
+        var cancelled = false
+        func start() async throws {}
+        func finish() async throws -> VoiceTranscript {
+            if blank { return VoiceTranscript(text: " \n ") }
+            throw VoiceTranscriptionError.emptyRecording
+        }
+        func cancel() { cancelled = true }
+    }
+    let hud = VoiceOverlayController(), audio = Silence(), field = TestDestination(), processor = TestProcessor()
+    var config = configuration()
+    config.interfaceLanguage = .chinese
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio },
+        destination: { _ in field }, processor: { _,_ in processor })
+    defer { controller.stop() }
+    controller.onResult = { _ in Issue.record("Empty speech must not enter history") }
+    for blank in [false, true] {
+        audio.blank = blank
+        audio.cancelled = false
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { hud.state == .recording }
+        let y = hud.panel.frame.minY
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active || controller.preview }
+        #expect(!controller.active && !controller.preview && audio.cancelled)
+        #expect(hud.state == .noSpeech && hud.title == "未识别到内容")
+        #expect(hud.result.isEmpty && hud.retry == nil && hud.panel.ignoresMouseEvents)
+        #expect(hud.panel.frame.height == 32 && hud.panel.frame.minY == y)
+    }
+    #expect(field.writes.isEmpty)
+    #expect(await processor.requests.isEmpty)
+    try await Task.sleep(for: .milliseconds(1700))
+    try await waitUntil { !hud.panel.isVisible }
 }

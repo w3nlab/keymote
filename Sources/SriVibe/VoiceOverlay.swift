@@ -1,3 +1,4 @@
+import KeymoteDotMatrix
 import SwiftUI
 import SriVibeCore
 
@@ -7,6 +8,12 @@ struct VoiceOverlayPositioner {
         return CGPoint(x: round(frame.midX - size.width / 2),
                        y: round(bottom > frame.minY ? bottom + 20 : frame.minY + 32))
     }
+}
+
+private enum RecordingLayout {
+    static let waveformWidth: CGFloat = 64
+    static let barWidth = waveformWidth / 24
+    static let width = waveformWidth + 2 * 32
 }
 
 private final class OverlayHostingView: NSHostingView<VoiceOverlayView> {
@@ -21,6 +28,25 @@ final class VoiceOverlayController: ObservableObject {
     @Published var offset = 0.0
     @Published var seconds = 0
     @Published var levels = Array(repeating: 0.0, count: 10)
+    @Published private(set) var searching = false
+
+    var isTextResult: Bool { state == .preview && answer == nil && chooseAction == nil && !result.isEmpty }
+
+    var indicator: DotMatrixState {
+        switch state {
+        case .idle: .idle
+        case .preparing: .connecting
+        case .recording: .listening
+        case .recognizing: .loading
+        case .processing: searching ? .searching : .thinking
+        case .inserting: .streaming
+        case .preview: chooseAction != nil ? .waiting : (answer != nil ? .success : .info)
+        case .completed: .success
+        case .failed, .cancelled: .error
+        case .noSpeech: .warning
+        }
+    }
+
     @Published var mode = VoiceMode.dictate
     @Published var settings = VoiceConfiguration()
     var chinese = false
@@ -86,7 +112,8 @@ final class VoiceOverlayController: ObservableObject {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
-    func show(_ phase: VoiceSessionState, _ message: String, text: String = "") {
+    func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false) {
+        self.searching = searching
         let expanded = phase == .preview || phase == .failed
         if phase == .recording && state != .recording {
             start = Date(); seconds = 0
@@ -96,19 +123,20 @@ final class VoiceOverlayController: ObservableObject {
         title = message
         result = text
         if expanded {
-            size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : 202) :
+            size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : (isTextResult ? 176 : 202)) :
                 CGSize(width: 490, height: answer?.sources.isEmpty == false ? 376 : 292)
         } else if phase == .recording {
             if mode == .translate {
                 let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
-                size = CGSize(width: min(320, max(112, ceil(label.width) + (chinese ? 92 : 124))), height: 66)
+                size = CGSize(width: min(320, max(RecordingLayout.width, ceil(label.width) + (chinese ? 92 : 124))), height: 66)
             } else if mode == .edit {
-                size = CGSize(width: 112, height: 66)
+                size = CGSize(width: RecordingLayout.width, height: 66)
             } else {
-                size = CGSize(width: 112, height: 32)
+                size = CGSize(width: RecordingLayout.width, height: 32)
             }
         } else {
-            size = CGSize(width: 152, height: 32)
+            let width = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
+            size = CGSize(width: max(152, min(320, ceil(width) + 56)), height: 32)
         }
         panel.ignoresMouseEvents = !expanded && phase != .recording
         position()
@@ -132,6 +160,14 @@ final class VoiceOverlayController: ObservableObject {
         tick = timer
     }
 
+    // Boost soft speech visually while retaining headroom for louder syllables.
+    func waveformHeight(at index: Int) -> CGFloat {
+        let level = min(1, max(0, levels[index]))
+        let amplitude = level * (1.35 - 0.35 * level)
+        let weight = 1 - abs(Double(index) - 4.5) / 6
+        return 2 + 20 * weight * amplitude
+    }
+
     private func refresh() {
         if Date() >= nextMove { position(); nextMove = Date().addingTimeInterval(0.35) }
         guard state == .recording else { return }
@@ -152,6 +188,7 @@ final class VoiceOverlayController: ObservableObject {
             Task { @MainActor in
                 guard let self, self.tick == nil else { return }
                 self.panel.orderOut(nil)
+                self.state = .idle
                 self.result = ""
             }
         }
@@ -218,15 +255,14 @@ private struct RecordingBar: View {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     } else {
-                        HStack(spacing: 2) {
+                        HStack(spacing: RecordingLayout.barWidth) {
                             ForEach(hud.levels.indices, id: \.self) { i in
-                                let weight = 1 - abs(Double(i) - 4.5) / 6
-                                Capsule().frame(width: 2, height: 2 + 14 * weight * hud.levels[i])
+                                Capsule().frame(width: RecordingLayout.barWidth, height: hud.waveformHeight(at: i))
                             }
                         }
                     }
                 }
-                .frame(width: 48, height: 24)
+                .frame(width: RecordingLayout.waveformWidth, height: 24)
                 action(.finish, symbol: "checkmark", label: hud.chinese ? "结束录音" : "Finish recording")
             }
             .background(Color.black, in: Capsule())
@@ -247,8 +283,7 @@ struct VoiceOverlayView: View {
                 resultCard
             } else {
                 HStack(spacing: 5) {
-                    if hud.state == .completed { Image(systemName: "checkmark") }
-                    else if hud.state == .cancelled { Image(systemName: "xmark") }
+                    DotMatrix(hud.indicator, size: 18)
                     Text(hud.title).lineLimit(1)
                 }
                 .font(.system(size: 12, weight: .medium))
@@ -265,10 +300,11 @@ struct VoiceOverlayView: View {
 
     private var resultCard: some View {
         VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                if hud.state == .failed { Image(systemName: "exclamationmark.circle").foregroundStyle(.orange) }
-                else { Image(systemName: "checkmark.circle.fill").foregroundStyle(.mint) }
-                Text(hud.title).lineLimit(3)
+            if !hud.isTextResult {
+                HStack(spacing: 6) {
+                    DotMatrix(hud.indicator, size: 18)
+                    Text(hud.title).lineLimit(3)
+                }
             }
             if !hud.result.isEmpty {
                 ScrollView {
@@ -276,18 +312,22 @@ struct VoiceOverlayView: View {
                         AssistantAnswerView(answer:answer,chinese:hud.chinese).padding(10)
                             .id(hud.result)
                     } else {
-                    Text(hud.result).font(.body).lineSpacing(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
+                        Text(hud.result).font(.body).lineSpacing(3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(10)
                     }
                 }
                 .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
             }
+            if hud.isTextResult && !hud.title.isEmpty {
+                Text(hud.title).font(.caption).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack {
                 if let answer = hud.answer {
                     Button(hud.chinese ? "追问" : "Follow up") { hud.followUp?() }
-                        .help(hud.chinese ? "Fn + 空格或遥控器右键。附带上一轮问答。" : "Fn + Space or Remote Right. Includes the previous exchange.")
+                        .help(hud.chinese ? "Fn、Fn + 空格或遥控器右键。附带首轮和最近两轮问答片段。" : "Fn, Fn + Space or Remote Right. Includes excerpts from the first and two most recent exchanges.")
                     if let url = answer.browser {
                         Link(hud.chinese ? "浏览器打开" : "Browser",destination:url)
                             .help(url.host ?? "")

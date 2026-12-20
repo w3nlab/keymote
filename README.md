@@ -130,14 +130,14 @@ a Siri tap. "Google search SwiftUI" opens Google. "Search GitHub for SwiftUI"
 lists public repositories. Ask a current question for an OpenAI web answer with
 clickable sources and a retrieval time. Explicit browser commands use only a
 local list of HTTPS sites. No generated text can launch a command. Choose Google
-or Bing for generic browser searches. With the card open press Fn + Space or
-Remote Right to follow up using the last exchange. Esc or Back closes the card.
+or Bing for generic browser searches. With the answer card open press Fn, Fn + Space or
+Remote Right to follow up in the same conversation. Esc or Back closes the card.
 
 Web search uses the configured OpenAI text model and API key. Supported models
 can decide to search during ordinary OpenAI questions. Live lookups can incur
 tool and token fees. Other text providers handle ordinary answers and drafting.
 The web answer request includes the question, any selected material and, only
-for follow-ups, the previous exchange. It omits the dictionary, cursor context
+for follow-ups, excerpts from the first and two most recent exchanges. It omits the dictionary, cursor context
 and saved history. Avoid requesting online analysis of confidential material.
 Disable Assistant web search to turn off search and browser commands. Regular
 Fn dictation never opens a browser or uses a search tool.
@@ -268,3 +268,24 @@ The MIRC TV key is configurable in both the interactive layout and form list.
 It starts with no action; non-default profiles inherit its tap assignment from
 the MIRC Default profile. Existing configurations receive missing TV gesture
 bindings without changing any saved assignments.
+
+### KeymoteDotMatrix
+
+[Animated gallery](docs/keymote-dot-matrix.gif) · [SwiftUI implementation](Sources/KeymoteDotMatrix/DotMatrix.swift) · [Design reference](https://www.assistant-ui.com/design/components/dot-matrix)
+
+Link the standalone Swift package product `KeymoteDotMatrix` to a macOS 15+ target. No web runtime is required.
+
+```swift
+import SwiftUI
+import KeymoteDotMatrix
+
+struct AssistantStatus: View {
+    let searching: Bool
+    var body: some View {
+        DotMatrix(searching ? .searching : .thinking, size: 18,
+                  label: searching ? "Searching" : "Thinking")
+    }
+}
+```
+
+Use `DotMatrixState.allCases` to enumerate the 20 patterns. Listening and speaking optionally accept five normalized levels from 0 to 1. Recording uses the original ten-bar microphone waveform. The gallery shows the built-in loop. Omit the label when adjacent text already describes the state. Reduce Motion uses static glyphs. The overlay shows a search sweep for explicit web queries and a thinking wave for general model requests that may use tools internally.

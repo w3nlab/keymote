@@ -81,7 +81,13 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let input = json?["input"] as? String ?? ""
         let tool = (json?["tools"] as? [[String: String]])?.first?["type"]
+        let fields = (try? JSONDecoder().decode([String:String].self, from: Data(input.utf8))) ?? [:]
+        let prior = fields["previousAnswer"] ?? ""
+        let question = fields["question"] ?? ""
+        let weather = question == "风速如何？" || question == "湿度呢？"
         let valid =
+            (!weather || (prior.contains("查询明天安曼的天气") && prior.contains("晴天")
+                && !prior.contains("://") && (question != "湿度呢？" || prior.contains("风速如何？")))) &&
             request.url?.absoluteString == "https://api.openai.com/v1/responses"
             && request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic"
             && tool == "web_search" && json?["store"] as? Bool == false && input.contains("question")
@@ -94,7 +100,9 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
             didReceive: HTTPURLResponse(
                 url: request.url!, statusCode: valid ? 200 : 400, httpVersion: nil, headerFields: nil)!,
             cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: answerData)
+        let response = String(decoding: answerData, as: UTF8.self)
+            .replacingOccurrences(of: "晴天。", with: "晴天。安曼2026-12-21，风速 10 km/h。")
+        client?.urlProtocol(self, didLoad: Data(response.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
@@ -144,6 +152,9 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
         _ = monitor.consume(.flagsChanged, code: 63, flags: [])
     }
     #expect(sent == [.start(.edit)])
+    _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+    _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+    #expect(sent == [.start(.edit), .start(.edit)])
 }
 
 @Test @MainActor func answerCardDoesNotStealFocusOrKeepStaleLinks() throws {
@@ -156,8 +167,8 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     #expect(hud.panel.frame.height == 376)
     #expect(!hud.panel.ignoresMouseEvents && NSApplication.shared.keyWindow === previous)
     hud.answer = nil
-    hud.show(.preview, "普通听写", text: "plain text")
-    #expect(hud.panel.frame.height == 202)
+    hud.show(.preview, "", text: "plain text")
+    #expect(hud.panel.frame.height == 176)
 }
 
 @Test @MainActor func assistantListsAreCompactWithoutChangingClipboardOrCitations() throws {
@@ -174,4 +185,19 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     let formatted = AssistantAnswerView.formatted(cited)
     #expect(String(formatted.characters) == "- One\n- Two 1")
     #expect(formatted.runs.compactMap(\.link) == [cited.sources[0].url])
+}
+
+@Test func conversationKeepsFirstAndTwoRecentTurnsWithoutOverridingCommands() throws {
+    let answer = try AssistantAnswer.decode(answerData, required: true)
+    var context: AssistantContext?
+    for question in ["查询明天安曼的天气", "适合散步吗", "风速如何", "湿度呢"] {
+        context = AssistantContext(question: question, answer: answer, prior: context)
+    }
+    let history = try #require(context)
+    #expect(history.text.contains("查询明天安曼的天气"))
+    #expect(!history.text.contains("适合散步吗"))
+    #expect(history.text.contains("风速如何") && history.text.contains("湿度呢"))
+    #expect(history.resolve(.answer, question: "那晚上呢") == .web)
+    #expect(history.resolve(.answer, question: "帮我写一封邮件") == .answer)
+    #expect(history.resolve(.blocked, question: "谷歌搜索 sk-123456") == .blocked)
 }

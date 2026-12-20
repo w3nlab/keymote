@@ -45,8 +45,8 @@ struct AssistantView: View {
     @State private var question = ""
     @State private var material = ""
     @State private var response: AssistantAnswer?
-    @State private var previous: String?
-    @State private var lastQuestion = ""
+    @State private var previous: AssistantContext?
+    @State private var lastContext: AssistantContext?
     @State private var query = ""
     private var engine: String { model.voiceOptions.preferences.browserEngine ?? "google" }
     private var enabled: Bool { model.voiceOptions.preferences.search }
@@ -73,7 +73,8 @@ struct AssistantView: View {
                     date = Date()
                     if links.isEmpty { error = l("未找到来源", "No sources found") }
                 } else {
-                    let intent = AssistantIntent.parse(question, engine: engine)
+                    let parsed = AssistantIntent.parse(question, engine: engine)
+                    let intent = previous?.resolve(parsed, question: question) ?? parsed
                     if case .browse(let url) = intent {
                         guard enabled else { throw AssistantProblem.disabled }
                         guard NSWorkspace.shared.open(url) else { throw AssistantProblem.openFailed }
@@ -82,14 +83,14 @@ struct AssistantView: View {
                     let request = TextProcessingRequest(
                         mode: .edit, transcript: question, targetLanguage: nil,
                         selectedText: material.isEmpty ? nil : material, style: .general, subject: false,
-                        dictionary: [], assistant: true, previousAnswer: previous)
+                        dictionary: [], assistant: true, previousAnswer: previous?.text)
                     let result = try await WebAssistant().respond(
                         request, intent: intent, enabled: enabled, openAI: model.cloudConfiguration(for: .openAI),
                         processor: CloudTextProcessor(
                             provider: provider, configuration: model.cloudConfiguration(for: provider)),
                         autoSearch: provider == .openAI, engine: engine)
                     try Task.checkCancellation()
-                    lastQuestion = question
+                    lastContext = AssistantContext(question: question, answer: result, prior: previous)
                     previous = nil
                     response = result
                 }
@@ -138,7 +139,7 @@ struct AssistantView: View {
                 if let response {
                     Button(l("复制", "Copy")) { _ = VoiceHistory.copy(response.text) }
                     Button(l("追问", "Follow up")) {
-                        previous = response.followUpContext(question: lastQuestion)
+                        previous = lastContext
                         question = ""
                         material = ""
                     }.disabled(busy)
@@ -148,13 +149,13 @@ struct AssistantView: View {
                         question = ""
                         previous = nil
                         material = ""
-                        lastQuestion = ""
+                        lastContext = nil
                         error = ""
                     }.disabled(busy)
                 }
             }
             if previous != nil {
-                Text(l("下一次提问会附带上一轮问答。", "Your next question includes the previous exchange.")).settingsNote()
+                Text(l("下一次提问会附带本次对话的首轮和最近两轮问答片段。", "Includes excerpts from the first and two most recent exchanges.")).settingsNote()
             }
             if let response { AssistantAnswerView(answer: response, chinese: model.language == .chinese) }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
@@ -183,7 +184,7 @@ struct AssistantView: View {
                 task?.cancel()
                 response = nil
                 previous = nil
-                lastQuestion = ""
+                lastContext = nil
                 results = []
                 date = nil
             }

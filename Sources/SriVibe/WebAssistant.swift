@@ -261,12 +261,30 @@ extension AssistantAnswer {
             text: lines.joined(separator: "\n\n"), sources: sources, date: Date(),
             browser: AssistantIntent.browserURL(query, engine: "github"), rendered: display.joined(separator: "\n"))
     }
+}
 
-    func followUpContext(question: String) -> String {
-        let plain = text.replacingOccurrences(
-            of: #"\[([^\]]*)\]\(https?://[^)]+\)"#, with: "$1", options: .regularExpression
-        )
-        .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
-        return String(question.prefix(500)) + "\n" + String(plain.prefix(1800))
+// Kept only for the open conversation. Preserve the initial subject and two recent exchanges.
+struct AssistantContext: Sendable {
+    private var turns: [String]
+    private let searched: Bool
+    var text: String { turns.joined(separator: "\n\n") }
+
+    init(question: String, answer: AssistantAnswer, prior: AssistantContext?) {
+        let plain = answer.text
+            .replacingOccurrences(of: #"\[([^\]]*)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)https?://\S+"#, with: "", options: .regularExpression)
+            // Normalize common dates and units before the sensitive-data check for URLs and IDs.
+            .replacingOccurrences(of: #"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)"#, with: "$1年$2月$3日", options: .regularExpression)
+            .replacingOccurrences(of: #"(?i)(km|m|mi|米|公里|千米)/(h|s|hr|小时|秒)(?![a-z])"#, with: "$1 per $2", options: .regularExpression)
+        turns = prior?.turns ?? []
+        if turns.count == 3 { turns.remove(at: 1) }
+        turns.append("Q: \(question.prefix(400))\nA: \(plain.prefix(1500))")
+        searched = !answer.sources.isEmpty
+    }
+
+    func resolve(_ intent: AssistantIntent, question: String) -> AssistantIntent {
+        guard searched, intent == .answer, !VoicePolicy.draft(question),
+              !VoicePolicy.explicitEdit(question) else { return intent }
+        return .web
     }
 }

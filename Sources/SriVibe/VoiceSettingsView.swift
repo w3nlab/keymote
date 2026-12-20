@@ -144,15 +144,6 @@ struct VoiceSettingsView: View {
                     keyRow(l("翻译","Translate"), ["Fn", l("左 Shift","Left Shift")])
                     keyRow(l("修改选中文字","Edit selection"), ["Fn", "Space"])
                     keyRow(l("取消","Cancel"), ["Esc"])
-                    if UserDefaults(suiteName: "com.apple.HIToolbox")?.integer(forKey: "AppleFnUsageType") == 2 {
-                        Text(l("若单按 Fn 仍出现表情面板，请将系统键盘设置中的地球键设为“不执行任何操作”。", "If Fn still opens Emoji, set the Globe key to Do Nothing in Keyboard settings."))
-                            .foregroundStyle(.secondary)
-                        Button(l("打开系统键盘设置…", "Open Keyboard Settings…")) {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                    }
                     if !model.shortcutReady {
                         Button(l("检查辅助功能与输入监控权限","Check Accessibility and Input Monitoring")) { model.refreshPermissions(request: true) }
                     }
