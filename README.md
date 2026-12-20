@@ -112,6 +112,11 @@ request can be retried using the transcript. If insertion cannot be verified,
 check the destination before copying the result. No automatic repeat paste is
 performed.
 
+In the ChatGPT desktop app, Keymote rechecks the original field and selection,
+then sends one Command-V without Return. It waits for the editor to publish the
+change and restores the previous clipboard unless another copy replaced it.
+If ChatGPT is in the background, Keymote waits for you to return before pasting.
+
 In supported terminal apps including Rex, dictation and translation can paste a
 single line into the same focused terminal without pressing Return. Keymote
 checks the foreground process, window and available focus information. Terminal

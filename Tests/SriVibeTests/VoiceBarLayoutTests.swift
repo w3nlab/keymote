@@ -56,9 +56,16 @@ import SriVibeCore
 @Test @MainActor func preparationLabelOnlyAppearsAfterDelay() async throws {
     let hud = VoiceOverlayController()
     defer { hud.hide() }
+    let started = ContinuousClock.now
     hud.show(.preparing, "Preparing…")
     #expect(hud.title.isEmpty && hud.indicator == .connecting)
-    try await Task.sleep(for: .milliseconds(650))
+    // The 30 Hz refresh timer and this test share the main run loop. Under
+    // parallel load the test can resume before an already-due timer fires.
+    let deadline = ContinuousClock.now + .seconds(2)
+    while hud.title.isEmpty && .now < deadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(ContinuousClock.now - started >= .milliseconds(500))
     #expect(hud.title == "Preparing…")
     hud.show(.preparing, "准备中…")
     hud.show(.recording, "正在听")

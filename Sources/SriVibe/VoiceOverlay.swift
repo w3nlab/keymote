@@ -66,6 +66,7 @@ final class VoiceOverlayController: ObservableObject {
         return target
     }
     @Published private(set) var pose: CapsulePose?
+    private(set) var collapsingRecording = false
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
     @Published var levels = Array(repeating: 0.0, count: 10)
@@ -161,6 +162,17 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false, failureDetail: String? = nil) {
+        collapsingRecording = phase == .cancelled && state == .recording
+        if phase == .cancelled {
+            if isSearching { hide(); return }
+            state = phase
+            title = ""
+            result = ""
+            self.failureDetail = nil
+            hide()
+            return
+        }
+        if !panel.hasShadow { panel.hasShadow = true }
         let previousTitle = title
         let visibleTitle = (state == .recording || showsResultCard || tick == nil) ? "" : (pose?.decode?.visible ?? title)
         let entering = tick == nil
@@ -239,41 +251,52 @@ final class VoiceOverlayController: ObservableObject {
         levels = Array(levels.dropFirst()) + [value]
     }
 
-    private func transition(to phase: VoiceSessionState, previousTitle: String = "") {
+    var isSearching: Bool { state == .processing && searching }
+
+    private func transition(to phase: VoiceSessionState, previousTitle: String = "",
+                            completion: (() -> Void)? = nil) {
         motion?.cancel()
         let closing = phase == .idle
+        let shutdown = closing && (state == .cancelled || isSearching)
         var from = pose ?? .seed
         let end = closing ? CapsulePose.seed : capsuleTarget
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             pose = end
-            if closing { orderOut() }
+            if closing { orderOut(); completion?() }
             return
         }
+        // The panel stays full-size for the light. Its cached shadow must
+        // not leave a second outline behind the shrinking capsule.
+        if shutdown { panel.hasShadow = false }
         let finalSize = size
         let initialTitle = title
         // Reserve transparent space during a contraction so AppKit never clips
         // the previous capsule. Return the hit area to the controls at rest.
         size.width = max(size.width, from.width, end.width)
         let decode = StatusDecode(from: previousTitle, to: title, phase: phase, afterWave: from.wave > 0.01)
-        from.decode = decode?.frame(at: 0)
+        from.shutdown = shutdown ? CapsuleShutdown(elapsed: 0) : nil
+        if !shutdown { from.decode = decode?.frame(at: 0) }
         pose = phase == .recording ? from.openRecording(progress: 0) : from
         let began = ContinuousClock.now
-        let duration = CapsulePose.duration(phase)
+        let duration = shutdown ? CapsuleShutdown.duration : CapsulePose.duration(phase)
         motion = Task { [weak self] in
             while !Task.isCancelled {
                 let elapsed = (ContinuousClock.now - began) / .seconds(1)
                 let t = min(1, elapsed / duration)
-                var frame = phase == .recording
-                    ? from.openRecording(progress: t)
-                    : from.toward(end, progress: t)
+                var frame: CapsulePose
+                if shutdown {
+                    frame = from
+                    frame.shutdown = CapsuleShutdown(elapsed: elapsed)
+                } else if phase == .recording { frame = from.openRecording(progress: t) }
+                else { frame = from.toward(end, progress: t) }
                 frame.width = min(frame.width, max(finalSize.width, from.width))
-                frame.decode = decode?.frame(at: elapsed)
+                if !shutdown { frame.decode = decode?.frame(at: elapsed) }
                 self?.pose = frame
-                if (t >= 1 && frame.decode == nil) || self == nil { break }
+                if (t >= 1 && (shutdown || frame.decode == nil)) || self == nil { break }
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             }
             guard let self, !Task.isCancelled else { return }
-            if closing { orderOut() }
+            if closing { orderOut(); completion?() }
             else {
                 // A language change can resize the header while the controls are opening.
                 if phase != .recording || title == initialTitle { size = finalSize }
@@ -282,20 +305,23 @@ final class VoiceOverlayController: ObservableObject {
         }
     }
 
-    func hide() {
+    func hide(completion: (() -> Void)? = nil) {
         preparationLabel = nil
         tick?.invalidate(); tick = nil
-        guard size != .zero, panel.isVisible else { return }
+        guard size != .zero, panel.isVisible else { completion?(); return }
         panel.ignoresMouseEvents = true
-        if pose != nil { transition(to: .idle) }
-        else { orderOut() }
+        if pose != nil { transition(to: .idle, completion: completion) }
+        else { orderOut(); completion?() }
     }
 
     private func orderOut() {
         motion?.cancel()
         motion = nil
         panel.orderOut(nil)
+        collapsingRecording = false
         state = .idle
+        searching = false
+        title = ""
         result = ""
         pose = nil
     }
@@ -324,7 +350,7 @@ private struct RecordingBar: View {
     var body: some View {
         let layout = RecordingLayout(width: hud.pose?.width ?? RecordingLayout.width)
         VStack(spacing: 6) {
-            if hud.mode == .translate {
+            if hud.state == .recording && hud.mode == .translate {
                 HStack(spacing: 5) {
                     Text(hud.chinese ? "翻译为" : "Translate to").fixedSize().foregroundStyle(.secondary)
                     Menu {
@@ -347,7 +373,7 @@ private struct RecordingBar: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 10).frame(height: 28)
                 .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
-            } else if hud.mode == .edit {
+            } else if hud.state == .recording && hud.mode == .edit {
                 Label(hud.asking ? (hud.chinese ? "助手" : "Assistant") : (hud.chinese ? "修改选区" : "Edit selection"), systemImage: "pencil")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 8).frame(height: 28)
@@ -421,8 +447,16 @@ struct VoiceOverlayView: View {
                 resultCard
             } else {
                 ZStack(alignment: .bottom) {
-                    VoiceCapsule(hud: hud).frame(height: 32)
-                    if hud.state == .recording { RecordingBar(hud: hud) }
+                    ZStack(alignment: .bottom) {
+                        VoiceCapsule(hud: hud).frame(height: 32)
+                        if hud.state == .recording || hud.collapsingRecording { RecordingBar(hud: hud) }
+                    }
+                    .compositingGroup()
+                    .scaleEffect(hud.pose?.shutdown?.scale ?? 1, anchor: .center)
+                    // Draw outside the scaled layer, independent of its opacity.
+                    if let pose = hud.pose, let shutdown = pose.shutdown {
+                        ShutdownLight(frame: shutdown, width: pose.width).frame(height: 32)
+                    }
                     if let detail = hud.failureDetail {
                         VStack(spacing: 6) {
                             Text(verbatim: detail)

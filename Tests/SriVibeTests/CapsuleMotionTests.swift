@@ -182,3 +182,90 @@ import SriVibeCore
     #expect(middle.formation(at: 0) == 0)
     #expect(middle.height(at: 2, live: 2) > 2)
 }
+
+@Test @MainActor func cancellationLightsEveryCapsule() {
+    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    for phase in [VoiceSessionState.recording, .recognizing, .processing, .waitingForApp] {
+        hud.show(phase, "…")
+        #expect(hud.panel.hasShadow)
+        hud.show(.cancelled, "")
+        #expect(hud.pose?.shutdown != nil)
+        #expect(!hud.panel.hasShadow)
+        #expect(hud.panel.ignoresMouseEvents)
+    }
+}
+
+@Test @MainActor func cancelHidesCapsuleImmediatelyWithoutStatusLabel() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.show(.recording, "Listening")
+    hud.show(.cancelled, "Cancelled")
+    #expect(hud.title.isEmpty && hud.result.isEmpty && hud.panel.ignoresMouseEvents)
+    #expect(hud.pose?.decode == nil)
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(hud.state == .idle && !hud.panel.isVisible)
+    hud.show(.failed, "转录失败", failureDetail: "网络请求超时")
+    hud.show(.cancelled, "已取消")
+    #expect(hud.title.isEmpty && hud.failureDetail == nil)
+    hud.show(.recording, "正在听")
+    try await Task.sleep(for: .milliseconds(440))
+    #expect(hud.panel.isVisible && hud.state == .recording && !hud.collapsingRecording)
+}
+
+@Test func capsuleShutdownSeparatesScalingLineAndDot() {
+    let first = CapsuleShutdown(elapsed: 0.050)
+    #expect(first.scale == 0.5 && first.contraction == 0)
+    let line = CapsuleShutdown(elapsed: 0.160)
+    #expect(line.scale == 0 && line.brightness == 1 && line.contraction == 0)
+    let halfway = CapsuleShutdown(elapsed: 0.340)
+    #expect(abs(halfway.contraction - 0.5) < 0.001 && halfway.extinction == 0)
+    let dot = CapsuleShutdown(elapsed: 0.400)
+    #expect(dot.contraction == 1 && dot.extinction == 0)
+    #expect(CapsuleShutdown(elapsed: CapsuleShutdown.duration).extinction == 1)
+}
+
+@Test @MainActor func cancelledSearchCannotDismissNewRecording() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.show(.processing, "正在联网查询…", searching: true)
+    hud.show(.cancelled, "")
+    hud.show(.recording, "正在听")
+    try await Task.sleep(for: .milliseconds(480))
+    #expect(hud.state == .recording && hud.pose?.shutdown == nil && hud.panel.isVisible)
+    #expect(hud.panel.hasShadow)
+}
+
+@Test @MainActor func searchCollapseRestoresAnswerAfterDismissal() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.show(.processing, "Searching…", searching: true)
+    var restored = 0
+    hud.hide {
+        restored += 1
+        hud.answer = AssistantAnswer(text: "Previous")
+        hud.show(.preview, "", text: "Previous")
+    }
+    try await Task.sleep(for: .milliseconds(650))
+    #expect(restored == 1 && hud.state == .preview && hud.result == "Previous")
+    #expect(!hud.isSearching && hud.panel.isVisible && !hud.panel.ignoresMouseEvents)
+}
+
+@Test @MainActor func cancellationLineRemainsBlueOnLightAndDarkBackgrounds() throws {
+    for background in [Color.white, .black] {
+        for time in [0.12, 0.20, 0.28] {
+            let frame = CapsuleShutdown(elapsed: time)
+            #expect(frame.scale == 0 && frame.brightness == 1 && frame.contraction == 0)
+            let view = ShutdownLight(frame: frame, width: 128)
+                .frame(width: 152, height: 32).background(background)
+            let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+            let lit = (0..<bitmap.pixelsWide).filter { x in
+                guard let pixel = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB)
+                else { return false }
+                return pixel.blueComponent > 0.85 && pixel.blueComponent - pixel.redComponent > 0.15
+            }
+            #expect(lit.count >= 120)
+        }
+    }
+}

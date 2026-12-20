@@ -777,9 +777,21 @@ final class VoiceSessionController {
         audioData = nil
         finishPending = false
         hud.retry = nil
+        if hud.isSearching {
+            let token = attempt
+            hud.hide { [weak self] in
+                guard let self, attempt == token, session?.id == current.id else { return }
+                showRestoredAnswer(answer, sessionID: current.id)
+            }
+        } else {
+            showRestoredAnswer(answer, sessionID: current.id)
+        }
+    }
+
+    private func showRestoredAnswer(_ answer: AssistantAnswer, sessionID: UUID) {
         hud.answer = answer
         if let target, target.editable, target.selected.isEmpty, !target.terminalPaste {
-            offerDraft(answer.text, sessionID: current.id)
+            offerDraft(answer.text, sessionID: sessionID)
         }
         update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : "", text: answer.text)
     }
@@ -796,10 +808,7 @@ final class VoiceSessionController {
         pendingStart?.cancel()
         task?.cancel()
         recognizer?.cancel()
-        if hasResult {
-            done(message("已关闭","Closed"), phase: .cancelled)
-            hud.hide()
-        } else { done(message("已取消","Cancelled"), phase: .cancelled) }
+        done("", phase: .cancelled)
     }
     private func done(_ title: String, phase: VoiceSessionState = .completed) {
         attempt = UUID()
@@ -813,8 +822,9 @@ final class VoiceSessionController {
         session = nil; task = nil; pendingStart = nil; processor = nil; target = nil; recognizer = nil
         fromRemote = false
         keyboard.active = false
+        guard phase != .cancelled else { return }
         dismiss = Task {
-            let duration = phase == .noSpeech ? 1500 : (phase == .cancelled ? 400 : 600)
+            let duration = phase == .noSpeech ? 1500 : 600
             try? await Task.sleep(for: .milliseconds(duration))
             if !Task.isCancelled { hud.hide() }
         }

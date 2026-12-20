@@ -151,6 +151,7 @@ final class VoiceTarget: VoiceDestination {
         return application.localizedName ?? application.bundleIdentifier
     }
     let bundle: String
+    private let chatGPT: Bool
     let window: AXUIElement?
     let field: AXUIElement?
     let range: CFRange?
@@ -190,6 +191,7 @@ final class VoiceTarget: VoiceDestination {
         pid = app?.processIdentifier ?? -1
         let id = app?.bundleIdentifier ?? ""
         bundle = id
+        chatGPT = VoicePaste.isChatGPT(bundle: id, executable: app?.executableURL?.lastPathComponent)
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.2)
         let native = WritingContext.detect(id)
@@ -285,7 +287,7 @@ final class VoiceTarget: VoiceDestination {
     // change the selection, replace the entire value or paste in the background.
     func insertInBackground(_ text: String) -> InsertionOutcome? {
         guard !Task.isCancelled, !secure, returnAppName != nil else { return .unsafe }
-        guard !terminal, !isForeground, !IsSecureEventInputEnabled(),
+        guard !chatGPT, !terminal, !isForeground, !IsSecureEventInputEnabled(),
               let window, let field, let range, let count, reliableContext,
               field.settable(kAXSelectedTextAttribute) else { return nil }
         let root = AXUIElementCreateApplication(pid)
@@ -323,12 +325,32 @@ final class VoiceTarget: VoiceDestination {
     func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
         guard !Task.isCancelled, isForeground, !terminal || terminalPaste,
               matches(VoiceTarget(settings: settings)), isForeground, let field else { return .unsafe }
-        if !terminal, field.settable(kAXSelectedTextAttribute) {
+        if !chatGPT, !terminal, field.settable(kAXSelectedTextAttribute) {
             let result = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
             if result == .success { return contains(text) ? .verified : .attempted }
             if result == .cannotComplete { return .attempted }
         }
-        let board = NSPasteboard.general
+        return await VoicePaste.perform(text, board: .general, terminal: terminal, chatGPT: chatGPT,
+            validate: {
+                self.isForeground && self.matches(VoiceTarget(settings: settings))
+                    && (!self.chatGPT || !IsSecureEventInputEnabled())
+            },
+            post: { ActionExecutor().pasteFromClipboard(targetPID: self.pid) },
+            verify: { self.contains(text) })
+    }
+}
+
+@MainActor
+enum VoicePaste {
+    // Some ChatGPT releases share the Codex identifier. Keep standalone Codex
+    // and browser tabs on their existing insertion paths.
+    static func isChatGPT(bundle: String, executable: String?) -> Bool {
+        bundle == "com.openai.chat" || (bundle == "com.openai.codex" && executable == "ChatGPT")
+    }
+
+    static func perform(_ text: String, board: NSPasteboard, terminal: Bool, chatGPT: Bool,
+                        validate: () -> Bool, post: () -> Bool,
+                        verify: @escaping @MainActor () -> Bool) async -> InsertionOutcome {
         let originalGeneration = board.changeCount
         var saved: [NSPasteboardItem] = []
         for item in board.pasteboardItems ?? [] {
@@ -338,11 +360,11 @@ final class VoiceTarget: VoiceDestination {
             }
             saved.append(copy)
         }
-        guard isForeground, matches(VoiceTarget(settings: settings)), board.changeCount == originalGeneration else { return .unsafe }
+        guard !Task.isCancelled, validate(), board.changeCount == originalGeneration else { return .unsafe }
         board.clearContents()
         let written = board.setString(text, forType: .string)
         let generation = board.changeCount
-        let sent = written && ActionExecutor().pasteFromClipboard(targetPID: pid)
+        let sent = written && post()
         // Once posted, the paste cannot be recalled. Always finish restoring the
         // clipboard, even when a new session cancels the caller while awaiting it.
         let verified = await Task { @MainActor in
@@ -359,9 +381,11 @@ final class VoiceTarget: VoiceDestination {
                 try? await Task.sleep(for: .milliseconds(350))
                 return false
             }
-            for delay in [60, 140, 300] {
+            // ChatGPT can acknowledge the paste before its editor publishes the
+            // updated AX value. Poll the original field, never repeat the paste.
+            for delay in chatGPT ? [100, 150, 250, 400] : [60, 140, 300] {
                 try? await Task.sleep(for: .milliseconds(delay))
-                if contains(text) { return true }
+                if verify() { return true }
             }
             return false
         }.value

@@ -2,6 +2,55 @@ import SwiftUI
 import KeymoteDotMatrix
 import SriVibeCore
 
+// Capsule cancellation scales the current frame uniformly around its center. Keep
+// the glow outside the capsule clip so the line can bloom into the panel.
+struct CapsuleShutdown {
+    static let duration = 0.480
+    let scale: CGFloat
+    let brightness: CGFloat
+    let contraction: CGFloat
+    let extinction: CGFloat
+
+    init(elapsed: Double) {
+        func ramp(_ start: Double, _ duration: Double) -> CGFloat {
+            let t = min(1, max(0, (elapsed - start) / duration))
+            return t * t * (3 - 2 * t)
+        }
+        scale = 1 - ramp(0, 0.100)
+        brightness = ramp(0.065, 0.055)
+        // Hold the fully lit line for 160 ms before drawing its ends inward.
+        contraction = ramp(0.280, 0.120)
+        extinction = ramp(0.400, 0.080)
+    }
+}
+
+struct ShutdownLight: View {
+    let frame: CapsuleShutdown
+    let width: CGFloat
+
+    var body: some View {
+        let ice = Color(red: 0.12, green: 0.76, blue: 1)
+        let dot = 5.0 * (1 - frame.extinction)
+        let line = max(64, width) * (1 - frame.contraction) + dot * frame.contraction
+        ZStack {
+            Capsule()
+                .fill(ice)
+                .frame(width: line, height: 0.75 + 0.75 * frame.brightness)
+                .overlay {
+                    Capsule().fill(Color(red: 0.78, green: 0.96, blue: 1))
+                        .frame(width: max(0, line - 4), height: 0.5)
+                }
+                .opacity(1 - frame.contraction * frame.contraction)
+            Circle().fill(.white).frame(width: dot, height: dot)
+                .opacity(frame.contraction)
+        }
+        .shadow(color: ice, radius: 2)
+        .shadow(color: ice, radius: 6)
+        .shadow(color: .black.opacity(0.65), radius: 3)
+        .opacity((0.45 * (1 - frame.scale) + 0.55 * frame.brightness) * (1 - frame.extinction))
+    }
+}
+
 // All distances are relative to the capsule center, including during a resize.
 struct CapsulePose {
     var width: CGFloat
@@ -13,6 +62,7 @@ struct CapsulePose {
     var sweep: CGFloat = 1
     var opacity: CGFloat = 1
     var decode: StatusDecode.Frame?
+    var shutdown: CapsuleShutdown?
 
     static let seed = CapsulePose(width: 6, height: 6, content: 0, label: 0, opacity: 0)
 
@@ -93,7 +143,7 @@ struct VoiceCapsule: View {
         case .processing: Color(red: 0.64, green: 0.53, blue: 1)
         case .inserting: .cyan
         case .completed: .mint
-        case .failed, .cancelled: Color(red: 1, green: 0.33, blue: 0.32)
+        case .failed: Color(red: 1, green: 0.33, blue: 0.32)
         case .noSpeech: .orange
         default: .white
         }
@@ -107,34 +157,36 @@ struct VoiceCapsule: View {
             || (hud.state == .recording && (pose.wave < 1 || pose.width < RecordingLayout.width)))
         ZStack {
             Capsule().fill(.black)
-            if !reduced && !lighting && pose.sweep < 1 {
-                LinearGradient(colors: [.clear, .cyan.opacity(0.055), .white.opacity(0.14), .clear],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: 46, height: 60)
-                    .rotationEffect(.degrees(22))
-                    .offset(x: (pose.width + 76) * (pose.sweep - 0.5))
-            }
-            if lighting {
-                let layout = RecordingLayout(width: pose.wave < 1 ? 0 : pose.width)
-                recordingLight(layout)
-            } else if pose.wave < 1 {
-                DotMatrix(hud.indicator, size: 18)
-                    .offset(x: pose.iconX)
-                    .opacity((1 - min(1, pose.wave * 3)) * pose.content)
-            }
-            if pose.wave > 0 && hud.state != .recording {
-                particles(pose).opacity(pose.content)
-            }
-            if hud.state != .recording && !hud.title.isEmpty {
-                HStack(alignment: .center, spacing: 5) {
-                    Color.clear.frame(width: 18, height: 24)
-                    DecodingStatusLabel(text: hud.title, frame: pose.decode, tint: tint, reduced: reduced)
+            if hud.state != .cancelled {
+                if !reduced && !lighting && pose.sweep < 1 {
+                    LinearGradient(colors: [.clear, .cyan.opacity(0.055), .white.opacity(0.14), .clear],
+                                   startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 46, height: 60)
+                        .rotationEffect(.degrees(22))
+                        .offset(x: (pose.width + 76) * (pose.sweep - 0.5))
                 }
-                .frame(width: max(18, target.width - hud.actionWidth - 26))
-                .offset(x: pose.iconX - target.iconX - hud.actionWidth / 2 + 6 * (1 - pose.label))
-                .opacity(pose.label * pose.content)
+                if lighting {
+                    let layout = RecordingLayout(width: pose.wave < 1 ? 0 : pose.width)
+                    recordingLight(layout)
+                } else if pose.wave < 1 {
+                    DotMatrix(hud.indicator, size: 18)
+                        .offset(x: pose.iconX)
+                        .opacity((1 - min(1, pose.wave * 3)) * pose.content)
+                }
+                if pose.wave > 0 && hud.state != .recording {
+                    particles(pose).opacity(pose.content)
+                }
+                if hud.state != .recording && !hud.title.isEmpty {
+                    HStack(alignment: .center, spacing: 5) {
+                        Color.clear.frame(width: 18, height: 24)
+                        DecodingStatusLabel(text: hud.title, frame: pose.decode, tint: tint, reduced: reduced)
+                    }
+                    .frame(width: max(18, target.width - hud.actionWidth - 26))
+                    .offset(x: pose.iconX - target.iconX - hud.actionWidth / 2 + 6 * (1 - pose.label))
+                    .opacity(pose.label * pose.content)
+                }
+                if !lighting { Circle().fill(.white).frame(width: 5, height: 5).opacity(1 - pose.content) }
             }
-            if !lighting { Circle().fill(.white).frame(width: 5, height: 5).opacity(1 - pose.content) }
         }
         .foregroundStyle(.white)
         .frame(width: pose.width, height: pose.height)
