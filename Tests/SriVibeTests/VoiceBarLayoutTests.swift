@@ -65,3 +65,34 @@ import SriVibeCore
     try await Task.sleep(for: .milliseconds(600))
     #expect(hud.title == "正在听")
 }
+
+@Test @MainActor func transcriptionFailureCapsuleLayout() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    for chinese in [true, false] {
+        hud.chinese = chinese
+        hud.retry = {}
+        let detail = chinese ? "网络请求超时，两分钟内可重试" : "Request timed out · Retry within two minutes"
+        hud.show(.failed, chinese ? "转录失败" : "Transcription failed", failureDetail: detail)
+        try await Task.sleep(for: .milliseconds(300))
+        let size = hud.panel.frame.size
+        #expect(size.height == 66 && size.width >= hud.capsuleTarget.width)
+        let view = VoiceOverlayView(hud: hud).frame(width: size.width, height: size.height)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(bitmap.pixelsHigh == 198)
+        // Both action glyphs must fit inside the trailing 64 points of the capsule.
+        for offset in [16, 48] {
+            let center = Int((size.width / 2 + hud.capsuleTarget.width / 2 - CGFloat(offset)) * 3)
+            let pixels = (center - 21 ... center + 21).contains { x in
+                (135 ... 167).contains { y in
+                    (bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)?.redComponent ?? 0) > 0.8
+                }
+            }
+            #expect(pixels)
+        }
+    }
+    hud.show(.failed, "Text processing failed", text: "Raw transcript")
+    #expect(hud.showsResultCard && hud.failureDetail == nil)
+}

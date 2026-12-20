@@ -5,6 +5,15 @@ import SriVibeCore
 
 @MainActor
 final class TestDestination: VoiceDestination {
+    var isForeground = true
+    var returnAppName: String?
+    var backgroundOutcome: InsertionOutcome?
+    var backgroundAttempts = 0
+    func insertInBackground(_ text: String) -> InsertionOutcome? {
+        backgroundAttempts += 1
+        if backgroundOutcome == .verified { writes.append(text) }
+        return backgroundOutcome
+    }
     var editable = true
     var terminalPaste = false
     var tui = false
@@ -20,7 +29,7 @@ final class TestDestination: VoiceDestination {
     }
     var before = "preceding"
     var after = "following"
-    let scene = WritingContext.email
+    var scene = WritingContext.email
     let tone = VoiceTone.formal
     let screen: NSScreen? = nil
     var writes: [String] = []
@@ -139,11 +148,12 @@ private final class InterruptedRecognition: SpeechRecognizer {
     let level = 0.0
     var starts = 0
     var submissions = 0
-    var canRetry: Bool { submissions == 1 }
+    var allowsRetry = true
+    var canRetry: Bool { allowsRetry && submissions == 1 }
     func start() async throws { starts += 1 }
     func finish() async throws -> VoiceTranscript {
         submissions += 1
-        guard submissions > 1 else { throw CloudModelError.transport(.networkConnectionLost, "lost") }
+        guard submissions > 1 else { throw CloudModelError.transport(.timedOut, "timeout") }
         return VoiceTranscript(text: "recovered")
     }
     func cancel() {}
@@ -151,10 +161,12 @@ private final class InterruptedRecognition: SpeechRecognizer {
 
 @Test @MainActor func explicitRetryReusesRecordingAndWritesOnce() async throws {
     let capture = InterruptedRecognition()
+    var cues: [VoiceSound] = []
     let field = TestDestination()
     var config = configuration()
     config.smartVoice?.ai = false
     let controller = VoiceSessionController(makeRecognizer: { _ in capture }, destination: { _ in field })
+    controller.onSound = { cues.append($0) }
     defer { controller.stop() }
     controller.handle(.start(.dictate), configuration: config, remote: true)
     controller.handle(.finish, configuration: config, remote: false)
@@ -165,6 +177,39 @@ private final class InterruptedRecognition: SpeechRecognizer {
     #expect(capture.starts == 1)
     #expect(capture.submissions == 2)
     #expect(field.writes == ["recovered"])
+    #expect(cues == [.recognitionFailed, .inserted])
+}
+
+@Test @MainActor func transcriptionFailureStaysInCapsuleAndRetriesOriginalAudio() async throws {
+    for retryable in [true, false] {
+        let capture = InterruptedRecognition(), hud = VoiceOverlayController(), field = TestDestination()
+        capture.allowsRetry = retryable
+        var config = configuration()
+        config.interfaceLanguage = .chinese
+        config.smartVoice?.ai = false
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in capture }, destination: { _ in field })
+        defer { controller.stop() }
+        hud.send = { [weak controller] in controller?.handle($0, configuration: config, remote: false) }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { controller.session?.state == .failed }
+        #expect(hud.title == "转录失败" && hud.indicator == .error && !hud.showsResultCard)
+        #expect(hud.failureDetail == (retryable ? "网络请求超时，两分钟内可重试" : "网络请求超时"))
+        #expect(!hud.panel.ignoresMouseEvents && hud.panel.frame.height == 66)
+        #expect(hud.actionWidth == (retryable ? 64 : 32))
+        #expect((hud.retry != nil) == retryable)
+        if retryable {
+            let retry = try #require(hud.retry)
+            retry()
+            retry()
+            try await waitUntil { !controller.active }
+            #expect(capture.starts == 1 && capture.submissions == 2 && field.writes == ["recovered"])
+        } else {
+            hud.send?(.cancel)
+            #expect(!controller.active && field.writes.isEmpty)
+        }
+        #expect(hud.failureDetail == nil && hud.retry == nil)
+    }
 }
 
 private actor TransientProcessingFailure: VoiceTextProcessor {
@@ -731,7 +776,10 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
         destination: { _ in field }, processor: { _,_ in processor })
     defer { controller.stop() }
     controller.onResult = { _ in Issue.record("Empty speech must not enter history") }
+    var cues: [VoiceSound] = []
+    controller.onSound = { cues.append($0) }
     for blank in [false, true] {
+        cues.removeAll()
         audio.blank = blank
         audio.cancelled = false
         controller.handle(.start(.dictate), configuration: config, remote: false)
@@ -741,6 +789,7 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
         try await waitUntil { !controller.active || controller.preview }
         #expect(!controller.active && !controller.preview && audio.cancelled)
         #expect(hud.state == .noSpeech && hud.title == "未识别到内容")
+        #expect(cues == [.noSpeech])
         #expect(hud.result.isEmpty && hud.retry == nil && hud.panel.ignoresMouseEvents)
         #expect(hud.panel.frame.height == 32 && hud.panel.frame.minY == y)
     }
@@ -780,7 +829,10 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     try await waitUntil { controller.hasAssistantAnswer }
     hud.copyFromToolbar?()
     try await Task.sleep(for: .milliseconds(600))
-    try await waitUntil { !controller.active }
+    try await waitUntil { !hud.copied }
+    #expect(controller.hasAssistantAnswer && !hud.copied)
+    controller.cancel()
+    #expect(!controller.active)
     #expect(copies.count == 2 && field.writes.isEmpty)
 }
 
@@ -869,4 +921,362 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     try await waitUntil { !controller.active }
     let requests = await processor.requests
     #expect(requests.count == 1 && requests.first?.targetLanguage == "中文")
+}
+
+@Test @MainActor func voiceSoundResourcesAndDeliveryCues() async throws {
+    for cue in VoiceSound.allCases {
+        #expect(NSSound(named: NSSound.Name(cue.rawValue)) != nil)
+    }
+    for enabled in [true, false] {
+        for outcome in [InsertionOutcome.verified, .pasteSent, .unsafe] {
+            var config = configuration()
+            config.smartVoice?.preferences.sound = enabled
+            let field = TestDestination()
+            field.outcome = outcome
+            field.selected = ""
+            field.terminalPaste = outcome == .pasteSent
+            let controller = VoiceSessionController(makeRecognizer: { _ in SampleRecognition() },
+                destination: { _ in field }, processor: { _,_ in TestProcessor() })
+            defer { controller.stop() }
+            var cues: [VoiceSound] = []
+            controller.onSound = { cues.append($0) }
+            controller.handle(.start(.dictate), configuration: config, remote: false)
+            controller.handle(.finish, configuration: config, remote: false)
+            try await waitUntil { !controller.active || controller.preview }
+            let expected: [VoiceSound] = outcome == .unsafe ? [] : [.inserted]
+            #expect(cues == (enabled ? expected : []))
+        }
+    }
+}
+
+@Test func distinctRecordingSoundsPrioritizeDeviceInterruption() {
+    #expect(VoiceSound.allCases.count == 7)
+    #expect(VoiceSound.captureEnded(discard: false, interrupted: false, metering: false) == .stopped)
+    #expect(VoiceSound.captureEnded(discard: true, interrupted: false, metering: false) == .cancelled)
+    #expect(VoiceSound.captureEnded(discard: true, interrupted: false, metering: true) == .stopped)
+    for discard in [true, false] {
+        #expect(VoiceSound.captureEnded(discard: discard, interrupted: true, metering: false) == .interrupted)
+    }
+}
+
+@Test func writtenDictationUsesTheDestinationRegisterOnlyForOrdinarySpeech() {
+    let general = PromptBuilder.instructions(.dictate)
+    #expect(general.contains("moderately formal written prose"))
+    #expect(general.contains("Keep questions as questions"))
+    #expect(general.contains("without inferring causes"))
+    #expect(general.contains("explicit verbatim dictation"))
+    #expect(PromptBuilder.instructions(.dictate, style: .email).contains("courteous email prose"))
+    #expect(PromptBuilder.instructions(.dictate, style: .chat).contains("natural, compact chat"))
+    for style in [WritingContext.coding, .development, .terminal] {
+        #expect(PromptBuilder.instructions(.dictate, style: style).contains("precise technical prose"))
+    }
+    for rules in [PromptBuilder.instructions(.translate), PromptBuilder.instructions(.edit),
+                  PromptBuilder.instructions(.dictate, replacingSelection: true)] {
+        #expect(!rules.contains("restructure sentences"))
+    }
+}
+
+@Test @MainActor func spokenCrossAppQuestionPreservesIntentAndRawDictation() async throws {
+    let voice = SampleRecognition()
+    voice.spoken = "现在有个问题，比如说我在 A 应用的输入框中激活了转录，然后呢，在转录完成之前，我切换到了 B 应用，B 应用这时就不知道要插入到哪里，然后就会弹出提示，说不知道要插入哪里，这个怎么处理？"
+    let expected = "在 A 应用的输入框中启动语音转录后，若在转录完成前切换至 B 应用，系统将无法确定文本的插入位置，并弹出提示。如何解决这一问题？"
+    let field = TestDestination()
+    field.scene = .coding
+    field.selected = ""
+    actor Fixture: VoiceTextProcessor {
+        let result: String
+        var requests = [TextProcessingRequest]()
+        init(_ result: String) { self.result = result }
+        func process(_ request: TextProcessingRequest) async throws -> String {
+            requests.append(request)
+            return result
+        }
+    }
+    let model = Fixture(expected)
+    let controller = VoiceSessionController(makeRecognizer: { _ in voice }, destination: { _ in field },
+        processor: { _,_ in model })
+    defer { controller.stop() }
+    for enabled in [true, false] {
+        var config = configuration()
+        config.smartVoice?.ai = enabled
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active }
+    }
+    let requests = await model.requests
+    #expect(requests.count == 1)
+    let request = try #require(requests.first)
+    #expect(request.transcript == voice.spoken && request.style == .coding && !request.assistant)
+    #expect(field.writes == [expected, voice.spoken])
+}
+
+@Test @MainActor func switchingAppsKeepsResultAvailableWithoutWritingToEitherApp() async throws {
+    for (enabled, saved) in [(true, true), (true, false), (false, false)] {
+        let field = TestDestination(), hud = VoiceOverlayController(), audio = SampleRecognition()
+        field.selected = ""
+        field.terminalPaste = true
+        audio.spoken = "第一行\n第二行"
+        var config = configuration()
+        config.interfaceLanguage = .chinese
+        config.smartVoice?.saveHistory = enabled
+        config.smartVoice?.ai = false
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+        defer { controller.stop() }
+        var entries = [VoiceHistory.Entry]()
+        var copied = ""
+        controller.onResult = { entries.append($0) }
+        controller.resultSaved = { id in saved && entries.first?.id == id }
+        controller.copyResult = { copied = $0; return true }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { hud.state == .recording }
+        field.isForeground = false
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { hud.state == .preview }
+        #expect(field.writes.isEmpty && copied.isEmpty)
+        #expect(hud.result == audio.spoken && hud.title.contains("已切换应用"))
+        #expect(hud.title.contains("按回车复制"))
+        #expect(hud.title.contains("语音输入 → 历史记录") == saved)
+        #expect(hud.title.contains("未保存") == !saved)
+        #expect(entries.count == (enabled ? 1 : 0))
+        controller.handle(.confirm, configuration: config, remote: false)
+        #expect(!controller.active && copied == audio.spoken)
+    }
+}
+
+@Test @MainActor func backgroundWritingDoesNotRetryUnconfirmedOrChangedFields() async throws {
+    for outcome in [InsertionOutcome.verified, .unsafe, .attempted] {
+        let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+        field.selected = ""
+        field.returnAppName = "Editor A"
+        field.backgroundOutcome = outcome
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+        defer { controller.stop() }
+        var config = configuration()
+        config.smartVoice?.ai = false
+        var copies = 0
+        controller.copyResult = { _ in copies += 1; return true }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { hud.state == .recording }
+        field.isForeground = false
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active || controller.preview }
+        #expect(field.backgroundAttempts == 1 && copies == 0 && !field.isForeground)
+        field.isForeground = true
+        if outcome == .verified {
+            #expect(field.writes == [audio.spoken] && !controller.active)
+            #expect(hud.title.contains("Editor A"))
+        } else {
+            #expect(field.writes.isEmpty && hud.result == audio.spoken)
+        }
+    }
+}
+
+@Test @MainActor func deferredDeliveryChecksOriginalSessionBeforeInserting() async throws {
+    for terminal in [true, false] {
+        for changed in [true, false] {
+            let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+            field.selected = ""
+            field.returnAppName = terminal ? "Rex" : "Editor A"
+            field.terminalPaste = terminal
+            field.tui = !changed
+            field.outcome = terminal ? .pasteSent : (changed ? .unsafe : .verified)
+            audio.spoken = "single line"
+            let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+            defer { controller.stop() }
+            var config = configuration()
+            config.smartVoice?.ai = false
+            var entries = [VoiceHistory.Entry]()
+            controller.onResult = { entries.append($0) }
+            controller.resultSaved = { entries.first?.id == $0 }
+            controller.updateDelivery = { id, status in
+                #expect(entries.first?.id == id)
+                entries[0].delivery = status
+            }
+            controller.handle(.start(.dictate), configuration: config, remote: false)
+            try await waitUntil { hud.state == .recording }
+            field.isForeground = false
+            controller.handle(.finish, configuration: config, remote: false)
+            try await waitUntil { hud.state == .waitingForApp }
+            #expect(hud.title.contains(field.returnAppName!))
+            #expect(field.writes.isEmpty && field.backgroundAttempts == (terminal ? 0 : 1))
+            #expect(entries.first?.delivery == "pending")
+            if terminal && !changed {
+                let waitingTitle = hud.title
+                try await Task.sleep(for: .milliseconds(2600))
+                #expect(hud.state == .waitingForApp && hud.title == waitingTitle)
+                #expect(hud.panel.isVisible && hud.panel.ignoresMouseEvents)
+                #expect(field.writes.isEmpty)
+            }
+            field.isForeground = true
+            try await waitUntil { !controller.active || controller.preview }
+            #expect(entries.count == 1)
+            #expect(entries.last?.delivery != "pending")
+            if changed {
+                #expect(field.writes.isEmpty && hud.result == audio.spoken)
+            } else {
+                #expect(field.writes == [audio.spoken] && !controller.active)
+            }
+        }
+    }
+}
+
+@Test @MainActor func pendingInsertionCanExpireOrBeReviewedAndCancelled() async throws {
+    for event in ["quit", "timeout", "review", "cancel"] {
+        let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+        field.returnAppName = "Rex"
+        field.terminalPaste = true
+        field.tui = true
+        var config = configuration()
+        config.smartVoice?.ai = false
+        config.smartVoice?.saveHistory = false
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+        defer { controller.stop() }
+        controller.onResult = { _ in Issue.record("Disabled history must remain empty") }
+        if event == "timeout" { controller.returnTimeout = .milliseconds(110) }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { hud.state == .recording }
+        field.isForeground = false
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { hud.state == .waitingForApp }
+        switch event {
+        case "quit": field.returnAppName = nil
+        case "review": controller.handle(.finish, configuration: config, remote: false)
+        case "cancel": controller.cancel()
+        default: break
+        }
+        if event == "cancel" { #expect(!controller.active) }
+        else {
+            try await waitUntil { controller.preview }
+            #expect(hud.result == audio.spoken)
+        }
+        field.isForeground = true
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(field.writes.isEmpty)
+    }
+}
+
+@Test @MainActor func assistantRollbackCopyRetryAndFreshSession() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+    let processor = TestProcessor()
+    let config = configuration()
+    field.selected = "最初的邮件"
+    let controller = VoiceSessionController(hud:hud,makeRecognizer:{ _ in audio },destination:{ _ in field },processor:{ _,_ in processor })
+    defer { controller.stop() }
+    controller.copyResult = { _ in true }
+    func start() async throws {
+        controller.handle(.start(.edit), configuration:config, remote:false)
+        try await waitUntil { controller.session?.state == .recording }
+    }
+    func finish(_ q: String) async throws {
+        audio.spoken = q
+        controller.handle(.finish,configuration:config,remote:false)
+        try await waitUntil { controller.preview || controller.session?.state == .noSpeech }
+    }
+    try await start()
+    try await finish("帮我回复邮件")
+    let id = try #require(controller.session?.id)
+    controller.handle(.confirm,configuration:config,remote:true)
+    #expect(controller.hasAssistantAnswer)
+    try await start()
+    controller.handle(.cancel,configuration:config,remote:true)
+    #expect(controller.hasAssistantAnswer && controller.session?.id == id)
+    try await start()
+    try await finish("  ")
+    #expect(controller.session?.state == .noSpeech)
+    try await Task.sleep(for:.milliseconds(1550))
+    try await waitUntil { controller.hasAssistantAnswer }
+    field.selected = "另一应用的内容"
+    try await start()
+    try await finish("对照原文，正式一点")
+    let request = try #require(await processor.requests.last)
+    #expect(request.previousAnswer?.contains("最初的邮件") == true)
+    #expect(request.selectedText == nil && request.previousAnswer?.contains("另一应用") == false)
+    #expect(await processor.requests.count == 2)
+    controller.cancel()
+    field.selected = ""
+    try await start()
+    try await finish("帮我写文章")
+    #expect(controller.session?.id != id)
+    #expect(await processor.requests.last?.previousAnswer == nil)
+    #expect(field.writes.isEmpty)
+}
+
+private actor LateAssistantProcessor: VoiceTextProcessor {
+    var pending: CheckedContinuation<String,Never>?
+    func process(_ request: TextProcessingRequest) async throws -> String {
+        if request.transcript == "迟到的回答" { return await withCheckedContinuation { pending = $0 } }
+        return request.transcript
+    }
+    func release() { pending?.resume(returning:"过期回答"); pending = nil }
+}
+
+@Test @MainActor func lateTurnCannotReplaceRestoredAnswer() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+    field.selected = ""
+    let processor = LateAssistantProcessor()
+    let config = configuration()
+    let controller = VoiceSessionController(hud:hud,makeRecognizer:{ _ in audio },destination:{ _ in field },processor:{ _,_ in processor })
+    defer { controller.stop() }
+    func ask(_ text: String) async throws {
+        audio.spoken = text
+        controller.handle(.start(.edit), configuration:config, remote:false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration:config, remote:false)
+    }
+    try await ask("帮我写一封信")
+    try await waitUntil { controller.hasAssistantAnswer }
+    try await ask("迟到的回答")
+    for _ in 0..<100 {
+        if await processor.pending != nil { break }
+        try await Task.sleep(for:.milliseconds(5))
+    }
+    #expect(await processor.pending != nil)
+    controller.cancel()
+    #expect(hud.answer?.text == "帮我写一封信")
+    try await ask("正式一点")
+    try await waitUntil { controller.hasAssistantAnswer }
+    await processor.release()
+    try await Task.sleep(for:.milliseconds(50))
+    #expect(hud.answer?.text == "正式一点")
+    try await ask("继续")
+    controller.endSession()
+    #expect(!controller.active && hud.answer == nil)
+}
+
+private actor RetryingAssistant: VoiceTextProcessor {
+    private(set) var requests = [TextProcessingRequest]()
+    func process(_ request: TextProcessingRequest) async throws -> String {
+        requests.append(request)
+        if requests.count == 2 { throw CloudModelError.http(503) }
+        return "成功第\(requests.count)次"
+    }
+}
+
+@Test @MainActor func retryOnlyCommitsSuccessfulAssistantTurns() async throws {
+    let audio = SampleRecognition(), field = TestDestination(), processor = RetryingAssistant()
+    let config = configuration()
+    field.selected = ""
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field },
+        processor: { _,_ in processor })
+    defer { controller.stop() }
+    func ask(_ question: String) async throws {
+        audio.spoken = question
+        controller.handle(.start(.edit), configuration: config, remote: false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { controller.preview }
+    }
+    try await ask("帮我写一封信")
+    try await ask("正式一点")
+    #expect(controller.session?.state == .failed)
+    controller.retry()
+    controller.retry()
+    try await waitUntil { controller.hasAssistantAnswer }
+    try await ask("简短一点")
+    let requests = await processor.requests
+    try #require(requests.count == 4)
+    #expect(requests[1].previousAnswer == requests[2].previousAnswer)
+    let history = try #require(requests.last?.previousAnswer)
+    #expect(history.components(separatedBy: "正式一点").count == 2)
+    #expect(history.contains("成功第3次") && !history.contains("503"))
 }

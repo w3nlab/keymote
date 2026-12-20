@@ -81,56 +81,74 @@ final class AudioCaptureSink: @unchecked Sendable {
 // Only the startup worker touches the engine until its task returns. After
 // that handoff the main actor owns it and the tap only writes to the locked sink.
 fileprivate final class PreparedInput: @unchecked Sendable {
-    let engine = AVAudioEngine()
+    private let lease: VoiceEngineCache<VoiceEngine>.Lease
+    var engine: AVAudioEngine { lease.hardware.engine }
     let capture: AudioCaptureSink
-    let fallback: Bool
-    let enhanced: Bool
+    var fallback: Bool { lease.hardware.fallback }
+    var enhanced: Bool { lease.key.processing }
+    var reused: Bool { lease.reused }
+    private var detached = false
+    private let setupMS: Int
+    private let prepareMS: Int
+    private var startMS = 0
 
-    init(options: AdvancedVoice, enhanced: Bool) throws {
-        self.enhanced = enhanced
+    var timing: String {
+        let processing = lease.hardware.processingMS
+        return "engine \(reused ? "reused" : "new") setup \(setupMS) ms initialVP \(processing) ms prepare \(prepareMS) ms start \(startMS) ms"
+    }
+
+    init(options: AdvancedVoice, enhanced: Bool, fresh: Bool = false) throws {
         try Task.checkCancellation()
-        let input = engine.inputNode
-        if enhanced {
-            try input.setVoiceProcessingEnabled(true)
-            guard input.isVoiceProcessingEnabled else { throw VoiceTranscriptionError.noInput }
-            input.isVoiceProcessingBypassed = false
-            input.isVoiceProcessingAGCEnabled = true
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(
-                enableAdvancedDucking: false, duckingLevel: options.duck ? .mid : .min)
+        let began = ContinuousClock.now
+        let route = VoiceEngineKey.current(options, enhanced: enhanced)
+        lease = try VoiceEngine.cache.take(route, fresh: fresh) {
+            try VoiceEngine(options: options, enhanced: enhanced)
         }
-        let fallback = !VoiceAudio.select(options.microphone, input: input)
-        if enhanced && fallback { throw VoiceTranscriptionError.noInput }
+        let engine = lease.hardware.engine
+        let input = engine.inputNode
+        guard !engine.isRunning, input.isVoiceProcessingEnabled == enhanced else {
+            throw VoiceTranscriptionError.deviceChanged
+        }
+        try Task.checkCancellation()
         let format = input.outputFormat(forBus: 0)
         let capture = try AudioCaptureSink(format: format)
+        self.capture = capture
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
             capture.append(buffer)
         }
-        self.capture = capture
-        self.fallback = fallback
-        try Task.checkCancellation()
+        let prepared = ContinuousClock.now
+        setupMS = Int((prepared - began) / .milliseconds(1))
         engine.prepare()
+        prepareMS = Int((ContinuousClock.now - prepared) / .milliseconds(1))
     }
 
-    // A rejected session can drop its startup task before adopting the engine.
+    // Retire the tap before returning the engine. Stale task references can
+    // outlive a session and must never stop the next owner's recording.
+    func detach(recycle: Bool) {
+        guard !detached else { return }
+        detached = true
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        if recycle && !fallback && !engine.isRunning { VoiceEngine.cache.put(lease) }
+    }
+
     deinit {
-        if engine.isRunning {
-            engine.inputNode.removeTap(onBus: 0)
-            engine.stop()
-        }
+        if !detached { detach(recycle: !engine.isRunning) }
     }
 
     func start(microphone: String) throws {
         let input = engine.inputNode
         do {
             try Task.checkCancellation()
+            let began = ContinuousClock.now
             try engine.start()
+            startMS = Int((ContinuousClock.now - began) / .milliseconds(1))
             try Task.checkCancellation()
-            if enhanced && (!input.isVoiceProcessingEnabled || !VoiceAudio.matches(microphone, input: input)) {
-                throw VoiceTranscriptionError.noInput
+            if input.isVoiceProcessingEnabled != enhanced || (!fallback && !VoiceAudio.matches(microphone, input: input)) {
+                throw VoiceTranscriptionError.deviceChanged
             }
         } catch {
-            input.removeTap(onBus: 0)
-            engine.stop()
+            detach(recycle: false)
             throw error
         }
     }
@@ -184,11 +202,28 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                 } else {
                     input = try PreparedInput(options: options, enhanced: enhanced)
                 }
-                try input.start(microphone: options.microphone)
-                started = input
+                do {
+                    try input.start(microphone: options.microphone)
+                    started = input
+                } catch is CancellationError { throw CancellationError() }
+                catch {
+                    guard input.reused else { throw error }
+                    let fresh = try PreparedInput(options: options, enhanced: enhanced, fresh: true)
+                    try fresh.start(microphone: options.microphone)
+                    started = fresh
+                }
             }
             guard let started else { throw VoiceTranscriptionError.noInput }
             return started
+        }
+    }
+
+    static func preloadEngine(_ options: AdvancedVoice?) {
+        VoiceEngine.cache.clear()
+        guard recording == nil, let options, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        let enhanced = options.usesLocalVoiceProcessing
+        VoiceEngine.cache.preload(key: { VoiceEngineKey.current(options, enhanced: enhanced) }) {
+            try VoiceEngine(options: options, enhanced: enhanced)
         }
     }
 
@@ -203,6 +238,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var attenuation: VoiceAudio.Attenuation?
     private(set) var fallback = false
     private var runningInput: PreparedInput?
+    var startupTiming: String? { runningInput?.timing }
     private(set) var processingActive = false
     private let gateway: CloudModelGateway
     private let provider: CloudProvider
@@ -259,15 +295,14 @@ final class VoiceTranscriptionService: SpeechRecognizer {
             try await worker.value
         } onCancel: { worker.cancel() }
         guard !Task.isCancelled, !worker.isCancelled, Self.recording === self else {
-            input.engine.inputNode.removeTap(onBus: 0)
-            input.engine.stop()
+            input.detach(recycle: false)
             throw CancellationError()
         }
         runningInput = input
         sink = input.capture
         processingActive = input.enhanced
         fallback = input.fallback
-        if options.sound { NSSound(named:"Pop")?.play() }
+        if options.sound { VoiceSound.recording.play() }
         if options.duck && !processingActive { attenuation = VoiceAudio.Attenuation.start() }
         deviceObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
             object: input.engine, queue: .main) { [weak self] _ in
@@ -299,13 +334,22 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         sink = nil
         if Self.recording === self { Self.recording = nil }
         let running = engine.isRunning
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        input.detach(recycle: running && !interrupted)
         runningInput = nil
-        if options.sound { NSSound(named:"Tink")?.play() }
+        var deviceLost = interrupted || !running
+        defer {
+            if options.sound {
+                VoiceSound.captureEnded(discard: discard, interrupted: deviceLost, metering: metering).play()
+            }
+        }
         if discard { return }
         guard running else { throw VoiceTranscriptionError.deviceChanged }
-        try finalizeRecording(capture)
+        do { try finalizeRecording(capture) }
+        catch VoiceTranscriptionError.deviceChanged {
+            deviceLost = true
+            VoiceEngine.cache.clear()
+            throw VoiceTranscriptionError.deviceChanged
+        }
     }
 
     func finalizeRecording(_ capture: AudioCaptureSink) throws {

@@ -11,10 +11,40 @@ struct VoiceOverlayPositioner {
     }
 }
 
-enum RecordingLayout {
+struct RecordingLayout {
     static let waveformWidth: CGFloat = 64
     static let barWidth = waveformWidth / 24
-    static let width = waveformWidth + 2 * 32
+    static let buttonWidth: CGFloat = 32
+    static let width = waveformWidth + 2 * buttonWidth
+    // Leave two central bars visible between the buttons at the start.
+    static let initialGap = 4 * barWidth
+    static let initialWidth = initialGap + 2 * buttonWidth
+
+    let gap: CGFloat
+    let progress: CGFloat
+    let buttonOpacity: Double
+
+    // Ten bars form five pairs. Each pair lifts out of the light as the
+    // expanding gap reaches it. At rest the original waveform is unchanged.
+    func formation(at index: Int) -> CGFloat {
+        let pair = abs(CGFloat(index) - 4.5) - 0.5
+        let fraction = min(1, max(0, (progress - pair * 0.17) / 0.32))
+        return fraction * fraction * (3 - 2 * fraction)
+    }
+
+    func height(at index: Int, live: CGFloat) -> CGFloat {
+        let amount = formation(at: index)
+        let pulse = 4 * amount * (1 - amount)
+        return 1.5 + (live - 1.5) * amount + (1 - live / 22) * 9 * pulse
+    }
+
+    init(width: CGFloat) {
+        gap = min(Self.waveformWidth, max(Self.initialGap, width - 2 * Self.buttonWidth))
+        progress = min(1, max(0, (width - Self.initialWidth) / (Self.width - Self.initialWidth)))
+        // Hide the controls until both circles fit inside the forming capsule.
+        let reveal = min(1, max(0, (width - 2 * Self.buttonWidth) / Self.initialGap))
+        buttonOpacity = Double(reveal) * (0.45 + 0.55 * Double(progress))
+    }
 }
 
 private final class OverlayHostingView: NSHostingView<VoiceOverlayView> {
@@ -26,6 +56,15 @@ final class VoiceOverlayController: ObservableObject {
     @Published var state: VoiceSessionState = .idle
     @Published var title = ""
     @Published var result = ""
+    @Published private(set) var failureDetail: String?
+    var showsResultCard: Bool { state == .preview || (state == .failed && failureDetail == nil) }
+    var actionWidth: CGFloat { failureDetail == nil ? 0 : (retry == nil ? 32 : 64) }
+    var capsuleTarget: CapsulePose {
+        var target = CapsulePose.target(state, title: title)
+        target.width += actionWidth
+        target.iconX -= actionWidth / 2
+        return target
+    }
     @Published private(set) var pose: CapsulePose?
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
@@ -45,6 +84,7 @@ final class VoiceOverlayController: ObservableObject {
         case .recognizing: .loading
         case .processing: searching ? .searching : .thinking
         case .inserting: .streaming
+        case .waitingForApp: .waiting
         case .preview: chooseAction != nil ? .waiting : (answer != nil ? .success : .info)
         case .completed: .success
         case .failed, .cancelled: .error
@@ -120,13 +160,14 @@ final class VoiceOverlayController: ObservableObject {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
-    func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false) {
+    func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false, failureDetail: String? = nil) {
         let previousTitle = title
+        let visibleTitle = (state == .recording || showsResultCard || tick == nil) ? "" : (pose?.decode?.visible ?? title)
         let entering = tick == nil
         let changed = phase != state || searching != self.searching
         copied = false
         self.searching = searching
-        let expanded = phase == .preview || phase == .failed
+        self.failureDetail = phase == .failed ? failureDetail : nil
         if phase == .recording && state != .recording {
             start = Date(); seconds = 0
             levels = Array(repeating: 0, count: 10)
@@ -135,9 +176,13 @@ final class VoiceOverlayController: ObservableObject {
         preparationLabel = phase == .preparing ? (.now + .milliseconds(500), message) : nil
         title = phase == .preparing ? "" : message
         result = text
-        if expanded {
+        if showsResultCard {
             size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : (isTextResult ? 176 : 202)) :
                 CGSize(width: 490, height: isWebResult ? 350 : 292)
+        } else if let detail = self.failureDetail {
+            let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            let width = ceil((detail as NSString).size(withAttributes: [.font: font]).width)
+            size = CGSize(width: max(capsuleTarget.width, min(520, width + 28)), height: 66)
         } else if phase == .recording {
             if mode == .translate {
                 let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
@@ -151,13 +196,13 @@ final class VoiceOverlayController: ObservableObject {
             let width = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
             size = CGSize(width: max(152, min(320, ceil(width) + 56)), height: 32)
         }
-        panel.ignoresMouseEvents = !expanded && phase != .recording
-        if expanded {
+        panel.ignoresMouseEvents = !showsResultCard && phase != .recording && self.failureDetail == nil
+        if showsResultCard {
             motion?.cancel()
             motion = nil
             pose = nil
-        } else if entering || changed || title != previousTitle {
-            transition(to: phase)
+        } else if entering || changed || (phase != .recording && title != previousTitle) {
+            transition(to: phase, previousTitle: visibleTitle)
         }
         position()
         guard entering else { return }
@@ -194,35 +239,46 @@ final class VoiceOverlayController: ObservableObject {
         levels = Array(levels.dropFirst()) + [value]
     }
 
-    private func transition(to phase: VoiceSessionState) {
+    private func transition(to phase: VoiceSessionState, previousTitle: String = "") {
         motion?.cancel()
         let closing = phase == .idle
-        let from = pose ?? .seed
-        let end = closing ? CapsulePose.seed : CapsulePose.target(phase, title: title)
+        var from = pose ?? .seed
+        let end = closing ? CapsulePose.seed : capsuleTarget
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             pose = end
             if closing { orderOut() }
             return
         }
         let finalSize = size
+        let initialTitle = title
         // Reserve transparent space during a contraction so AppKit never clips
         // the previous capsule. Return the hit area to the controls at rest.
         size.width = max(size.width, from.width, end.width)
-        pose = from
+        let decode = StatusDecode(from: previousTitle, to: title, phase: phase, afterWave: from.wave > 0.01)
+        from.decode = decode?.frame(at: 0)
+        pose = phase == .recording ? from.openRecording(progress: 0) : from
         let began = ContinuousClock.now
         let duration = CapsulePose.duration(phase)
         motion = Task { [weak self] in
             while !Task.isCancelled {
-                let t = min(1, (ContinuousClock.now - began) / .seconds(duration))
-                var frame = from.toward(end, progress: t)
+                let elapsed = (ContinuousClock.now - began) / .seconds(1)
+                let t = min(1, elapsed / duration)
+                var frame = phase == .recording
+                    ? from.openRecording(progress: t)
+                    : from.toward(end, progress: t)
                 frame.width = min(frame.width, max(finalSize.width, from.width))
+                frame.decode = decode?.frame(at: elapsed)
                 self?.pose = frame
-                if t >= 1 || self == nil { break }
+                if (t >= 1 && frame.decode == nil) || self == nil { break }
                 do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
             }
             guard let self, !Task.isCancelled else { return }
             if closing { orderOut() }
-            else { size = finalSize; position() }
+            else {
+                // A language change can resize the header while the controls are opening.
+                if phase != .recording || title == initialTitle { size = finalSize }
+                position()
+            }
         }
     }
 
@@ -257,7 +313,7 @@ private struct RecordingBar: View {
                 .foregroundStyle(finish ? Color.black : Color.white)
                 .frame(width: 23, height: 23)
                 .background(finish ? Color.white : Color(white: 0.21), in: Circle())
-                .frame(width: 32, height: 32)
+                .frame(width: RecordingLayout.buttonWidth, height: 32)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -266,6 +322,7 @@ private struct RecordingBar: View {
     }
 
     var body: some View {
+        let layout = RecordingLayout(width: hud.pose?.width ?? RecordingLayout.width)
         VStack(spacing: 6) {
             if hud.mode == .translate {
                 HStack(spacing: 5) {
@@ -298,26 +355,37 @@ private struct RecordingBar: View {
             }
             HStack(spacing: 0) {
                 action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
+                    .opacity(layout.buttonOpacity)
                 Group {
-                    if hud.microphoneFallback && hud.seconds < 3 {
+                    if layout.progress == 1 && hud.microphoneFallback && hud.seconds < 3 {
                         Text(hud.chinese ? "默认麦" : "Default").font(.caption2).foregroundStyle(.orange)
-                    } else if hovering {
+                    } else if layout.progress == 1 && hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
-                    } else if (hud.pose?.wave ?? 1) < 1 {
-                        Color.clear
                     } else {
-                        HStack(spacing: RecordingLayout.barWidth) {
+                        HStack(spacing: 0) {
                             ForEach(hud.levels.indices, id: \.self) { i in
-                                Capsule().frame(width: RecordingLayout.barWidth, height: hud.waveformHeight(at: i))
+                                let amount = layout.formation(at: i)
+                                Capsule()
+                                    .frame(width: RecordingLayout.barWidth * (2 - amount),
+                                           height: layout.height(at: i, live: hud.waveformHeight(at: i)))
+                                    .opacity(Double(min(1, amount * 2)))
+                                    .frame(width: RecordingLayout.barWidth * 2)
                             }
                         }
                     }
                 }
                 .frame(width: RecordingLayout.waveformWidth, height: 24)
+                .frame(width: layout.gap)
+                .clipped()
                 action(.finish, symbol: "checkmark", label: hud.chinese ? "结束录音" : "Finish recording")
+                    .opacity(layout.buttonOpacity)
+            }
+            .mask {
+                Capsule().frame(width: min(RecordingLayout.width, hud.pose?.width ?? RecordingLayout.width))
             }
             .contentShape(Capsule())
+            .allowsHitTesting((hud.pose?.wave ?? 1) > 0)
             .onHover { hovering = $0 }
         }
         .foregroundStyle(.white)
@@ -349,18 +417,53 @@ struct VoiceOverlayView: View {
 
     var body: some View {
         Group {
-            if hud.state == .preview || hud.state == .failed {
+            if hud.showsResultCard {
                 resultCard
             } else {
                 ZStack(alignment: .bottom) {
                     VoiceCapsule(hud: hud).frame(height: 32)
                     if hud.state == .recording { RecordingBar(hud: hud) }
+                    if let detail = hud.failureDetail {
+                        VStack(spacing: 6) {
+                            Text(verbatim: detail)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1).truncationMode(.middle)
+                                .padding(.horizontal, 10).frame(height: 28)
+                                .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
+                                .help(detail)
+                            HStack(spacing: 0) {
+                                if let retry = hud.retry {
+                                    failureButton("arrow.clockwise", hud.chinese ? "重试" : "Retry", action: retry)
+                                }
+                                failureButton("xmark", hud.chinese ? "取消" : "Cancel") { hud.send?(.cancel) }
+                            }
+                            .frame(width: hud.capsuleTarget.width, alignment: .trailing)
+                            .opacity(Double(hud.pose?.sweep ?? 1))
+                        }
+                        .opacity(Double(hud.pose?.opacity ?? 1))
+                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .environment(\.locale, (hud.chinese ? AppLanguage.chinese : .english).locale)
         .environment(\.colorScheme, .dark)
+    }
+
+    private func failureButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 23, height: 23)
+                .background(Color(white: 0.21), in: Circle())
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .help(label)
     }
 
     private var resultCard: some View {
@@ -387,6 +490,7 @@ struct VoiceOverlayView: View {
             }
             if !hud.showsResultTitle && !hud.title.isEmpty {
                 Text(hud.title).font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ResultToolbar(hud: hud)

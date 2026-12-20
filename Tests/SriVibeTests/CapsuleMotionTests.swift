@@ -33,3 +33,152 @@ import SriVibeCore
     #expect(hud.state == .recording && hud.pose?.wave == 1)
     #expect(hud.panel.frame.size == CGSize(width: 128, height: 32))
 }
+
+@Test func statusDecodeKeepsPrefixAndFinishesWithoutBlinking() throws {
+    let effect = try #require(StatusDecode(from: "正在识别…", to: "正在整理…", phase: .processing))
+    let start = try #require(effect.frame(at: 0))
+    #expect(start.visible == "正在" && start.oldOpacity == 1 && start.cursor == 0)
+    let middle = try #require(effect.frame(at: 0.15))
+    #expect(middle.visible == "正在整" && middle.oldOpacity == 0 && middle.cursor == 1)
+    let tail = try #require(effect.frame(at: effect.duration - 0.02))
+    #expect(tail.visible == "正在整理…" && tail.cursor < 0.5)
+    #expect(effect.frame(at: effect.duration) == nil)
+    #expect(StatusDecode(from: "已输入", to: "已输入", phase: .completed) == nil)
+    #expect(StatusDecode(from: "", to: "正在听", phase: .recording) == nil)
+    #expect(StatusDecode(from: "正在听", to: "", phase: .preparing) == nil)
+}
+
+@Test func statusDecodeBoundsTimingAndRespectsGraphemes() throws {
+    for text in ["Transcribing…", "正在联网查询…", "Return to My Long Application Name", "输入完成", "👩🏽‍💻 e\u{301}"] {
+        for phase in [VoiceSessionState.recognizing, .processing, .completed, .cancelled, .inserting, .failed] {
+            let effect = try #require(StatusDecode(from: "", to: text, phase: phase, afterWave: phase == .recognizing))
+            #expect(effect.duration >= 0.259 && effect.duration <= 0.401)
+            var visible = ""
+            for tick in 0..<41 {
+                guard let frame = effect.frame(at: Double(tick) * 0.01) else { continue }
+                #expect(text.hasPrefix(frame.visible) && frame.visible.hasPrefix(visible))
+                #expect(frame.edge >= frame.revealedWidth)
+                visible = frame.visible
+            }
+            #expect(visible == text)
+        }
+    }
+}
+
+@Test @MainActor func interruptedStatusRevealUsesOnlyCurrentTitle() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.show(.recognizing, "正在识别…")
+    hud.show(.processing, "正在联网查询…", searching: true)
+    hud.show(.inserting, "正在输入…")
+    hud.show(.completed, "已输入")
+    try await Task.sleep(for: .milliseconds(420))
+    #expect(hud.pose?.decode == nil && hud.title == "已输入")
+    #expect(hud.pose?.width == hud.capsuleTarget.width)
+    hud.show(.recording, "正在听")
+    #expect(hud.pose?.decode == nil)
+}
+
+@Test @MainActor func decodingKeepsFinalLineWidth() throws {
+    let text = "正在整理…"
+    let effect = try #require(StatusDecode(from: "正在识别…", to: text, phase: .processing))
+    let finalSize = NSHostingView(rootView: StatusLabel(text: text)).fittingSize
+    for tick in [0, 3, 6, 9, 12, 15, 18, 24, 26, 30, 34, 40] {
+        let frame = effect.frame(at: Double(tick) / 100)
+        let label = DecodingStatusLabel(text: text, frame: frame, tint: .purple, reduced: false)
+        #expect(NSHostingView(rootView: label).fittingSize == finalSize)
+        let renderer = ImageRenderer(content: label.foregroundStyle(.white)
+            .frame(width: 100, height: 32).background(.black))
+        renderer.scale = 4
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        let hasTint = (0..<bitmap.pixelsWide).contains { x in
+            guard let color = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else {
+                return false
+            }
+            return color.blueComponent - color.greenComponent > 0.10
+        }
+        #expect(hasTint == (tick >= 6 && tick <= 30), "cursor at \(tick * 10)ms")
+    }
+}
+
+@Test @MainActor func reducedMotionShowsCompleteStatusImmediately() throws {
+    let effect = try #require(StatusDecode(from: "Transcribing…", to: "Polishing…", phase: .processing))
+    func pixels(_ frame: StatusDecode.Frame?) throws -> Data {
+        let label = DecodingStatusLabel(text: "Polishing…", frame: frame, tint: .purple, reduced: true)
+            .foregroundStyle(.white).frame(width: 120, height: 32).background(.black)
+        let renderer = ImageRenderer(content: label)
+        renderer.scale = 2
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+    #expect(try pixels(effect.frame(at: 0.08)) == pixels(nil))
+}
+
+@Test func statusDecodeExtendsTypingWithoutExtendingCursorTail() throws {
+    let effect = try #require(StatusDecode(from: "正在识别…", to: "正在整理…", phase: .processing))
+    #expect(abs(effect.duration - 0.340) < 0.0001)
+    #expect(effect.frame(at: 0.120)?.visible == "正在")
+    #expect(effect.frame(at: 0.180)?.visible == "正在整")
+    #expect(effect.frame(at: 0.230)?.visible == "正在整理")
+    #expect(effect.frame(at: 0.261)?.visible == "正在整理…")
+    #expect(effect.frame(at: 0.340) == nil)
+    let long = try #require(StatusDecode(from: "Transcribing…", to: "Searching the web…", phase: .processing))
+    #expect(abs(long.duration - 0.400) < 0.0001)
+    let quick = try #require(StatusDecode(from: "正在输入…", to: "已输入", phase: .completed))
+    #expect(abs(quick.duration - 0.260) < 0.0001)
+}
+
+@Test @MainActor func recordingUnfoldsFromWaveformWithSymmetricControls() {
+    for start in [CapsulePose.seed, .target(.preparing, title: ""), .target(.preparing, title: "Preparing…")] {
+        let initial = start.openRecording(progress: 0.2)
+        #expect(initial.width == RecordingLayout.initialWidth)
+        #expect(abs(RecordingLayout(width: initial.width).buttonOpacity - 0.45) < 0.001)
+        var previous = initial
+        for step in 21...100 {
+            let pose = start.openRecording(progress: CGFloat(step) / 100)
+            let layout = RecordingLayout(width: pose.width)
+            #expect(pose.width > previous.width && pose.width <= RecordingLayout.width)
+            #expect(abs(layout.gap + 2 * RecordingLayout.buttonWidth - pose.width) < 0.001)
+            #expect(layout.buttonOpacity > RecordingLayout(width: previous.width).buttonOpacity)
+            #expect(pose.iconX == 0 && pose.wave == 1)
+            previous = pose
+        }
+        let final = RecordingLayout(width: previous.width)
+        #expect(final.gap == RecordingLayout.waveformWidth && final.buttonOpacity == 1)
+    }
+}
+
+@Test @MainActor func recordingLanguageChangesDoNotRestartExpansion() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide() }
+    hud.mode = .translate
+    hud.show(.preparing, "Preparing…")
+    hud.show(.recording, "English")
+    try await Task.sleep(for: .milliseconds(180))
+    let initial = hud.pose?.width
+    hud.show(.recording, "中文")
+    let changedWidth = hud.panel.frame.width
+    #expect(hud.pose?.width == initial)
+    try await Task.sleep(for: .milliseconds(260))
+    #expect(hud.pose?.width == RecordingLayout.width)
+    #expect(hud.pose?.wave == 1 && hud.title == "中文")
+    #expect(hud.panel.frame.width == changedWidth)
+}
+
+@Test func recordingLightFormsPairedBarsFromTheCenter() {
+    let initial = RecordingLayout(width: RecordingLayout.initialWidth)
+    let middle = RecordingLayout(width: (RecordingLayout.initialWidth + RecordingLayout.width) / 2)
+    let final = RecordingLayout(width: RecordingLayout.width)
+    for index in 0..<10 {
+        #expect(initial.formation(at: index) == 0)
+        #expect(middle.formation(at: index) == middle.formation(at: 9 - index))
+        #expect(final.formation(at: index) == 1)
+        for live: CGFloat in [2, 8, 22] {
+            #expect(final.height(at: index, live: live) == live)
+        }
+    }
+    #expect(middle.formation(at: 4) == 1)
+    #expect(middle.formation(at: 2) > 0 && middle.formation(at: 2) < 1)
+    #expect(middle.formation(at: 0) == 0)
+    #expect(middle.height(at: 2, live: 2) > 2)
+}

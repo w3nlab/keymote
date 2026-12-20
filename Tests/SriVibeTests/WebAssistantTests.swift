@@ -195,19 +195,19 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     #expect(formatted.runs.compactMap(\.link) == [cited.sources[0].url])
 }
 
-@Test func conversationKeepsFirstAndTwoRecentTurnsWithoutOverridingCommands() throws {
+@Test func conversationKeepsRecentTurnsWithoutOverridingCommands() throws {
     let answer = try AssistantAnswer.decode(answerData, required: true)
     var context: AssistantContext?
     for question in ["查询明天安曼的天气", "适合散步吗", "风速如何", "湿度呢"] {
-        context = AssistantContext(question: question, answer: answer, prior: context)
+        context = AssistantTurnPlan(question, prior: context).committing(answer)
     }
-    let history = try #require(context)
-    #expect(history.text.contains("查询明天安曼的天气"))
-    #expect(!history.text.contains("适合散步吗"))
-    #expect(history.text.contains("风速如何") && history.text.contains("湿度呢"))
-    #expect(history.resolve(.answer, question: "那晚上呢") == .web)
-    #expect(history.resolve(.answer, question: "帮我写一封邮件") == .answer)
-    #expect(history.resolve(.blocked, question: "谷歌搜索 sk-123456") == .blocked)
+    let history = try #require(try AssistantTurnPlan("那晚上呢",prior:context).history(selected:nil))
+    #expect(history.contains("查询明天安曼的天气"))
+    #expect(history.contains("适合散步吗"))
+    #expect(history.contains("风速如何") && history.contains("湿度呢"))
+    #expect(AssistantTurnPlan("那晚上呢",prior:context).intent == .web)
+    #expect(AssistantTurnPlan("帮我写一封邮件",prior:context).intent == .answer)
+    #expect(AssistantTurnPlan("谷歌搜索 sk-123456",prior:context).intent == .blocked)
 }
 
 @Test @MainActor func weatherMarkdownRendersLinkedHeadingsAndHourlyList() throws {

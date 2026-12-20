@@ -5,7 +5,7 @@ public enum VoiceIntent: Equatable, Sendable {
     case start(VoiceMode), finish, cancel, previousLanguage, nextLanguage, confirm
 }
 public enum VoiceSessionState: Sendable {
-    case idle, preparing, recording, recognizing, processing, inserting, preview, completed, failed, cancelled, noSpeech
+    case idle, preparing, recording, recognizing, processing, inserting, waitingForApp, preview, completed, failed, cancelled, noSpeech
 }
 
 public enum WritingContext: String, Codable, CaseIterable, Sendable {

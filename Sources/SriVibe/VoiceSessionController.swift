@@ -9,6 +9,13 @@ final class VoiceSessionController {
     var openBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }
     private var assistantConfig: AppConfiguration?
     private var conversation: AssistantContext?
+    // A single VoiceSession spans many turns. Invalidate stale callbacks even within that session.
+    private var attempt = UUID()
+    private var followingUp = false
+    private func nextAttempt() -> UUID {
+        attempt = UUID()
+        return attempt
+    }
     var hasAssistantAnswer: Bool { hud.answer != nil }
     var assistantSources: [AssistantSource] { hud.answer?.sources ?? [] }
     private let keyboard = GlobalVoiceShortcutMonitor()
@@ -44,6 +51,9 @@ final class VoiceSessionController {
     private var sleepObserver: NSObjectProtocol?
     private var primed: (audio: any SpeechRecognizer, task: Task<Void, Error>, input: any VoiceDestination, configuration: AppConfiguration)?
     private var finishPending = false
+    private var reviewPending = false
+    private var savedPendingID: UUID?
+    var returnTimeout: Duration = .seconds(120)
     private var began = Date()
     private var captureRequested: ContinuousClock.Instant?
     private var started = Date()
@@ -82,9 +92,18 @@ final class VoiceSessionController {
     var preview: Bool { keyboard.preview }
     var hasResult: Bool { session?.state == .preview && !hud.result.isEmpty }
     var onResult: ((VoiceHistory.Entry) -> Void)?
+    var resultSaved: ((UUID) -> Bool)?
+    var updateDelivery: ((UUID, String) -> Void)?
     var copyResult: @MainActor (String) -> Bool = VoiceHistory.copy
     private var startedInField = false
     var onSleep: (() -> Void)?
+    var onSound: ((VoiceSound) -> Void)?
+
+    private func cue(_ sound: VoiceSound) {
+        guard session?.settings.preferences.sound == true else { return }
+        onSound?(sound)
+    }
+
     var onIntent: ((VoiceIntent) -> Void)?
     var log: ((String) -> Void)?
 
@@ -115,7 +134,7 @@ final class VoiceSessionController {
         }
         hud.volume = { [weak self] in self?.recognizer?.level ?? 0 }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
-            object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.onSleep?(); self?.clearIndicator(); self?.cancel() } }
+            object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.onSleep?(); self?.clearIndicator(); self?.endSession() } }
     }
 
     func listen(_ enabled: Bool) -> Bool {
@@ -126,16 +145,16 @@ final class VoiceSessionController {
 
     func stop() {
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
-        keyboard.stop(); clearIndicator(); cancel(); dismiss?.cancel(); hud.hide()
+        keyboard.stop(); clearIndicator(); endSession(); dismiss?.cancel(); hud.hide()
     }
 
     private func message(_ zh: String, _ en: String) -> String { hud.chinese ? zh : en }
-    private func update(_ state: VoiceSessionState, _ title: String, text: String = "", searching: Bool = false) {
+    private func update(_ state: VoiceSessionState, _ title: String, text: String = "", searching: Bool = false, failureDetail: String? = nil) {
         session?.state = state
         keyboard.preview = state == .preview || state == .failed
         keyboard.canFollowUp = state == .preview && hud.answer != nil
         keyboard.translating = state == .recording && session?.mode == .translate
-        hud.show(state, title, text: text, searching: searching)
+        hud.show(state, title, text: text, searching: searching, failureDetail: failureDetail)
     }
 
     private func prepareIndicator(_ configuration: AppConfiguration) {
@@ -257,8 +276,10 @@ final class VoiceSessionController {
             pendingStart = pending?.task
             let audio = pending?.audio ?? makeRecognizer(config, warmup: warmup)
             recognizer = audio
+            let capture = nextAttempt()
             (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
-                guard let self, self.session?.id == current.id else { return }
+                guard let self, self.session?.id == current.id, self.attempt == capture else { return }
+                self.attempt = UUID()
                 self.trace("deviceChanged")
                 self.fail(self.message("音频设备已切换，请重新录音","Audio device changed. Record again."))
             }
@@ -266,16 +287,18 @@ final class VoiceSessionController {
                 do {
                     if let pending { try await pending.task.value }
                     else { try await audio.start() }
-                    guard session?.id == current.id else { audio.cancel(); return }
+                    guard session?.id == current.id, attempt == capture else { return }
+                    if let timing = (audio as? VoiceTranscriptionService)?.startupTiming { trace(timing) }
                     trace("captureReady \(Int((ContinuousClock.now - requestTime) / .milliseconds(1))) ms")
                     recording()
                     if finishPending { finish() }
                 } catch {
-                    guard session?.id == current.id else { return }
+                    guard session?.id == current.id, attempt == capture else { return }
                     audio.cancel(); fail(explain(error))
                 }
             }
         case .finish:
+            if session?.state == .waitingForApp { reviewPending = true; return }
             if session?.state == .preparing { finishPending = true }
             else if session?.state == .recording { finish() }
         case .previousLanguage, .nextLanguage:
@@ -297,6 +320,17 @@ final class VoiceSessionController {
         guard preview, let id = session?.id, !hud.result.isEmpty, !hud.copied else { return }
         guard copyResult(hud.result) else {
             hud.title = message("复制失败，请重试", "Copy failed. Try again.")
+            return
+        }
+        if hud.answer != nil {
+            hud.copied = true
+            dismiss?.cancel()
+            let token = attempt
+            dismiss = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+                guard let self, session?.id == id, attempt == token else { return }
+                hud.copied = false
+            }
             return
         }
         guard feedback else { done(message("已复制","Copied")); return }
@@ -330,10 +364,11 @@ final class VoiceSessionController {
         if sample.recording == 0 { sample.recording = Int(Date().timeIntervalSince(started)*1000) }
         began = Date(); processingStart = began
         update(.recognizing, message("正在识别…","Transcribing…"))
+        let token = nextAttempt()
         task = Task {
             do {
                 let transcript = try await recognizer.finish()
-                guard session?.id == id else { return }
+                guard session?.id == id, attempt == token else { return }
                 guard !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw VoiceTranscriptionError.emptyRecording
                 }
@@ -342,25 +377,44 @@ final class VoiceSessionController {
                 original = transcript.text; audioData = transcript.audio
                 process(transcript.text)
             } catch VoiceTranscriptionError.emptyRecording {
-                guard session?.id == id else { return }
+                guard session?.id == id, attempt == token else { return }
                 recognizer.cancel()
                 elapsed("ASR")
                 trace("noSpeech")
-                done(message("未识别到内容", "No speech detected"), phase: .noSpeech)
+                cue(.noSpeech)
+                let title = message("未识别到内容", "No speech detected")
+                if followingUp {
+                    self.recognizer = nil
+                    update(.noSpeech, title)
+                    dismiss = Task {
+                        do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                        guard attempt == token else { return }
+                        restoreAnswer()
+                    }
+                } else { done(title, phase: .noSpeech) }
             } catch {
-                guard session?.id == id else { return }
-                let reason = failure(error, stage: "ASR", label: message("语音转写", "Transcription"))
+                guard session?.id == id, attempt == token else { return }
+                // Device loss already played its own cue while detaching the input.
+                if (error as? VoiceTranscriptionError) != .deviceChanged { cue(.recognitionFailed) }
+                var reason = failure(error, stage: "ASR")
                 if recognizer.canRetry {
                     offerRecognitionRetry()
-                    fail(reason + message(" · 两分钟内按回车重试", " · Return to retry within two minutes"))
-                } else { fail(reason) }
+                    reason += message("，两分钟内可重试", " · Retry within two minutes")
+                }
+                clearIndicator()
+                update(.failed, message("转录失败", "Transcription failed"), failureDetail: reason)
             }
         }
     }
     private func offerRecognitionRetry() {
-        hud.retry = { [weak self] in self?.finish() }
+        let token = attempt
+        hud.retry = { [weak self] in
+            guard let self, attempt == token, session?.state == .failed else { return }
+            finish()
+        }
         expireRecording = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(120)) } catch { return }
+            guard self?.attempt == token else { return }
             self?.cancel()
         }
     }
@@ -388,7 +442,7 @@ final class VoiceSessionController {
         let canAsk = current.mode == .edit && prefs.assistant
         let engine = prefs.browserEngine ?? "google"
         let parsed = canAsk ? AssistantIntent.parse(text,engine:engine) : .answer
-        let intent = conversation?.resolve(parsed, question: text) ?? parsed
+        let selected = current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil
         let explicitEdit = replacing && conversation == nil && (VoicePolicy.explicitEdit(text)
             || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
                 text.trimmingCharacters(in:CharacterSet(charactersIn:" 。."))))
@@ -401,22 +455,24 @@ final class VoiceSessionController {
             return
         }
         let asking = canAsk && (choice ?? (conversation != nil || (!explicitEdit &&
-            (intent != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
+            (parsed != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
+        let plan = asking ? AssistantTurnPlan(text, prior: conversation, material: selected, parsed: parsed) : nil
+        let intent = plan?.intent ?? parsed
         if asking, case .browse(let url) = intent {
             guard prefs.search else { fail(explain(AssistantProblem.disabled)); return }
             guard !Task.isCancelled, openBrowser(url) else { fail(explain(AssistantProblem.openFailed)); return }
             report("browserOpened")
-            done(message("已打开浏览器","Browser opened"))
+            if followingUp { restoreAnswer() }
+            else { done(message("已打开浏览器","Browser opened")) }
             return
         }
         var request = TextProcessingRequest(mode: current.mode, transcript: text,
             targetLanguage: current.mode == .translate ? current.language : nil,
-            selectedText: current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil,
+            selectedText: selected,
             style: target.scene, subject: target.subject,
             dictionary: asking ? [] : current.settings.terms, tone: target.tone, replacingSelection: replacing,
             formatting: current.settings.formatting ?? .automatic)
         request.assistant = asking
-        if asking { request.previousAnswer = conversation?.text }
         if current.mode == .dictate && !replacing {
             if prefs.suggest, let field = target as? VoiceTarget {
                 request.preference = prefs.preferences[field.bundle]?.pinned
@@ -437,15 +493,19 @@ final class VoiceSessionController {
         let searching = asking && intent != .answer
         update(.processing, searching ? message("正在联网查询…","Searching…") : title, searching: searching)
         let processor = self.processor
+        let token = nextAttempt()
         task = Task {
             do {
-                if asking {
+                if let plan {
                     var cloud = assistantConfig?.cloudProviders?[.openAI]
                     if current.settings.textProvider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
                     let answer = try await assistantService.respond(request,intent:intent,enabled:prefs.search,
-                        openAI:cloud,processor:processor,autoSearch:current.settings.textProvider == .openAI,engine:engine)
+                        openAI:cloud,processor:processor,autoSearch:current.settings.textProvider == .openAI,engine:engine,plan:plan)
                     try Task.checkCancellation()
-                    guard session?.id == current.id else { return }
+                    guard session?.id == current.id, attempt == token else { return }
+                    conversation = plan.committing(answer)
+                    followingUp = false
+                    audioData = nil
                     elapsed("AI")
                     hud.answer = answer
                     if target.editable && !replacing && !target.terminalPaste {
@@ -483,7 +543,7 @@ final class VoiceSessionController {
                         "Result may include original text. Review before copying."), text: output)
                 }
             } catch {
-                guard session?.id == current.id else { return }
+                guard session?.id == current.id, attempt == token else { return }
                 if asking {
                     let reason = failure(error,stage:"Assistant",label:message("助手","Assistant"))
                     if !(error is AssistantProblem) { setRetry(text,choice:choice) }
@@ -504,9 +564,11 @@ final class VoiceSessionController {
 
     // Follow-ups reuse the original verified target. They never recapture a later selection.
     func followUp() {
-        guard let config = assistantConfig, let answer = hud.answer, let question = original,
+        guard let config = assistantConfig, hud.answer != nil, conversation != nil,
               let current = session, current.state == .preview else { return }
-        conversation = AssistantContext(question: question, answer: answer, prior: conversation)
+        dismiss?.cancel()
+        followingUp = true
+        let capture = nextAttempt()
         hud.answer = nil; hud.insertDraft = nil; hud.asking = true
         captureRequested = .now
         original = nil; audioData = nil; finishPending = false
@@ -516,17 +578,18 @@ final class VoiceSessionController {
         recognizer = audio
         update(.preparing,message("准备追问…","Follow up…"))
         (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
-            guard let self, self.session?.id == current.id else { return }
+            guard let self, self.session?.id == current.id, self.attempt == capture else { return }
+            self.attempt = UUID()
             self.fail(self.explain(VoiceTranscriptionError.deviceChanged))
         }
         task = Task {
             do {
                 try await audio.start()
-                guard !Task.isCancelled, session?.id == current.id else { audio.cancel(); return }
+                guard !Task.isCancelled, session?.id == current.id, attempt == capture else { return }
                 recording()
                 if finishPending { finish() }
             } catch {
-                guard session?.id == current.id else { return }
+                guard session?.id == current.id, attempt == capture else { return }
                 audio.cancel(); fail(explain(error))
             }
         }
@@ -548,6 +611,15 @@ final class VoiceSessionController {
 
     private func remember(_ text: String, for current: VoiceSession, outcome: String) {
         report(outcome,failed:outcome == "attempted" || outcome == "unsafe")
+        if savedPendingID == current.id, let updateDelivery {
+            updateDelivery(current.id, outcome)
+            savedPendingID = nil
+        } else {
+            saveResult(text, for: current, outcome: outcome)
+        }
+    }
+
+    private func saveResult(_ text: String, for current: VoiceSession, outcome: String) {
         guard current.settings.saveHistory != false else { return }
         onResult?(.init(id: current.id, date: Date(), mode: current.mode,
                         language: current.mode == .translate ? current.language : nil, text: text,
@@ -555,6 +627,44 @@ final class VoiceSessionController {
                         app: (target as? VoiceTarget)?.bundle, scene: target?.scene, models: models,
                         format: current.settings.formatting ?? .automatic, delivery: outcome,
                         audio: current.settings.preferences.audio ? audioData : nil))
+    }
+
+    private func deliver(_ text: String, to target: any VoiceDestination, session current: VoiceSession) async -> InsertionOutcome {
+        if target.isForeground {
+            return await target.checkedInsert(text, settings: current.settings)
+        }
+        hud.pin(NSScreen.main)
+        guard let name = target.returnAppName, !target.secure else { return .unsafe }
+        if !target.terminalPaste, let outcome = target.insertInBackground(text) {
+            trace("background \(outcome)")
+            return outcome
+        }
+
+        // Keep a recoverable copy while waiting. Final delivery updates the same
+        // history ID. Only inspect the original app's liveness until it returns.
+        saveResult(text, for: current, outcome: "pending")
+        if resultSaved?(current.id) == true { savedPendingID = current.id }
+        reviewPending = false
+        let hint = current.settings.keyboard ? "Fn" : (current.settings.remote ? "Siri" : "")
+        let title = message("等待返回 \(name)", "Return to \(name)")
+        update(.waitingForApp, hint.isEmpty ? title : title + message(" · \(hint) 查看", " · \(hint) to review"))
+        trace("waitingForApp")
+        let deadline = ContinuousClock.now + returnTimeout
+        while !Task.isCancelled, session?.id == current.id, !reviewPending,
+              ContinuousClock.now < deadline, target.returnAppName != nil {
+            if target.isForeground {
+                // Activation notifications may precede restoration of the field.
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return .unsafe }
+                guard !reviewPending, !Task.isCancelled, session?.id == current.id, target.isForeground,
+                      target.returnAppName != nil, ContinuousClock.now < deadline else { return .unsafe }
+                hud.pin(target.screen)
+                update(.inserting, message("正在输入…", "Inserting…"))
+                began = Date()
+                return await target.checkedInsert(text, settings: current.settings, returning: true)
+            }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return .unsafe }
+        }
+        return .unsafe
     }
 
     private func insert(_ text: String) {
@@ -568,31 +678,50 @@ final class VoiceSessionController {
         update(.inserting, message("正在输入…","Inserting…"))
         task = Task {
             guard !Task.isCancelled, session?.id == current.id else { return }
-            let outcome = await target.checkedInsert(text, settings: current.settings)
-            guard session?.id == current.id else { return }
+            let outcome = await deliver(text, to: target, session: current)
+            guard !Task.isCancelled, session?.id == current.id else { return }
             elapsed("Insertion")
             if case .reviewTerminal = outcome, let field = target as? VoiceTarget { trace(field.terminalReason) }
             if case .unsafe = outcome { trace("destinationChangedOrUnavailable") }
             remember(text, for: current, outcome:String(describing:outcome))
-            if case .verified = outcome, current.mode == .dictate,
+            if case .verified = outcome, target.isForeground, current.mode == .dictate,
                let field = target as? VoiceTarget, current.settings.preferences.allowsCorrection(in: field.bundle) {
                 onVerified?(field,text)
             }
             switch outcome {
             case .reviewTerminal:
                 update(.preview, message("未能确认 TUI 输入区，请检查后复制", "TUI input not confirmed. Review before copying."), text: text)
-            case .pasteSent: done(message("已发出粘贴操作","Paste sent"))
-            case .verified: done(message("已输入","Inserted"))
+            case .pasteSent:
+                cue(.inserted)
+                done(message("已发出粘贴操作","Paste sent"))
+            case .verified:
+                cue(.inserted)
+                if !target.isForeground, let app = target.returnAppName {
+                    done(message("已输入到 \(app)", "Inserted in \(app)"))
+                } else { done(message("已输入","Inserted")) }
             case .attempted:
                 // Retrying automatically could duplicate a successful but unreadable paste.
                 update(.preview, message("无法确认写入，请检查后按回车复制","Insertion unconfirmed. Check before copying with Return."), text: text)
-            case .unsafe: update(.preview, message("输入位置已变化或无法写入", "Destination changed or unavailable"), text: text)
+            case .unsafe:
+                let switched = !target.isForeground
+                if switched { hud.pin(NSScreen.main) }
+                let reason = switched
+                    ? message("已切换应用，未自动输入。", "App changed. Text was not inserted.")
+                    : message("无法写入原位置。", "Couldn’t insert at the original position.")
+                let copy = current.settings.keyboard
+                    ? message("按回车复制。", " Press Return to copy.")
+                    : message("点击复制按钮。", " Use the Copy button.")
+                let saved = current.settings.saveHistory != false && resultSaved?(current.id) == true
+                let history = saved
+                    ? message("已保存至 Keymote → 语音输入 → 历史记录。", "Saved in Keymote → Voice → History.")
+                    : message("未保存到历史记录，关闭后将无法找回。", "Not saved to history. Closing discards this result.")
+                update(.preview, reason + copy + "\n" + history, text: text)
             }
             // Keychain access must never move focus before the insertion check.
         }
     }
 
-    private func failure(_ error: Error, stage: String, label: String) -> String {
+    private func failure(_ error: Error, stage: String, label: String? = nil) -> String {
         var code = ""
         if let cloud = error as? CloudModelError {
             switch cloud {
@@ -606,7 +735,7 @@ final class VoiceSessionController {
         if stage == "ASR" { sample.asr = duration } else { sample.ai = duration }
         report(stage + "Failed", failed:true)
         trace("\(stage) failed\(code) \(Int(Date().timeIntervalSince(began) * 1000)) ms")
-        return label + " · " + explain(error)
+        return (label.map { $0 + " · " } ?? "") + explain(error)
     }
 
     private func explain(_ error: Error) -> String {
@@ -634,8 +763,36 @@ final class VoiceSessionController {
         clearIndicator()
         update(.failed, reason)
     }
+    private func restoreAnswer() {
+        guard followingUp, let answer = conversation?.last, let current = session else { return }
+        attempt = UUID()
+        followingUp = false
+        dismiss?.cancel()
+        expireRecording?.cancel()
+        task?.cancel()
+        task = nil
+        recognizer?.cancel()
+        recognizer = nil
+        original = nil
+        audioData = nil
+        finishPending = false
+        hud.retry = nil
+        hud.answer = answer
+        if let target, target.editable, target.selected.isEmpty, !target.terminalPaste {
+            offerDraft(answer.text, sessionID: current.id)
+        }
+        update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : "", text: answer.text)
+    }
+
     func cancel() {
+        if followingUp { restoreAnswer() }
+        else { endSession() }
+    }
+
+    func endSession() {
         guard active else { return }
+        attempt = UUID()
+        dismiss?.cancel()
         pendingStart?.cancel()
         task?.cancel()
         recognizer?.cancel()
@@ -645,6 +802,9 @@ final class VoiceSessionController {
         } else { done(message("已取消","Cancelled"), phase: .cancelled) }
     }
     private func done(_ title: String, phase: VoiceSessionState = .completed) {
+        attempt = UUID()
+        followingUp = false
+        savedPendingID = nil
         expireRecording?.cancel(); expireRecording = nil
         hud.answer = nil; conversation = nil; assistantConfig = nil; textModel = ""
         original = nil; audioData = nil; enhancedProcessor = nil; hud.insertDraft = nil; hud.chooseAction = nil

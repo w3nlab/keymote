@@ -107,6 +107,7 @@ final class AppModel: ObservableObject {
         if voiceOptions.preferences.days > 0 || voiceOptions.preferences.audio || preferencesStore.bool(forKey:"voice.audio.retained") {
             voiceHistory.trim()
         }
+        smart.onSound = { $0.play() }
         smart.onSample = { [weak self] sample in
             if let self, self.voiceOptions.preferences.statistics { self.metrics.add(sample) }
         }
@@ -116,7 +117,12 @@ final class AppModel: ObservableObject {
             guard let self, self.voiceOptions.preferences.allowsCorrection(in: field.bundle) else { return }
             self.corrections.start(field,text:text) { [weak self] in self?.propose($0) }
         }
-        smart.onSleep = { [weak self] in VoiceTranscriptionService.cancelActive(); self?.corrections.stop(); self?.cancelRemoteInput() }
+        smart.onSleep = { [weak self] in
+            VoiceTranscriptionService.cancelActive()
+            VoiceEngine.cache.clear()
+            self?.corrections.stop()
+            self?.cancelRemoteInput()
+        }
         smart.shortcutAudioOptions = { [weak self] in
             guard let self, !self.diagnosticInputMode, self.voiceOptions.enabled, self.voiceOptions.keyboard,
                   self.cloudConfiguration(for: self.configuration.cloudTranscriptionProvider ?? .openAI).isReadyForTranscription
@@ -127,6 +133,17 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             if self.decidingSiri { self.resetVoiceGestures() }
             self.smart.handle(intent, configuration: self.configuration, remote: false)
+        }
+        smart.resultSaved = { [weak self] id in
+            guard let self, !self.voiceHistory.failed else { return false }
+            return self.voiceHistory.entries.first?.id == id
+        }
+        smart.updateDelivery = { [weak self] id, outcome in
+            guard let self, self.voiceOptions.saveHistory != false,
+                  var entry = self.voiceHistory.entries.first(where: { $0.id == id }) else { return }
+            entry.delivery = outcome
+            self.voiceHistory.replace(entry)
+            if self.voiceHistory.failed { self.recordDiagnostic("Voice historyWriteFailed") }
         }
         smart.onResult = { [weak self] entry in
             guard let self, self.voiceOptions.saveHistory != false else { return }
@@ -216,7 +233,7 @@ final class AppModel: ObservableObject {
         gestureEngine.cancelAll()
         resetVoiceGestures()
         capturedButtons.removeAll()
-        if smart.fromRemote { smart.cancel() }
+        if smart.fromRemote { smart.endSession() }
         cancelLearning()
         executor.stopVolumeAdjustment()
         executor.cancelApplicationSwitcher()
@@ -264,6 +281,7 @@ final class AppModel: ObservableObject {
             }
         refreshPermissions(request: true)
         refreshMicrophonePermission()
+        prepareVoiceEngine()
         nativeMediaEventSuppressor.start()
         if touchpadDiagnosticMode { touchpadEventDiagnostics.start() }
         observeFrontmostApplication()
@@ -281,6 +299,7 @@ final class AppModel: ObservableObject {
         VoiceTranscriptionService.cancelActive()
         corrections.stop()
         smart.stop()
+        VoiceEngine.cache.clear()
         holdTimer?.invalidate()
         cancelRemoteInput()
         monitor.stop()
@@ -339,6 +358,7 @@ final class AppModel: ObservableObject {
         Task {
             _ = await AVCaptureDevice.requestAccess(for: .audio)
             refreshMicrophonePermission()
+            prepareVoiceEngine()
         }
     }
 
@@ -406,6 +426,7 @@ final class AppModel: ObservableObject {
     func setCloudTranscriptionProvider(_ provider: CloudProvider) {
         guard provider.supportsTranscription else { return }
         configuration.cloudTranscriptionProvider = provider
+        prepareVoiceEngine()
         persist()
     }
 
@@ -421,8 +442,12 @@ final class AppModel: ObservableObject {
         copy.textModel = copy.textModel.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.transcriptionModel = copy.transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var providers = configuration.cloudProviders ?? [:]
+        let readinessChanged = cloudConfiguration(for: provider).isReadyForTranscription != copy.isReadyForTranscription
         providers[provider] = copy
         configuration.cloudProviders = providers
+        if readinessChanged && provider == (configuration.cloudTranscriptionProvider ?? .openAI) {
+            prepareVoiceEngine()
+        }
         persist()
     }
 
@@ -547,28 +572,38 @@ final class AppModel: ObservableObject {
             }
             if old.dictionary != newValue.dictionary || old.words != newValue.words {
                 resetVoiceGestures()
-                smart.cancel()
+                smart.endSession()
             }
             if old.remote != newValue.remote { resetVoiceGestures() }
             if (smart.fromRemote && !newValue.remote) || (!smart.fromRemote && !newValue.keyboard) {
-                smart.cancel()
+                smart.endSession()
             }
             if old.enabled != newValue.enabled {
                 resetVoiceGestures()
-                smart.cancel()
+                smart.endSession()
             }
             if old.preferences != newValue.preferences || !newValue.enabled {
                 corrections.stop()
                 if old.preferences.search != newValue.preferences.search || old.preferences.assistant != newValue.preferences.assistant ||
                     old.preferences.original != newValue.preferences.original || old.preferences.audio != newValue.preferences.audio {
-                    resetVoiceGestures(); smart.cancel()
+                    resetVoiceGestures(); smart.endSession()
                 }
             }
             smart.bindings = newValue.preferences.bindings
             configuration.smartVoice = newValue
             if old.keyboard != newValue.keyboard || old.enabled != newValue.enabled { refreshShortcuts() }
+            if old.enabled != newValue.enabled || old.preferences.microphone != newValue.preferences.microphone ||
+               old.preferences.usesLocalVoiceProcessing != newValue.preferences.usesLocalVoiceProcessing ||
+               old.preferences.duck != newValue.preferences.duck {
+                prepareVoiceEngine()
+            }
             persist()
         }
+    }
+
+    private func prepareVoiceEngine() {
+        let ready = voiceOptions.enabled && cloudConfiguration(for: configuration.cloudTranscriptionProvider ?? .openAI).isReadyForTranscription
+        VoiceTranscriptionService.preloadEngine(ready ? voiceOptions.preferences : nil)
     }
 
     func refreshShortcuts() {

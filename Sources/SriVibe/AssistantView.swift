@@ -45,7 +45,7 @@ struct AssistantView: View {
     @State private var question = ""
     @State private var material = ""
     @State private var response: AssistantAnswer?
-    @State private var previous: AssistantContext?
+    @State private var continuing = false
     @State private var lastContext: AssistantContext?
     @State private var query = ""
     private var engine: String { model.voiceOptions.preferences.browserEngine ?? "google" }
@@ -58,12 +58,25 @@ struct AssistantView: View {
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private var wiki: String { l("zh.wikipedia.org", "en.wikipedia.org") }
     private var provider: CloudProvider { model.voiceOptions.textProvider }
+    private func clearSession() {
+        task?.cancel()
+        response = nil
+        continuing = false
+        lastContext = nil
+        results = []
+        date = nil
+        question = ""
+        material = ""
+        query = ""
+        error = ""
+    }
     private func run(_ search: URL? = nil) {
         busy = true
         error = ""
         task = Task {
             defer { busy = false }
             do {
+                try Task.checkCancellation()
                 if let search {
                     results = []
                     date = nil
@@ -74,7 +87,8 @@ struct AssistantView: View {
                     if links.isEmpty { error = l("未找到来源", "No sources found") }
                 } else {
                     let parsed = AssistantIntent.parse(question, engine: engine)
-                    let intent = previous?.resolve(parsed, question: question) ?? parsed
+                    let plan = AssistantTurnPlan(question, prior: continuing ? lastContext : nil, material: material, parsed: parsed)
+                    let intent = plan.intent
                     if case .browse(let url) = intent {
                         guard enabled else { throw AssistantProblem.disabled }
                         guard NSWorkspace.shared.open(url) else { throw AssistantProblem.openFailed }
@@ -83,15 +97,15 @@ struct AssistantView: View {
                     let request = TextProcessingRequest(
                         mode: .edit, transcript: question, targetLanguage: nil,
                         selectedText: material.isEmpty ? nil : material, style: .general, subject: false,
-                        dictionary: [], assistant: true, previousAnswer: previous?.text)
+                        dictionary: [], assistant: true)
                     let result = try await WebAssistant().respond(
                         request, intent: intent, enabled: enabled, openAI: model.cloudConfiguration(for: .openAI),
                         processor: CloudTextProcessor(
                             provider: provider, configuration: model.cloudConfiguration(for: provider)),
-                        autoSearch: provider == .openAI, engine: engine)
+                        autoSearch: provider == .openAI, engine: engine, plan: plan)
                     try Task.checkCancellation()
-                    lastContext = AssistantContext(question: question, answer: result, prior: previous)
-                    previous = nil
+                    lastContext = plan.committing(result)
+                    continuing = false
                     response = result
                 }
             } catch { if !Task.isCancelled { self.error = L10n.error(error, model.language) } }
@@ -126,7 +140,7 @@ struct AssistantView: View {
                 }.fixedSize()
             }
             TextField(
-                previous == nil ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
+                !continuing ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
                 text: $question
             )
             .disabled(busy)
@@ -139,23 +153,18 @@ struct AssistantView: View {
                 if let response {
                     Button(l("复制", "Copy")) { _ = VoiceHistory.copy(response.text) }
                     Button(l("追问", "Follow up")) {
-                        previous = lastContext
+                        continuing = true
                         question = ""
                         material = ""
                     }.disabled(busy)
                     if let url = response.browser { Link(l("浏览器打开", "Browser"), destination: url) }
                     Button(l("清空", "Clear")) {
-                        self.response = nil
-                        question = ""
-                        previous = nil
-                        material = ""
-                        lastContext = nil
-                        error = ""
+                        clearSession()
                     }.disabled(busy)
                 }
             }
-            if previous != nil {
-                Text(l("下一次提问会附带本次对话的首轮和最近两轮问答片段。", "Includes excerpts from the first and two most recent exchanges.")).settingsNote()
+            if continuing {
+                Text(l("追问会按需引用本次会话的材料、草稿和近期问答。清空后即忘记。", "Follow-ups use relevant material, drafts and recent turns until cleared.")).settingsNote()
             }
             if let response { AssistantAnswerView(answer: response, chinese: model.language == .chinese) }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
@@ -179,14 +188,11 @@ struct AssistantView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-        }.onDisappear { task?.cancel() }
+        }.onDisappear { clearSession() }
+            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in clearSession() }
+            .onChange(of: model.voiceOptions.preferences.assistant) { clearSession() }
             .onChange(of: model.voiceOptions.preferences.search) {
-                task?.cancel()
-                response = nil
-                previous = nil
-                lastContext = nil
-                results = []
-                date = nil
+                clearSession()
             }
     }
 }

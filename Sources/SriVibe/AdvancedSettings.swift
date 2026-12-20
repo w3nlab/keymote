@@ -123,7 +123,9 @@ struct AdvancedSettings: View {
             )).disabled(test != nil)
             Text(l("录音时抑制回声和背景噪声，检测到整段无人声时不上传。设备不兼容时使用普通录音。",
                    "Reduce echo and noise during capture. Skip uploads for non-speech recordings. Unsupported devices use standard capture.")).settingsNote()
-            Toggle(l("录音提示音", "Recording sounds"), isOn: prefs.sound)
+            Toggle(l("语音输入提示音", "Voice input sounds"), isOn: prefs.sound)
+            Text(l("开始、结束、取消和设备中断各有不同提示音。输入完成、识别失败和未识别到内容时也会提示。终端在发出粘贴操作时提示。",
+                   "Distinct sounds for start, stop, cancellation, device interruption, insertion, transcription errors and no speech. In terminals, the insertion sound plays when paste is sent.")).settingsNote()
             Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
         }.onDisappear { stopTest() }
     }

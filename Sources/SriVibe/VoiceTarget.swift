@@ -83,6 +83,10 @@ enum TerminalPaste {
 
 @MainActor
 protocol VoiceDestination {
+    var isForeground: Bool { get }
+    var returnAppName: String? { get }
+    // nil means no write was attempted and waiting for focus is safe.
+    func insertInBackground(_ text: String) -> InsertionOutcome?
     var selected: String { get }
     var editable: Bool { get }
     var terminalPaste: Bool { get }
@@ -101,13 +105,16 @@ protocol VoiceDestination {
 
 @MainActor
 extension VoiceDestination {
-    func checkedInsert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
+    func checkedInsert(_ text: String, settings: VoiceConfiguration, returning: Bool = false) async -> InsertionOutcome {
+        guard isForeground else { return .unsafe }
         guard terminalPaste else { return await insert(text, settings: settings) }
         let payload = text.replacingOccurrences(of: "\r\n", with: "\n")
-        if !TerminalPaste.safeLine(payload) {
-            guard TerminalPaste.validMultiline(payload), await canPasteMultiline() else { return .reviewTerminal }
+        let single = TerminalPaste.safeLine(payload)
+        guard single || TerminalPaste.validMultiline(payload) else { return .reviewTerminal }
+        if returning || !single {
+            guard await canPasteMultiline() else { return .reviewTerminal }
         }
-        guard !Task.isCancelled else { return .unsafe }
+        guard !Task.isCancelled, isForeground else { return .unsafe }
         return await insert(payload, settings: settings)
     }
 }
@@ -135,6 +142,14 @@ final class VoiceTarget: VoiceDestination {
     }
 
     let pid: pid_t
+    private let application: NSRunningApplication?
+    var isForeground: Bool {
+        application?.isTerminated == false && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+    var returnAppName: String? {
+        guard let application, !application.isTerminated else { return nil }
+        return application.localizedName ?? application.bundleIdentifier
+    }
     let bundle: String
     let window: AXUIElement?
     let field: AXUIElement?
@@ -148,6 +163,7 @@ final class VoiceTarget: VoiceDestination {
     let terminal: Bool
     let terminalPaste: Bool
     private let terminalTitle: String?
+    private let document: String?
     let subject: Bool
     let screen: NSScreen?
     let count: Int?
@@ -170,6 +186,7 @@ final class VoiceTarget: VoiceDestination {
 
     init(settings: VoiceConfiguration, onSafeFocus: () -> Void = {}) {
         let app = NSWorkspace.shared.frontmostApplication
+        application = app
         pid = app?.processIdentifier ?? -1
         let id = app?.bundleIdentifier ?? ""
         bundle = id
@@ -186,7 +203,8 @@ final class VoiceTarget: VoiceDestination {
         let w = root.element(kAXFocusedWindowAttribute)
         window = w
         field = f ?? (knownTerminal ? w : nil)
-        let documentHost = (w?.attribute(kAXDocumentAttribute) as? String).flatMap { URL(string: $0)?.host }
+        document = w?.attribute(kAXDocumentAttribute) as? String
+        let documentHost = document.flatMap { URL(string: $0)?.host }
         let host = documentHost ?? (secret || native != .general ? nil : f?.site)
         let style = settings.writingStyle(for: id, host: host)
         scene = style
@@ -250,7 +268,7 @@ final class VoiceTarget: VoiceDestination {
             return terminalPaste && other.terminalPaste && terminalTitle == other.terminalTitle
                 && range?.location == other.range?.location
         }
-        guard editable, other.editable, let range, let otherRange = other.range else { return false }
+        guard editable, other.editable, document == other.document, let range, let otherRange = other.range else { return false }
         return range.location == otherRange.location && range.length == otherRange.length
             && selected == other.selected && count == other.count && before == other.before && after == other.after
     }
@@ -263,13 +281,52 @@ final class VoiceTarget: VoiceDestination {
         return value.substring(with: NSRange(location: range.location, length: text.utf16.count)) == text
     }
 
-    func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
-        guard !Task.isCancelled, !terminal || terminalPaste,
-              matches(VoiceTarget(settings: settings)), let field else { return .unsafe }
-        if !terminal, field.settable(kAXSelectedTextAttribute),
-           AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
-            if contains(text) { return .verified }
+    // Address the captured AX element directly. Never activate a window,
+    // change the selection, replace the entire value or paste in the background.
+    func insertInBackground(_ text: String) -> InsertionOutcome? {
+        guard !Task.isCancelled, !secure, returnAppName != nil else { return .unsafe }
+        guard !terminal, !isForeground, !IsSecureEventInputEnabled(),
+              let window, let field, let range, let count, reliableContext,
+              field.settable(kAXSelectedTextAttribute) else { return nil }
+        let root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.2)
+        guard let currentWindow = root.element(kAXFocusedWindowAttribute),
+              let currentField = root.element(kAXFocusedUIElementAttribute) else { return nil }
+        guard CFEqual(currentWindow, window), CFEqual(currentField, field),
+              (currentWindow.attribute(kAXDocumentAttribute) as? String) == document,
+              field.attribute(kAXSubroleAttribute) as? String != "AXSecureTextField",
+              field.attribute("AXProtectedContent") as? Bool != true else { return .unsafe }
+        guard let current = field.selection,
+              let length = field.attribute(kAXNumberOfCharactersAttribute) as? Int else { return nil }
+        guard current.location == range.location, current.length == range.length, length == count,
+              field.string(at: range.location, length: range.length) == selected,
+              field.string(at: range.location - before.utf16.count, length: before.utf16.count) == before,
+              field.string(at: range.location + range.length, length: after.utf16.count) == after,
+              !Task.isCancelled, !IsSecureEventInputEnabled(),
+              let final = field.selection, final.location == range.location, final.length == range.length else {
+            return .unsafe
+        }
+        let result = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
+        switch result {
+        case .success:
+            return contains(text) ? .verified : .attempted
+        case .attributeUnsupported, .notImplemented, .actionUnsupported:
+            return nil
+        case .invalidUIElement:
+            return .unsafe
+        default:
+            // A timed-out AX request may already have applied the edit.
             return .attempted
+        }
+    }
+
+    func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
+        guard !Task.isCancelled, isForeground, !terminal || terminalPaste,
+              matches(VoiceTarget(settings: settings)), isForeground, let field else { return .unsafe }
+        if !terminal, field.settable(kAXSelectedTextAttribute) {
+            let result = AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute as CFString, text as CFString)
+            if result == .success { return contains(text) ? .verified : .attempted }
+            if result == .cannotComplete { return .attempted }
         }
         let board = NSPasteboard.general
         let originalGeneration = board.changeCount
@@ -281,11 +338,11 @@ final class VoiceTarget: VoiceDestination {
             }
             saved.append(copy)
         }
-        guard matches(VoiceTarget(settings: settings)), board.changeCount == originalGeneration else { return .unsafe }
+        guard isForeground, matches(VoiceTarget(settings: settings)), board.changeCount == originalGeneration else { return .unsafe }
         board.clearContents()
         let written = board.setString(text, forType: .string)
         let generation = board.changeCount
-        let sent = written && ActionExecutor().pasteFromClipboard(targetPID: terminal ? pid : nil)
+        let sent = written && ActionExecutor().pasteFromClipboard(targetPID: pid)
         // Once posted, the paste cannot be recalled. Always finish restoring the
         // clipboard, even when a new session cancels the caller while awaiting it.
         let verified = await Task { @MainActor in

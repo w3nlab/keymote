@@ -2,6 +2,31 @@ import AVFoundation
 import AppKit
 import CoreAudio
 
+enum VoiceSound: String, CaseIterable {
+    case recording = "Pop"
+    case stopped = "Tink"
+    case cancelled = "Purr"
+    case interrupted = "Sosumi"
+    case inserted = "Glass"
+    case recognitionFailed = "Basso"
+    case noSpeech = "Bottle"
+
+    static func captureEnded(discard: Bool, interrupted: Bool, metering: Bool) -> Self {
+        if interrupted { return .interrupted }
+        return discard && !metering ? .cancelled : .stopped
+    }
+
+    @MainActor private static var current: NSSound?
+
+    @MainActor func play() {
+        guard let sound = NSSound(named: NSSound.Name(rawValue)) else { return }
+        // A fast local silence check can finish while the stop cue is playing.
+        Self.current?.stop()
+        Self.current = sound
+        sound.play()
+    }
+}
+
 enum VoiceAudio {
     struct Input: Identifiable {
         let id: String

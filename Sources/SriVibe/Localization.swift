@@ -68,6 +68,7 @@ extension L10n {
     static func delivery(_ value: String, _ language: AppLanguage) -> String {
         let zh = language == .chinese
         switch value {
+        case "pending": return zh ? "暂未写入" : "Not yet inserted"
         case "noField": return zh ? "无输入框" : "No input field"
         case "verified": return zh ? "已写入" : "Inserted"
         case "reviewTerminal": return zh ? "待确认终端" : "Review terminal"

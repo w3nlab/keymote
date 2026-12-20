@@ -42,8 +42,11 @@ Configure your transcription provider in **Cloud models**, then turn on smart
 voice input in **Voice**. The keyboard works without a paired remote. Allow
 microphone, input monitoring and accessibility access. All modes send finished
 recordings to the selected cloud service and require a network connection.
-With permission granted, pressing Fn prepares the input device without starting a
-recording. For dictation, releasing Fn confirms the shortcut. Once the secure
+When voice input is configured, enabled and authorized, Keymote configures
+one stopped audio engine in advance. Each session installs a fresh input tap
+and buffer. Stopping removes the tap and stops the engine before reuse.
+Changes to the audio route or processing settings invalidate reuse.
+Pressing Fn prepares the device without starting a recording. For dictation, releasing Fn confirms the shortcut. Once the secure
 field and provider checks pass, capture can start while Keymote reads context.
 Recording follows the system input by default. You can pin a microphone in
 Voice settings. If unavailable at startup, the system input is used instead.
@@ -87,6 +90,11 @@ Dictate a replacement directly or use Edit to describe the change. If a response
 appears to include surrounding text and the replacement cannot be isolated,
 Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
 
+AI polishing turns rambling dictation into clear written prose while preserving
+questions, constraints and uncertainty. Chat stays conversational, email uses
+professional language and developer tools favor compact technical wording.
+Explicit tone and verbatim requests take priority. This uses the existing model call.
+
 Smart formatting is under Voice → Languages and models. Automatic follows the
 destination, Markdown prefers structured markup, and Plain text uses paragraphs
 and simple numbering. A spoken layout cue for supplied text takes priority.
@@ -96,7 +104,8 @@ Codex to produce a Markdown report, stays in the prompt. Formatting shares the
 existing text-model request. Turning off AI polishing bypasses it for dictation.
 Markdown is inserted as text and rendering depends on the receiving app.
 
-When a cloud upload fails, retry within two minutes using Return or the remote
+When a cloud upload fails, the capsule shows the reason above the controls.
+Retry within two minutes using the circular arrow, Return or the remote
 center button. Keymote keeps only a temporary in-memory retry copy of the failed
 recording until dismissal, timeout or successful recognition. A failed text
 request can be retried using the transcript. If insertion cannot be verified,
@@ -117,6 +126,17 @@ Keymote checks the same pane and process again before sending one Command-V,
 without sending Return. If the check fails, the program is unknown, or control
 characters other than line breaks are present, the result stays available for
 review and copying.
+
+If you switch apps, Keymote can write directly to the original accessible field
+without activating its window or using the clipboard. This requires the same
+window, document, field, selection and surrounding context. Unsupported fields
+and terminals wait up to two minutes for the original application to return.
+Fn or Siri during this wait opens the result for manual copying and stops
+automatic delivery. Esc or Back cancels it. Return to the original app to
+retry the destination checks. Even single-line delayed terminal pastes require
+the original supported TUI session and process. Changed targets, closed apps,
+timeouts and unconfirmed writes fall back to review. With history enabled,
+the pending result and final status share one entry in **Voice → History**.
 
 When you start dictation or translation outside an editable field, the result
 opens above the Dock. Moving focus later does not redirect the text. Press
@@ -156,13 +176,20 @@ lists public repositories. Ask a current question for an OpenAI web answer with
 clickable sources and a retrieval time. Explicit browser commands use only a
 local list of HTTPS sites. No generated text can launch a command. Choose Google
 or Bing for generic browser searches. With the answer card open press Fn, Fn + Space or
-Remote Right to follow up in the same conversation. Esc or Back closes the card.
+Remote Right to follow up in the same conversation. Copy keeps the card open.
+Esc or Back during a follow-up restores the last successful answer. To start
+a fresh voice conversation, close the answer card with Esc or Back, then use
+Fn + Space. The manual assistant has a separate conversation.
 
 Web search uses the configured OpenAI text model and API key. Supported models
 can decide to search during ordinary OpenAI questions. Live lookups can incur
 tool and token fees. Other text providers handle ordinary answers and drafting.
-The web answer request includes the question, any selected material and, only
-for follow-ups, excerpts from the first and two most recent exchanges. It omits the dictionary, cursor context
+Reformatting, summarizing or translating an existing answer uses the selected
+text model without search. Web requests can include the current question,
+relevant selected material, dates and locations, and bounded conversation
+excerpts. Keymote retains up to six recent turns, an extractive summary, the
+original task and the current draft in memory until the conversation closes.
+Follow-ups do not recapture the active selection. The web request omits the dictionary, cursor context
 and saved history. Avoid requesting online analysis of confidential material.
 Disable Assistant web search to turn off search and browser commands. Regular
 Fn dictation never opens a browser or uses a search tool.
@@ -176,8 +203,7 @@ The floating indicator follows the recording, transcription and processing
 stages. Dictate naturally, or explicitly ask for a formatted email without a
 signature. For editing, select editable text first and describe the change.
 If the destination cannot be verified, the preview lets you copy the result
-(Return or remote center), retry where available, or dismiss. Terminal sessions
-use preview. Keymote does not send the resulting message. Smart voice commits
+(Return or remote center), retry where available, or dismiss. Keymote does not send the resulting message. Smart voice commits
 only the final result.
 
 See [voice acceptance checks](docs/voice-acceptance.md) for verification steps.

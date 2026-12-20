@@ -2,10 +2,11 @@ import Foundation
 import SriVibeCore
 
 enum AssistantProblem: LocalizedError {
-    case disabled, privateQuery, noSources, missingProvider, missingQuery, openFailed
+    case tooLong, disabled, privateQuery, noSources, missingProvider, missingQuery, openFailed
     var errorDescription: String? { message(chinese: AppLanguage.system.resolved() == .chinese) }
     func message(chinese: Bool) -> String {
         switch self {
+        case .tooLong: chinese ? "内容过长，请缩小修改范围" : "Content too long. Please narrow the edit."
         case .disabled: chinese ? "联网查询已关闭" : "Web search is off"
         case .privateQuery: chinese ? "内容可能敏感或过长，未检索" : "Sensitive or oversized query"
         case .noSources: chinese ? "未找到可核实的来源" : "No verified sources"
@@ -132,9 +133,12 @@ struct WebAssistant: Sendable {
     func respond(
         _ request: TextProcessingRequest, intent: AssistantIntent, enabled: Bool,
         openAI: CloudProviderConfiguration?, processor: (any VoiceTextProcessor)?,
-        autoSearch: Bool, engine: String
+        autoSearch: Bool, engine: String, plan: AssistantTurnPlan? = nil
     ) async throws -> AssistantAnswer {
         try Task.checkCancellation()
+        var request = request
+        let plan = plan ?? AssistantTurnPlan(request.transcript, material: request.selectedText, parsed: intent)
+        let intent = plan.intent
         if intent != .answer && !enabled { throw AssistantProblem.disabled }
         let query = request.transcript
         switch intent {
@@ -146,12 +150,13 @@ struct WebAssistant: Sendable {
             return try await gateway.repositories(keywords)
         case .web, .answer: break
         }
+        request.previousAnswer = try plan.history(selected: request.selectedText)
         let explicit = intent == .web
-        let privateData = [query, request.selectedText ?? "", request.previousAnswer ?? ""].contains {
+        let privateData = plan.context.restricted || [query, request.selectedText ?? "", request.previousAnswer ?? ""].contains {
             $0.count > 6000 || VoiceLearning.sensitive($0)
         }
         if explicit && privateData { throw AssistantProblem.privateQuery }
-        if explicit || (enabled && autoSearch && !privateData && !VoicePolicy.draft(query)) {
+        if explicit || (enabled && plan.policy != .never && autoSearch && !privateData && !VoicePolicy.draft(query)) {
             guard let openAI, openAI.isEnabled, openAI.encryptedAPIKey?.isEmpty == false,
                 !openAI.textModel.isEmpty
             else { throw AssistantProblem.missingProvider }
@@ -166,7 +171,9 @@ struct WebAssistant: Sendable {
             return answer
         }
         guard let processor else { throw CloudModelError.invalidResponse }
-        return AssistantAnswer(text: try await processor.process(request))
+        let text = try await processor.process(request)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CloudModelError.invalidResponse }
+        return AssistantAnswer(text: text, sources: plan.sources)
     }
 }
 
@@ -264,27 +271,3 @@ extension AssistantAnswer {
 }
 
 // Kept only for the open conversation. Preserve the initial subject and two recent exchanges.
-struct AssistantContext: Sendable {
-    private var turns: [String]
-    private let searched: Bool
-    var text: String { turns.joined(separator: "\n\n") }
-
-    init(question: String, answer: AssistantAnswer, prior: AssistantContext?) {
-        let plain = answer.text
-            .replacingOccurrences(of: #"\[([^\]]*)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)https?://\S+"#, with: "", options: .regularExpression)
-            // Normalize common dates and units before the sensitive-data check for URLs and IDs.
-            .replacingOccurrences(of: #"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)"#, with: "$1年$2月$3日", options: .regularExpression)
-            .replacingOccurrences(of: #"(?i)(km|m|mi|米|公里|千米)/(h|s|hr|小时|秒)(?![a-z])"#, with: "$1 per $2", options: .regularExpression)
-        turns = prior?.turns ?? []
-        if turns.count == 3 { turns.remove(at: 1) }
-        turns.append("Q: \(question.prefix(400))\nA: \(plain.prefix(1500))")
-        searched = !answer.sources.isEmpty
-    }
-
-    func resolve(_ intent: AssistantIntent, question: String) -> AssistantIntent {
-        guard searched, intent == .answer, !VoicePolicy.draft(question),
-              !VoicePolicy.explicitEdit(question) else { return intent }
-        return .web
-    }
-}
