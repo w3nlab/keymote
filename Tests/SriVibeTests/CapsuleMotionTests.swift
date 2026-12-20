@@ -252,6 +252,20 @@ import SriVibeCore
     #expect(!hud.isSearching && hud.panel.isVisible && !hud.panel.ignoresMouseEvents)
 }
 
+@Test @MainActor func cancellationHighlightExtendsVerticallyAtCenter() throws {
+    let view = ShutdownLight(frame: CapsuleShutdown(elapsed: 0.16), width: 128)
+        .frame(width: 152, height: 32).background(Color.black)
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2
+    let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+    for y in [bitmap.pixelsHigh / 2 - 8, bitmap.pixelsHigh / 2 + 8] {
+        let x = bitmap.pixelsWide / 2
+        let center = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+        let side = try #require(bitmap.colorAt(x: x + 6, y: y)?.usingColorSpace(.deviceRGB))
+        #expect(center.redComponent > side.redComponent + 0.4)
+    }
+}
+
 @Test @MainActor func cancellationLineRemainsBlueOnLightAndDarkBackgrounds() throws {
     for background in [Color.white, .black] {
         for time in [0.12, 0.20, 0.28] {
@@ -265,7 +279,8 @@ import SriVibeCore
                 else { return false }
                 return pixel.blueComponent > 0.85 && pixel.blueComponent - pixel.redComponent > 0.15
             }
-            #expect(lit.count >= 120)
+            // 96 pt for a 128 pt capsule, allowing for bloom and antialiasing.
+            #expect((88...108).contains(lit.count))
         }
     }
 }

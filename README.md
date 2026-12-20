@@ -222,6 +222,11 @@ The [Phase 2 development plan](docs/phase-2-development-plan.md) tracks broader
 work including custom shortcut actions with conflict handling and signed
 application updates. Named app profiles are now available.
 
+The [assistant roadmap](docs/assistant-roadmap-zh.md) outlines six proposed
+features beyond [multi-turn conversations](docs/assistant-conversation-results-zh.md).
+The [Skydive and Freefall research notes](docs/skydive-freefall-research-zh.md)
+record options for desktop control. Implementation is on hold.
+
 ## Run and build
 
 ```sh

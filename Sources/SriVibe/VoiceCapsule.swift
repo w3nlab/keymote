@@ -31,14 +31,15 @@ struct ShutdownLight: View {
     var body: some View {
         let ice = Color(red: 0.12, green: 0.76, blue: 1)
         let dot = 5.0 * (1 - frame.extinction)
-        let line = max(64, width) * (1 - frame.contraction) + dot * frame.contraction
+        let line = max(64, width) * 0.75 * (1 - frame.contraction) + dot * frame.contraction
         ZStack {
             Capsule()
                 .fill(ice)
                 .frame(width: line, height: 0.75 + 0.75 * frame.brightness)
                 .overlay {
                     Capsule().fill(Color(red: 0.78, green: 0.96, blue: 1))
-                        .frame(width: max(0, line - 4), height: 0.5)
+                        .frame(width: 1, height: 12 * frame.brightness * (1 - frame.contraction))
+                        .opacity(1 - frame.contraction)
                 }
                 .opacity(1 - frame.contraction * frame.contraction)
             Circle().fill(.white).frame(width: dot, height: dot)
