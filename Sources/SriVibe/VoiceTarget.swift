@@ -168,30 +168,31 @@ final class VoiceTarget: VoiceDestination {
         return VoicePolicy.context(before,after)
     }
 
-    init(settings: VoiceConfiguration) {
+    init(settings: VoiceConfiguration, onSafeFocus: () -> Void = {}) {
         let app = NSWorkspace.shared.frontmostApplication
         pid = app?.processIdentifier ?? -1
         let id = app?.bundleIdentifier ?? ""
         bundle = id
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.2)
-        let w = root.element(kAXFocusedWindowAttribute)
-        window = w
         let native = WritingContext.detect(id)
         let knownTerminal = TerminalPaste.bundles.contains(id.lowercased())
         terminal = knownTerminal || native == .terminal
         let f = root.element(kAXFocusedUIElementAttribute)
-        field = f ?? (knownTerminal ? w : nil)
         let secret = (knownTerminal && IsSecureEventInputEnabled()) || (f?.attribute(kAXSubroleAttribute) as? String) == "AXSecureTextField"
             || (f?.attribute("AXProtectedContent") as? Bool) == true
         secure = secret
+        if !secret { onSafeFocus() }
+        let w = root.element(kAXFocusedWindowAttribute)
+        window = w
+        field = f ?? (knownTerminal ? w : nil)
         let documentHost = (w?.attribute(kAXDocumentAttribute) as? String).flatMap { URL(string: $0)?.host }
         let host = documentHost ?? (secret || native != .general ? nil : f?.site)
         let style = settings.writingStyle(for: id, host: host)
         scene = style
         tone = settings.tones?[id] ?? .automatic
-        let label = [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute]
-            .compactMap { f?.attribute($0) as? String }.joined(separator: " ").lowercased()
+        let label = style == .email && !secret ? [kAXDescriptionAttribute, kAXTitleAttribute, kAXPlaceholderValueAttribute]
+            .compactMap { f?.attribute($0) as? String }.joined(separator: " ").lowercased() : ""
         subject = style == .email && (label.contains("subject") || label.contains("主题"))
         let r = secret ? nil : f?.selection
         range = r

@@ -34,3 +34,18 @@ import Testing
     #expect(L10n.error(VoiceTranscriptionError.emptyRecording, .english) == "No speech detected")
     #expect(L10n.error(VoiceTranscriptionError.emptyRecording, .chinese) == "未识别到内容")
 }
+
+@Test func translationMenuExcludesExistingAndLegacyNames() throws {
+    let all = TranslationPreset.all
+    let names = all.map(\.native)
+    #expect(Set(names).count == all.count)
+    #expect(Set(VoiceConfiguration().languages).isSubset(of: Set(names)))
+    let french = try #require(all.first { $0.english == "French" })
+    #expect(french.label(.chinese).contains("法语"))
+    #expect(french.label(.english).contains("French"))
+    for old in [" french ", "法语", "Français"] {
+        #expect(!TranslationPreset.available(excluding: [old]).contains { $0.native == french.native })
+    }
+    #expect(TranslationPreset.available(excluding: names).isEmpty)
+    #expect(TranslationPreset.available(excluding: ["Old custom entry"]).count == names.count)
+}

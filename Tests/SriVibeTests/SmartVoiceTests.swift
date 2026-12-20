@@ -345,3 +345,23 @@ private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
     #expect(sent == [.start(.edit)])
     #expect(!monitor.consume(.keyDown, code: 49, flags: [.maskCommand,.maskControl]))
 }
+
+@MainActor @Test func fnPreparesOnceBeforeConfirmingAndDiscardsOtherChords() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sequence: [String] = []
+    monitor.prepareInput = { sequence.append($0 ? "prepare" : "discard") }
+    monitor.send = { sequence.append($0 == .start(.dictate) ? "start" : "other") }
+    for media in [true, false] {
+        sequence.removeAll()
+        _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+        _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+        #expect(sequence == ["prepare"])
+        if media { _ = monitor.consume(.keyDown, code: 74, flags: .maskSecondaryFn) }
+        _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+        #expect(sequence == ["prepare", media ? "discard" : "start"])
+    }
+    sequence.removeAll()
+    monitor.active = true
+    _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+    #expect(sequence.isEmpty)
+}

@@ -42,6 +42,9 @@ Configure your transcription provider in **Cloud models**, then turn on smart
 voice input in **Voice**. The keyboard works without a paired remote. Allow
 microphone, input monitoring and accessibility access. All modes send finished
 recordings to the selected cloud service and require a network connection.
+With permission granted, pressing Fn prepares the input device without starting a
+recording. For dictation, releasing Fn confirms the shortcut. Once the secure
+field and provider checks pass, capture can start while Keymote reads context.
 Recording follows the system input by default. You can pin a microphone in
 Voice settings. If unavailable at startup, the system input is used instead.
 After manual stop, continuous near-silence longer than five seconds is
@@ -58,9 +61,12 @@ off until you explicitly enable cloud input.
 | Edit selected text | Fn + Space | Double tap Siri |
 | Finish | Fn | Tap Siri |
 | Cancel | Esc | Back |
-| Choose translation language | Arrows | Directional pad |
+| Choose translation language | Hold Fn and tap Left Shift again, or use arrows | Directional pad |
 
-Each translation starts with the first language in the ordered list. Both inputs
+In **Voice → Translation languages**, choose **Add language** and select a preset.
+Drag languages to reorder them. Each translation starts with the first language. Keep Fn
+held and tap Left Shift again to advance, wrapping back to the first language.
+Release Fn to keep recording, then tap Fn alone to finish. Both inputs
 control the same recording. If macOS or another app handles Fn, disable its
 conflicting shortcut. Some external keyboards handle Fn internally. Custom Siri
 bindings take precedence unless you enable the override. Xiaomi continues using

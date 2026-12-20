@@ -14,6 +14,7 @@ final class GlobalVoiceShortcutMonitor {
     private var lastRelease: (code: Int, time: TimeInterval)?
     private var swallowed = Set<Int>()
     var send: ((VoiceIntent) -> Void)?
+    var prepareInput: ((Bool) -> Void)?
     var bindings = [String:VoiceMode]()
     var active = false
     var translating = false
@@ -63,6 +64,7 @@ final class GlobalVoiceShortcutMonitor {
             CFMachPortInvalidate(hook.port)
         }
         hooks.removeAll()
+        prepareInput?(false)
         fn = VoiceShortcut()
         lastRelease = nil
         swallowed.removeAll()
@@ -72,11 +74,13 @@ final class GlobalVoiceShortcutMonitor {
         guard let mode else { return }
         if active {
             if canFollowUp && (mode == .edit || mode == .dictate) { send?(.start(.edit)) }
+            else if mode == .translate && translating { send?(.nextLanguage) }
             else if mode == .dictate { send?(.finish) }
         } else { send?(.start(mode)) }
     }
     func handle(_ type: CGEventType, _ event: CGEvent, fnOnly: Bool = false) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            prepareInput?(false)
             fn = VoiceShortcut(); lastRelease = nil; swallowed.removeAll()
             for hook in hooks where !CGEvent.tapIsEnabled(tap: hook.port) {
                 CGEvent.tapEnable(tap: hook.port, enable: true)
@@ -127,14 +131,24 @@ final class GlobalVoiceShortcutMonitor {
                now - lastRelease.time < 0.1 { return true }
             if !down && fn.held { lastRelease = (code, now) }
             let left = flags.contains(.maskShift) && CGEventSource.keyState(.hidSystemState, key: 56)
-            fire(fn.fn(down: down, leftShift: left, blocked: blocked || (flags.contains(.maskShift) && !left)))
+            let forbidden = blocked || (flags.contains(.maskShift) && !left)
+            let edge = down != fn.held
+            if edge && down && !active && !forbidden { prepareInput?(true) }
+            let mode = fn.fn(down: down, leftShift: left, blocked: forbidden)
+            fire(mode)
+            if edge && !down && mode == nil { prepareInput?(false) }
             return true
         }
-        if type == .flagsChanged {
-            if fn.held {
-                let mode = fn.chord(code == 56 && flags.contains(.maskShift) && !blocked ? .translate : nil)
-                fire(mode)
+        if code == 56 && fn.held {
+            let down = type == .flagsChanged ? flags.contains(.maskShift) : type == .keyDown
+            if !repeating, let intent = fn.leftShift(down: down, blocked: blocked) {
+                if case .start(let mode) = intent { fire(mode) }
+                else if !active || translating { send?(intent) }
             }
+            return false
+        }
+        if type == .flagsChanged {
+            _ = fn.chord(nil)
             return false
         }
         if type == .keyUp || repeating { _ = fn.chord(nil) }

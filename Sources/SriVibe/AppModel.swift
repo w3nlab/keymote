@@ -117,6 +117,12 @@ final class AppModel: ObservableObject {
             self.corrections.start(field,text:text) { [weak self] in self?.propose($0) }
         }
         smart.onSleep = { [weak self] in VoiceTranscriptionService.cancelActive(); self?.corrections.stop(); self?.cancelRemoteInput() }
+        smart.shortcutAudioOptions = { [weak self] in
+            guard let self, !self.diagnosticInputMode, self.voiceOptions.enabled, self.voiceOptions.keyboard,
+                  self.cloudConfiguration(for: self.configuration.cloudTranscriptionProvider ?? .openAI).isReadyForTranscription
+            else { return nil }
+            return self.voiceOptions.preferences
+        }
         smart.onIntent = { [weak self] intent in
             guard let self else { return }
             if self.decidingSiri { self.resetVoiceGestures() }

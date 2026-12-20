@@ -823,3 +823,50 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
         #expect(audio.cancelled)
     }
 }
+
+@Test @MainActor func heldFnCyclesTranslationBeforeAndDuringCapture() async throws {
+    let hud = VoiceOverlayController()
+    let processor = TestProcessor()
+    let keyboard = GlobalVoiceShortcutMonitor()
+    var config = configuration()
+    config.smartVoice?.languages = ["English", "中文", "日本語"]
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in SampleRecognition() },
+        destination: { _ in TestDestination() }, processor: { _,_ in processor })
+    defer { controller.stop() }
+    keyboard.send = { intent in
+        controller.handle(intent, configuration: config, remote: false)
+        keyboard.active = controller.active
+        keyboard.translating = controller.translating
+    }
+    func fn(_ down: Bool) {
+        _ = keyboard.consume(.flagsChanged, code: 63, flags: down ? .maskSecondaryFn : [])
+    }
+    func tapShift() {
+        for down in [true, true, false, false] {
+            _ = keyboard.consume(.flagsChanged, code: 56, flags: down ? [.maskSecondaryFn, .maskShift] : .maskSecondaryFn)
+        }
+    }
+    fn(true)
+    tapShift()
+    let id = try #require(controller.session?.id)
+    #expect(controller.session?.language == "English")
+    tapShift()
+    #expect(controller.session?.language == "中文")
+    try await waitUntil { hud.state == .recording }
+    #expect(hud.title == "中文")
+    tapShift()
+    #expect(hud.title == "日本語")
+    tapShift()
+    #expect(hud.title == "English")
+    fn(false)
+    #expect(hud.state == .recording && controller.session?.id == id)
+    fn(true)
+    tapShift()
+    fn(false)
+    #expect(hud.title == "中文" && controller.session?.id == id)
+    fn(true)
+    fn(false)
+    try await waitUntil { !controller.active }
+    let requests = await processor.requests
+    #expect(requests.count == 1 && requests.first?.targetLanguage == "中文")
+}

@@ -11,7 +11,7 @@ struct VoiceOverlayPositioner {
     }
 }
 
-private enum RecordingLayout {
+enum RecordingLayout {
     static let waveformWidth: CGFloat = 64
     static let barWidth = waveformWidth / 24
     static let width = waveformWidth + 2 * 32
@@ -26,7 +26,8 @@ final class VoiceOverlayController: ObservableObject {
     @Published var state: VoiceSessionState = .idle
     @Published var title = ""
     @Published var result = ""
-    @Published var offset = 0.0
+    @Published private(set) var pose: CapsulePose?
+    private var motion: Task<Void, Never>?
     @Published var seconds = 0
     @Published var levels = Array(repeating: 0.0, count: 10)
     @Published private(set) var searching = false
@@ -120,6 +121,9 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false) {
+        let previousTitle = title
+        let entering = tick == nil
+        let changed = phase != state || searching != self.searching
         copied = false
         self.searching = searching
         let expanded = phase == .preview || phase == .failed
@@ -148,19 +152,17 @@ final class VoiceOverlayController: ObservableObject {
             size = CGSize(width: max(152, min(320, ceil(width) + 56)), height: 32)
         }
         panel.ignoresMouseEvents = !expanded && phase != .recording
-        position()
-        guard tick == nil else { return }
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        panel.alphaValue = animate ? 0 : 1
-        offset = animate ? 5 : 0
-        panel.orderFrontRegardless()
-        if animate {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
-                panel.animator().alphaValue = 1
-                withAnimation(.easeOut(duration: 0.15)) { offset = 0 }
-            }
+        if expanded {
+            motion?.cancel()
+            motion = nil
+            pose = nil
+        } else if entering || changed || title != previousTitle {
+            transition(to: phase)
         }
+        position()
+        guard entering else { return }
+        panel.alphaValue = 1
+        panel.orderFrontRegardless()
         nextMove = Date().addingTimeInterval(0.35)
         let timer = Timer(timeInterval: 1/30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -181,6 +183,8 @@ final class VoiceOverlayController: ObservableObject {
         if let label = preparationLabel, .now >= label.deadline {
             preparationLabel = nil
             title = label.text
+            transition(to: .preparing)
+            position()
         }
         if Date() >= nextMove { position(); nextMove = Date().addingTimeInterval(0.35) }
         guard state == .recording else { return }
@@ -190,22 +194,54 @@ final class VoiceOverlayController: ObservableObject {
         levels = Array(levels.dropFirst()) + [value]
     }
 
+    private func transition(to phase: VoiceSessionState) {
+        motion?.cancel()
+        let closing = phase == .idle
+        let from = pose ?? .seed
+        let end = closing ? CapsulePose.seed : CapsulePose.target(phase, title: title)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            pose = end
+            if closing { orderOut() }
+            return
+        }
+        let finalSize = size
+        // Reserve transparent space during a contraction so AppKit never clips
+        // the previous capsule. Return the hit area to the controls at rest.
+        size.width = max(size.width, from.width, end.width)
+        pose = from
+        let began = ContinuousClock.now
+        let duration = CapsulePose.duration(phase)
+        motion = Task { [weak self] in
+            while !Task.isCancelled {
+                let t = min(1, (ContinuousClock.now - began) / .seconds(duration))
+                var frame = from.toward(end, progress: t)
+                frame.width = min(frame.width, max(finalSize.width, from.width))
+                self?.pose = frame
+                if t >= 1 || self == nil { break }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+            guard let self, !Task.isCancelled else { return }
+            if closing { orderOut() }
+            else { size = finalSize; position() }
+        }
+    }
+
     func hide() {
         preparationLabel = nil
         tick?.invalidate(); tick = nil
         guard size != .zero, panel.isVisible else { return }
         panel.ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
-            panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.tick == nil else { return }
-                self.panel.orderOut(nil)
-                self.state = .idle
-                self.result = ""
-            }
-        }
+        if pose != nil { transition(to: .idle) }
+        else { orderOut() }
+    }
+
+    private func orderOut() {
+        motion?.cancel()
+        motion = nil
+        panel.orderOut(nil)
+        state = .idle
+        result = ""
+        pose = nil
     }
 }
 
@@ -268,6 +304,8 @@ private struct RecordingBar: View {
                     } else if hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                    } else if (hud.pose?.wave ?? 1) < 1 {
+                        Color.clear
                     } else {
                         HStack(spacing: RecordingLayout.barWidth) {
                             ForEach(hud.levels.indices, id: \.self) { i in
@@ -279,10 +317,11 @@ private struct RecordingBar: View {
                 .frame(width: RecordingLayout.waveformWidth, height: 24)
                 action(.finish, symbol: "checkmark", label: hud.chinese ? "结束录音" : "Finish recording")
             }
-            .background(Color.black, in: Capsule())
+            .contentShape(Capsule())
             .onHover { hovering = $0 }
         }
         .foregroundStyle(.white)
+        .opacity(Double(hud.pose?.wave ?? 1))
     }
 }
 
@@ -310,23 +349,16 @@ struct VoiceOverlayView: View {
 
     var body: some View {
         Group {
-            if hud.state == .recording {
-                RecordingBar(hud: hud)
-            } else if hud.state == .preview || hud.state == .failed {
+            if hud.state == .preview || hud.state == .failed {
                 resultCard
             } else {
-                HStack(alignment: .center, spacing: 5) {
-                    DotMatrix(hud.indicator, size: 18).frame(height: 24)
-                    if !hud.title.isEmpty { StatusLabel(text: hud.title) }
+                ZStack(alignment: .bottom) {
+                    VoiceCapsule(hud: hud).frame(height: 32)
+                    if hud.state == .recording { RecordingBar(hud: hud) }
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 13)
-                .frame(height: 32)
-                .background(Color.black, in: Capsule())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-        .offset(y: hud.offset)
         .environment(\.locale, (hud.chinese ? AppLanguage.chinese : .english).locale)
         .environment(\.colorScheme, .dark)
     }

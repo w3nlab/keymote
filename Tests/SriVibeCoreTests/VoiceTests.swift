@@ -97,3 +97,21 @@ func retiredVoiceSettingsMigrateOnlyOnce(_ source: String) throws {
     store.save(upgraded)
     #expect(store.load().smartVoice?.enabled == true)
 }
+
+@Test func shiftCyclesOnlyWithinUninterruptedTranslationChord() {
+    var input = VoiceShortcut()
+    #expect(input.leftShift(down: true, blocked: false) == nil)
+    #expect(input.fn(down: true, leftShift: true, blocked: false) == .translate)
+    #expect(input.leftShift(down: true, blocked: false) == nil)
+    #expect(input.leftShift(down: false, blocked: false) == nil)
+    #expect(input.leftShift(down: true, blocked: false) == .nextLanguage)
+    #expect(input.leftShift(down: false, blocked: false) == nil)
+    _ = input.chord(nil)
+    #expect(input.leftShift(down: true, blocked: false) == nil)
+    #expect(input.fn(down: false, leftShift: false, blocked: false) == nil)
+    _ = input.fn(down: true, leftShift: false, blocked: false)
+    #expect(input.leftShift(down: true, blocked: true) == nil)
+    #expect(input.leftShift(down: false, blocked: false) == nil)
+    #expect(input.leftShift(down: true, blocked: false) == nil)
+    #expect(input.fn(down: false, leftShift: false, blocked: false) == nil)
+}

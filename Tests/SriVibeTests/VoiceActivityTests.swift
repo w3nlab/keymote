@@ -151,3 +151,25 @@ func compressOnlyStrictlyOverFiveSeconds(rate: Int) async throws {
     let unknown = Data(repeating: 0, count: rate * 12)
     #expect(try await VoiceActivity.compressPauses(unknown) == unknown)
 }
+
+@Test func earlyAudioSurvivesContextSetupAndPauseCompression() async throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+    let sink = try AudioCaptureSink(format: format)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+    buffer.frameLength = 1600
+    let samples = try #require(buffer.floatChannelData?[0])
+    #expect(sink.firstBufferTime == nil)
+    for i in 0..<1600 { samples[i] = 0.5 }
+    sink.append(buffer)
+    let first = try #require(sink.firstBufferTime)
+    for i in 0..<1600 { samples[i] = 0 }
+    for _ in 0..<60 { sink.append(buffer) }
+    for i in 0..<1600 { samples[i] = -0.5 }
+    sink.append(buffer)
+    #expect(sink.firstBufferTime == first)
+    let wav = try await VoiceActivity.compressPauses(sink.close())
+    let total = 44 + 2 * (1600 + 16000 + 1600)
+    #expect(wav.count == total)
+    let prefix = Data(Array(repeating: [UInt8(255), 63], count: 1600).joined())
+    #expect(wav[44..<3244] == prefix)
+}

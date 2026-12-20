@@ -18,6 +18,8 @@ final class AudioCaptureSink: @unchecked Sendable {
     private var closed = false
     private var failure: Error?
     private var hasSound = false
+    private var firstBuffer: ContinuousClock.Instant?
+    var firstBufferTime: ContinuousClock.Instant? { lock.withLock { firstBuffer } }
     private var recent = 0.0
     var level: Double { lock.withLock { recent } }
 
@@ -37,6 +39,7 @@ final class AudioCaptureSink: @unchecked Sendable {
                   buffer.format.sampleRate == Double(rate) else { failure = VoiceTranscriptionError.deviceChanged; return }
             let count = Int(buffer.frameLength)
             guard count > 0 else { return }
+            if firstBuffer == nil { firstBuffer = .now }
             guard pcm.count + count*2 < 128*1024*1024 else { failure = CloudModelError.http(413); return }
             var sum = 0.0
             let offset = pcm.count
@@ -108,6 +111,14 @@ fileprivate final class PreparedInput: @unchecked Sendable {
         engine.prepare()
     }
 
+    // A rejected session can drop its startup task before adopting the engine.
+    deinit {
+        if engine.isRunning {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+    }
+
     func start(microphone: String) throws {
         let input = engine.inputNode
         do {
@@ -140,15 +151,45 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         }
     }
 
-    // Prepare hardware alongside focus lookup. Only start() may begin capture.
-    final class Warmup: Sendable {
+    // Fn-down prepares hardware only. A confirmed shortcut and a non-secure
+    // target are required before starting the tap while context is gathered.
+    @MainActor final class Warmup {
+        let options: AdvancedVoice
         fileprivate let task: Task<PreparedInput, Error>
+        fileprivate private(set) var worker: Task<PreparedInput, Error>?
         fileprivate init(_ options: AdvancedVoice) {
+            self.options = options
             task = Task.detached(priority: .userInitiated) {
-                try PreparedInput(options: options, enhanced: options.usesLocalVoiceProcessing)
+                try Task.checkCancellation()
+                return try PreparedInput(options: options, enhanced: options.usesLocalVoiceProcessing)
             }
         }
-        deinit { task.cancel() }
+
+        func beginCapture() {
+            guard worker == nil, VoiceTranscriptionService.recording == nil else { return }
+            worker = VoiceTranscriptionService.launch(options, prepared: task)
+        }
+        deinit { task.cancel(); worker?.cancel() }
+    }
+
+    private static func launch(_ options: AdvancedVoice, prepared: Task<PreparedInput, Error>?) -> Task<PreparedInput, Error> {
+        Task.detached(priority: .userInitiated) {
+            let ready = await prepared?.result
+            var started: PreparedInput?
+            try Task.checkCancellation()
+            _ = try Self.startWithFallback(enabled: options.usesLocalVoiceProcessing) { enhanced in
+                let input: PreparedInput
+                if let ready, enhanced == options.usesLocalVoiceProcessing {
+                    input = try ready.get()
+                } else {
+                    input = try PreparedInput(options: options, enhanced: enhanced)
+                }
+                try input.start(microphone: options.microphone)
+                started = input
+            }
+            guard let started else { throw VoiceTranscriptionError.noInput }
+            return started
+        }
     }
 
     static func prewarm(_ options: AdvancedVoice) -> Warmup? {
@@ -161,7 +202,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private let options: AdvancedVoice
     private var attenuation: VoiceAudio.Attenuation?
     private(set) var fallback = false
-    private var engine: AVAudioEngine?
+    private var runningInput: PreparedInput?
     private(set) var processingActive = false
     private let gateway: CloudModelGateway
     private let provider: CloudProvider
@@ -179,6 +220,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var pendingAudio: Data?
     private var preparedForUpload = false
     var level: Double { sink?.level ?? 0 }
+    var firstBufferTime: ContinuousClock.Instant? { sink?.firstBufferTime }
     var canRetry: Bool { pendingAudio != nil }
 
     init(_ configuration: AppConfiguration, metering:Bool = false, warmup: Warmup? = nil, gateway: CloudModelGateway = CloudModelGateway()) {
@@ -211,23 +253,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
             warmup = nil
             if sink == nil && Self.recording === self { Self.recording = nil }
         }
-        let worker = Task.detached(priority: .userInitiated) { [options, warmup] in
-            let ready = await warmup?.task.result
-            var started: PreparedInput?
-            try Task.checkCancellation()
-            _ = try Self.startWithFallback(enabled: options.usesLocalVoiceProcessing) { enhanced in
-                let input: PreparedInput
-                if let ready, enhanced == options.usesLocalVoiceProcessing {
-                    input = try ready.get()
-                } else {
-                    input = try PreparedInput(options: options, enhanced: enhanced)
-                }
-                try input.start(microphone: options.microphone)
-                started = input
-            }
-            guard let started else { throw VoiceTranscriptionError.noInput }
-            return started
-        }
+        let worker = warmup?.worker ?? Self.launch(options, prepared: warmup?.task)
         startup = worker
         let input = try await withTaskCancellationHandler {
             try await worker.value
@@ -237,14 +263,14 @@ final class VoiceTranscriptionService: SpeechRecognizer {
             input.engine.stop()
             throw CancellationError()
         }
-        engine = input.engine
+        runningInput = input
         sink = input.capture
         processingActive = input.enhanced
         fallback = input.fallback
         if options.sound { NSSound(named:"Pop")?.play() }
         if options.duck && !processingActive { attenuation = VoiceAudio.Attenuation.start() }
         deviceObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
-            object: engine, queue: .main) { [weak self] _ in
+            object: input.engine, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.sink != nil else { return }
                 self.interrupted = true
@@ -268,13 +294,14 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private func endCapture(discard:Bool) throws {
         if let deviceObserver { NotificationCenter.default.removeObserver(deviceObserver); self.deviceObserver = nil }
         attenuation?.restore(); attenuation = nil
-        guard let capture = sink, let engine else { return }
-        self.engine = nil
+        guard let capture = sink, let input = runningInput else { return }
+        let engine = input.engine
         sink = nil
         if Self.recording === self { Self.recording = nil }
         let running = engine.isRunning
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
+        runningInput = nil
         if options.sound { NSSound(named:"Tink")?.play() }
         if discard { return }
         guard running else { throw VoiceTranscriptionError.deviceChanged }
@@ -319,6 +346,8 @@ final class VoiceTranscriptionService: SpeechRecognizer {
 
     func cancel() {
         warmup?.task.cancel()
+        warmup?.worker?.cancel()
+        warmup = nil
         startup?.cancel()
         if Self.recording === self { Self.recording = nil }
         try? endCapture(discard:true)

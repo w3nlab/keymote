@@ -1,0 +1,155 @@
+import SwiftUI
+import KeymoteDotMatrix
+import SriVibeCore
+
+// All distances are relative to the capsule center, including during a resize.
+struct CapsulePose {
+    var width: CGFloat
+    var height: CGFloat = 32
+    var wave: CGFloat = 0
+    var iconX: CGFloat = 0
+    var content: CGFloat = 1
+    var label: CGFloat = 1
+    var sweep: CGFloat = 1
+    var opacity: CGFloat = 1
+
+    static let seed = CapsulePose(width: 6, height: 6, content: 0, label: 0, opacity: 0)
+
+    static func target(_ phase: VoiceSessionState, title: String) -> Self {
+        if phase == .recording { return Self(width: RecordingLayout.width, wave: 1, label: 0) }
+        let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        let width = min(271, ceil((title as NSString).size(withAttributes: [.font: font]).width))
+        let extra = title.isEmpty ? 0 : width + 5
+        return Self(width: 44 + extra, iconX: -extra / 2, label: title.isEmpty ? 0 : 1)
+    }
+
+    static func duration(_ phase: VoiceSessionState) -> Double {
+        switch phase {
+        case .recording: 0.28
+        case .recognizing: 0.26
+        case .processing: 0.20
+        case .inserting: 0.18
+        case .completed: 0.25
+        case .idle: 0.24
+        default: 0.22
+        }
+    }
+
+    func toward(_ end: Self, progress t: CGFloat) -> Self {
+        if t <= 0 { return self }
+        if t >= 1 { return end }
+        func ease(_ x: CGFloat) -> CGFloat {
+            let v = min(1, max(0, x))
+            return v * v * (3 - 2 * v)
+        }
+        func mix(_ a: CGFloat, _ b: CGFloat, _ fraction: CGFloat) -> CGFloat {
+            a + (b - a) * fraction
+        }
+        let closing = end.content == 0
+        let travel = ease(t)
+        // A small damped overshoot on width only. Keep the light point round.
+        let spring = closing ? ease(t / 0.82) : 1 - exp(-6 * t) * (cos(6 * t) + sin(6 * t))
+        let changingWave = abs(wave - end.wave) > 0.01
+        let shift = changingWave && end.wave == 0 ? ease((t - 0.38) / 0.44) : travel
+        return Self(width: mix(width, end.width, spring),
+                    height: mix(height, end.height, closing ? ease(t / 0.82) : ease(t / 0.55)),
+                    wave: mix(wave, end.wave, ease(t / 0.8)),
+                    iconX: mix(iconX, end.iconX, shift),
+                    content: mix(content, end.content, closing ? ease(t / 0.5) : ease(t / 0.65)),
+                    label: mix(label, end.label, end.label == 0 ? ease(t / 0.35) : (changingWave ? ease((t - 0.58) / 0.42) : shift)),
+                    sweep: closing ? 1 : t,
+                    opacity: mix(opacity, end.opacity, closing ? ease((t - 0.8) / 0.2) : ease(t / 0.15)))
+    }
+}
+
+struct VoiceCapsule: View {
+    @ObservedObject var hud: VoiceOverlayController
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    private var tint: Color {
+        switch hud.state {
+        case .recognizing: Color(red: 0.41, green: 0.83, blue: 1)
+        case .processing: Color(red: 0.64, green: 0.53, blue: 1)
+        case .inserting: .cyan
+        case .completed: .mint
+        case .cancelled: Color(red: 1, green: 0.33, blue: 0.32)
+        case .noSpeech: .orange
+        default: .white
+        }
+    }
+
+    var body: some View {
+        let pose = hud.pose ?? CapsulePose.target(hud.state, title: hud.title)
+        let level = reduced || hud.state != .recording ? 0 : min(1, hud.levels.last ?? 0)
+        let target = CapsulePose.target(hud.state, title: hud.title)
+        let matrix = hud.state == .recording ? DotMatrixState.connecting : hud.indicator
+        ZStack {
+            Capsule().fill(.black)
+            if !reduced && pose.sweep < 1 {
+                LinearGradient(colors: [.clear, .cyan.opacity(0.055), .white.opacity(0.14), .clear],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 46, height: 60)
+                    .rotationEffect(.degrees(22))
+                    .offset(x: (pose.width + 76) * (pose.sweep - 0.5))
+            }
+            if pose.wave < 1 {
+                DotMatrix(matrix, size: 18)
+                    .offset(x: pose.iconX)
+                    .opacity((1 - min(1, pose.wave * 3)) * pose.content)
+            }
+            if pose.wave > 0 && (pose.wave < 1 || hud.state != .recording) {
+                particles(pose).opacity(pose.content)
+            }
+            if hud.state != .recording && !hud.title.isEmpty {
+                HStack(alignment: .center, spacing: 5) {
+                    Color.clear.frame(width: 18, height: 24)
+                    StatusLabel(text: hud.title).id(hud.title)
+                        .transition(.opacity.combined(with: .offset(x: 6)))
+                }
+                .animation(reduced ? nil : .easeOut(duration: 0.14), value: hud.title)
+                .frame(width: max(18, target.width - 26))
+                .offset(x: pose.iconX - target.iconX + 6 * (1 - pose.label))
+                .opacity(pose.label * pose.content)
+            }
+            Circle().fill(.white).frame(width: 5, height: 5).opacity(1 - pose.content)
+        }
+        .foregroundStyle(.white)
+        .frame(width: pose.width, height: pose.height)
+        .clipShape(Capsule())
+        .overlay {
+            Capsule().strokeBorder(
+                LinearGradient(colors: [tint.opacity(0.55 + level * 0.4), tint.opacity(0.12),
+                                        tint.opacity(0.4 + level * 0.4)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 0.8)
+                .shadow(color: tint.opacity(0.28 + level * 0.35), radius: 2)
+                .clipShape(Capsule())
+                .animation(reduced ? nil : .easeOut(duration: 0.15), value: tint)
+        }
+        .opacity(pose.opacity)
+        .allowsHitTesting(false)
+    }
+
+    // Split ten waveform bars into five pairs. Each pair converges into
+    // one matrix column, then the live dot animation takes over.
+    private func particles(_ pose: CapsulePose) -> some View {
+        let heights = hud.levels.indices.map { hud.waveformHeight(at: $0) }
+        return Canvas { context, size in
+            let w = pose.wave
+            for i in heights.indices {
+                let x = size.width / 2 + pose.iconX + (CGFloat(i) - 4.5) * RecordingLayout.barWidth * 2 * w
+                    + CGFloat(i / 2 - 2) * 3.6 * (1 - w)
+                let h = 2 + (heights[i] - 2) * w
+                let rect = CGRect(x: x - RecordingLayout.barWidth / 2, y: (size.height - h) / 2,
+                                  width: RecordingLayout.barWidth, height: h)
+                context.opacity = min(1, w * 2)
+                context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(.white))
+                for row in (i.isMultiple(of: 2) ? [-2, -1] : [1, 2]) {
+                    let y = size.height / 2 + CGFloat(row) * 3.6 * (1 - w)
+                    context.opacity = 0.8 * sin(.pi * w)
+                    context.fill(Path(ellipseIn: CGRect(x: x - 1.15, y: y - 1.15, width: 2.3, height: 2.3)),
+                                 with: .color(.white))
+                }
+            }
+        }
+    }
+}

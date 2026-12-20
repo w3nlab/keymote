@@ -19,7 +19,22 @@ final class VoiceSessionController {
     private var target: (any VoiceDestination)?
     private var processor: (any VoiceTextProcessor)?
     private(set) var session: VoiceSession?
-    private let destination: (VoiceConfiguration) -> any VoiceDestination
+    private let customDestination: ((VoiceConfiguration) -> any VoiceDestination)?
+    var shortcutAudioOptions: (() -> AdvancedVoice?)?
+    private var keyWarmup: VoiceTranscriptionService.Warmup?
+    private var warmupExpiry: Task<Void, Never>?
+
+    private func prepareKeyInput(_ pressed: Bool) {
+        warmupExpiry?.cancel()
+        keyWarmup = nil
+        guard pressed, !active, primed == nil, customRecognizer == nil,
+              let options = shortcutAudioOptions?() else { return }
+        keyWarmup = VoiceTranscriptionService.prewarm(options)
+        warmupExpiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.keyWarmup = nil
+        }
+    }
     private let makeProcessor: (CloudProvider, CloudProviderConfiguration) -> any VoiceTextProcessor
     private let customRecognizer: ((AppConfiguration) -> any SpeechRecognizer)?
     private func makeRecognizer(_ config: AppConfiguration, warmup: VoiceTranscriptionService.Warmup? = nil) -> any SpeechRecognizer {
@@ -30,6 +45,7 @@ final class VoiceSessionController {
     private var primed: (audio: any SpeechRecognizer, task: Task<Void, Error>, input: any VoiceDestination, configuration: AppConfiguration)?
     private var finishPending = false
     private var began = Date()
+    private var captureRequested: ContinuousClock.Instant?
     private var started = Date()
     private var processingStart = Date()
     private var sample = VoiceSample()
@@ -74,14 +90,17 @@ final class VoiceSessionController {
 
     init(hud: VoiceOverlayController = VoiceOverlayController(),
          makeRecognizer: ((AppConfiguration) -> any SpeechRecognizer)? = nil,
-         destination: @escaping (VoiceConfiguration) -> any VoiceDestination = { VoiceTarget(settings: $0) },
+         destination: ((VoiceConfiguration) -> any VoiceDestination)? = nil,
          processor: @escaping (CloudProvider, CloudProviderConfiguration) -> any VoiceTextProcessor = {
              CloudTextProcessor(provider: $0, configuration: $1)
          }) {
         self.hud = hud
-        self.destination = destination
+        self.customDestination = destination
         self.makeProcessor = processor
         self.customRecognizer = makeRecognizer
+        keyboard.prepareInput = { [weak self] pressed in
+            Task { @MainActor in self?.prepareKeyInput(pressed) }
+        }
         keyboard.send = { [weak self] intent in
             Task { @MainActor in self?.onIntent?(intent) }
         }
@@ -138,7 +157,7 @@ final class VoiceSessionController {
         guard let settings = configuration.smartVoice,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
               configuration.cloudProviders?[configuration.cloudTranscriptionProvider ?? .openAI]?.isReadyForTranscription == true else { return }
-        let input = destination(settings)
+        let input = customDestination?(settings) ?? VoiceTarget(settings: settings)
         guard !input.secure else { return }
         hud.pin(input.screen)
         let audio = makeRecognizer(scoped(configuration,input))
@@ -146,6 +165,7 @@ final class VoiceSessionController {
     }
 
     func clearIndicator() {
+        prepareKeyInput(false)
         primed?.task.cancel()
         primed?.audio.cancel()
         primed = nil
@@ -158,11 +178,30 @@ final class VoiceSessionController {
             if mode == .edit && keyboard.canFollowUp { followUp(); return }
             guard !active, let settings = configuration.smartVoice, settings.enabled else { return }
             if let primed, primed.configuration != configuration { clearIndicator() }
-            let warmup = customRecognizer == nil && primed == nil && !remote
-                ? VoiceTranscriptionService.prewarm(settings.preferences) : nil
+            let requestTime = ContinuousClock.now
+            captureRequested = remote ? nil : requestTime
+            let warmup: VoiceTranscriptionService.Warmup?
+            if customRecognizer == nil && primed == nil && !remote {
+                warmup = keyWarmup?.options == settings.preferences
+                    ? keyWarmup : VoiceTranscriptionService.prewarm(settings.preferences)
+            } else { warmup = nil }
+            prepareKeyInput(false)
             if primed == nil { prepareIndicator(configuration) }
             stopObservation?()
-            let input = primed?.input ?? destination(settings)
+            let provider = configuration.cloudTranscriptionProvider ?? .openAI
+            let asrReady = provider.supportsTranscription && configuration.cloudProviders?[provider]?.isReadyForTranscription == true
+            let canBrowse = mode == .edit && settings.preferences.assistant && settings.preferences.search
+            let configuredText = configuration.cloudProviders?[settings.textProvider]
+            let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
+            let needsText = ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canBrowse)
+            let input = primed?.input ?? customDestination?(settings) ?? VoiceTarget(settings: settings) {
+                // Start before site, selection and surrounding text lookups. Edits
+                // still wait for selection validation when assistant mode is off.
+                guard asrReady, !needsText || textReady,
+                      mode != .translate || settings.languages.first?.isEmpty == false,
+                      mode != .edit || settings.preferences.assistant else { return }
+                warmup?.beginCapture()
+            }
             let config = scoped(configuration,input)
             if mode == .edit && settings.preferences.assistant {
                 assistantConfig = config
@@ -174,8 +213,10 @@ final class VoiceSessionController {
             let bundle = (input as? VoiceTarget)?.bundle.lowercased()
             sample.category = bundle == "com.superlogical.rex" ? "rex" : bundle == "io.appmakes.otty" ? "otty" : "field"
             route = String(current.id.uuidString.prefix(8)) + " " + mode.rawValue + " " + sample.category
+            trace("focus \(Int((ContinuousClock.now - requestTime) / .milliseconds(1))) ms")
             session = current
             keyboard.active = true
+            keyboard.translating = mode == .translate
             hud.mode = mode
             fromRemote = remote
             finishPending = false
@@ -190,19 +231,14 @@ final class VoiceSessionController {
             if mode == .translate && current.language.isEmpty {
                 fail(message("请添加翻译语言","Add a language first")); return
             }
-            let provider = configuration.cloudTranscriptionProvider ?? .openAI
-            guard provider.supportsTranscription, configuration.cloudProviders?[provider]?.isReadyForTranscription == true else {
+            guard asrReady else {
                 fail(message("请在云端模型中配置识别服务","Configure transcription in Cloud models")); return
             }
             let asr = configuration.cloudProviders?[provider]?.transcriptionModel ?? ""
             models = provider.rawValue + "/" + asr
             trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
-            let canBrowse = mode == .edit && settings.preferences.assistant && settings.preferences.search
-            let configuredText = configuration.cloudProviders?[settings.textProvider]
-            let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
-            if ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canBrowse) {
-                guard let cloud = configuration.cloudProviders?[settings.textProvider], cloud.isEnabled,
-                      cloud.encryptedAPIKey != nil, !cloud.textModel.isEmpty else {
+            if needsText {
+                guard textReady, let cloud = configuredText else {
                     fail(message("请在云端模型中配置文本服务","Configure a text model in Cloud models")); return
                 }
                 let prefix = models + " · " + settings.textProvider.rawValue + "/"
@@ -231,6 +267,7 @@ final class VoiceSessionController {
                     if let pending { try await pending.task.value }
                     else { try await audio.start() }
                     guard session?.id == current.id else { audio.cancel(); return }
+                    trace("captureReady \(Int((ContinuousClock.now - requestTime) / .milliseconds(1))) ms")
                     recording()
                     if finishPending { finish() }
                 } catch {
@@ -285,6 +322,10 @@ final class VoiceSessionController {
     private func finish() {
         guard let recognizer, let id = session?.id else { return }
         expireRecording?.cancel()
+        if let requested = captureRequested, let first = (recognizer as? VoiceTranscriptionService)?.firstBufferTime {
+            trace("firstBuffer \(Int((first - requested) / .milliseconds(1))) ms")
+        }
+        captureRequested = nil
         hud.retry = nil
         if sample.recording == 0 { sample.recording = Int(Date().timeIntervalSince(started)*1000) }
         began = Date(); processingStart = began
@@ -467,6 +508,7 @@ final class VoiceSessionController {
               let current = session, current.state == .preview else { return }
         conversation = AssistantContext(question: question, answer: answer, prior: conversation)
         hud.answer = nil; hud.insertDraft = nil; hud.asking = true
+        captureRequested = .now
         original = nil; audioData = nil; finishPending = false
         sample = VoiceSample(category:sample.category)
         started = Date(); processingStart = started

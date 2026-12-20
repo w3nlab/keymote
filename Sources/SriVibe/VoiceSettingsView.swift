@@ -1,12 +1,53 @@
 import SwiftUI
 import SriVibeCore
 
+// Keep the original native names used by saved sessions and translation prompts.
+// Localized menu labels never become part of the prompt.
+struct TranslationPreset {
+    let native: String
+    let chinese: String
+    let english: String
+
+    static let all: [Self] = {
+        let zh = Locale(identifier: "zh-Hans")
+        let en = Locale(identifier: "en")
+        let codes = "en ja ko ar fr de es pt it ru hi th vi id ms tr fa he nl pl sv da fi nb el cs hu ro uk bn ur ta fil sw ca sk bg hr sr sl lt lv et is ga km lo my ne pa te gu ml mr kn si am az ka hy uz kk".split(separator: " ")
+        var items = codes.compactMap { code -> Self? in
+            let id = String(code)
+            guard let native = Locale(identifier: id).localizedString(forLanguageCode: id),
+                  let chinese = zh.localizedString(forLanguageCode: id),
+                  let english = en.localizedString(forLanguageCode: id) else { return nil }
+            return Self(native: native, chinese: chinese, english: english)
+        }
+        items.insert(contentsOf: [
+            Self(native: "简体中文", chinese: "简体中文", english: "Simplified Chinese"),
+            Self(native: "繁體中文", chinese: "繁体中文", english: "Traditional Chinese")
+        ], at: 0)
+        return items
+    }()
+
+    func label(_ language: AppLanguage) -> String {
+        let name = language.resolved() == .chinese ? chinese : english
+        return name == native ? name : "\(name) · \(native)"
+    }
+
+    func matches(_ names: [String]) -> Bool {
+        names.contains { name in
+            let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [native, chinese, english].contains { $0.caseInsensitiveCompare(value) == .orderedSame }
+        }
+    }
+
+    static func available(excluding names: [String]) -> [Self] {
+        all.filter { !$0.matches(names) }
+    }
+}
+
 struct VoiceSettingsView: View {
     @ObservedObject var model: AppModel
     let showCloud: () -> Void
     let showPermissions: () -> Void
     @State private var panel: Panel?
-    @State private var newLanguage = ""
     private var options: Binding<VoiceConfiguration> { $model.voiceOptions }
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private func modelName(_ provider: CloudProvider, text: Bool) -> String {
@@ -141,7 +182,8 @@ struct VoiceSettingsView: View {
                 SettingsSwitch(title: l("全局键盘快捷键", "Global shortcuts"), isOn: options.keyboard)
                 if model.voiceOptions.keyboard {
                     keyRow(l("普通输入或结束","Dictate or finish"), ["Fn"])
-                    keyRow(l("翻译","Translate"), ["Fn", l("左 Shift","Left Shift")])
+                    keyRow(l("翻译","Translate"), ["Fn", l("左 Shift","Left Shift")],
+                           detail: l("按住 Fn，再点按左 Shift 循环切换目标语言。", "Keep holding Fn and tap Left Shift again to cycle through languages."))
                     keyRow(l("修改选中文字","Edit selection"), ["Fn", "Space"])
                     keyRow(l("取消","Cancel"), ["Esc"])
                     if !model.shortcutReady {
@@ -167,8 +209,8 @@ struct VoiceSettingsView: View {
         }
     }
 
-    private func keyRow(_ title: String, _ keys: [String]) -> some View {
-        SettingsRow(title: title) {
+    private func keyRow(_ title: String, _ keys: [String], detail: String? = nil) -> some View {
+        SettingsRow(title: title, detail: detail) {
             HStack(spacing: 5) {
                 ForEach(keys, id: \.self) { key in
                     Text(key).font(.system(size: 12, weight: .medium))
@@ -219,8 +261,24 @@ struct VoiceSettingsView: View {
     }
 
     private var languages: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(l("第一项是默认翻译语言，可拖动或使用箭头排序。", "The first language is the default. Drag or use the arrows to reorder.")).settingsNote()
+        let choices = TranslationPreset.available(excluding: model.voiceOptions.languages)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(l("第一项是默认翻译语言，可拖动或使用箭头排序。", "The first language is the default. Drag or use the arrows to reorder.")).settingsNote()
+                Spacer()
+                Menu {
+                    ForEach(choices, id: \.native) { item in
+                        Button(item.label(model.language)) {
+                            guard !item.matches(model.voiceOptions.languages) else { return }
+                            model.voiceOptions.languages.append(item.native)
+                        }
+                    }
+                } label: {
+                    Label(choices.isEmpty ? l("已全部添加", "All added") : l("添加语言", "Add language"), systemImage: "plus")
+                }
+                .fixedSize()
+                .disabled(choices.isEmpty)
+            }
             ForEach(model.voiceOptions.languages, id: \.self) { name in
                 HStack {
                     Text(name)
@@ -238,16 +296,7 @@ struct VoiceSettingsView: View {
                     return true
                 }
             }
-            HStack {
-                TextField(l("语言名称","Language name"), text: $newLanguage).textFieldStyle(.plain).padding(.horizontal, 9).frame(height: 30).fieldBorder()
-                Button(l("添加","Add")) {
-                    let value = newLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !value.isEmpty && !model.voiceOptions.languages.contains(value) {
-                        model.voiceOptions.languages.append(value)
-                        newLanguage = ""
-                    }
-                }
-            }
+
         }
     }
 

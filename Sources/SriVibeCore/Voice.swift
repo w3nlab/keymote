@@ -115,21 +115,39 @@ public struct VoiceSession: Sendable {
 /// Fn is a modifier. Dispatch a lone Fn on release only after excluding chords.
 public struct VoiceShortcut {
     public private(set) var held = false
-    private var consumed = false
+    private enum Chord { case none, shiftDown, shiftUp, other }
+    private var current = Chord.none
     public init() {}
     public mutating func fn(down: Bool, leftShift: Bool, blocked: Bool) -> VoiceMode? {
         guard down != held else { return nil }
         held = down
         if down {
-            consumed = blocked || leftShift
-            return leftShift && !blocked ? .translate : nil
+            current = blocked ? .other : (leftShift ? .shiftDown : .none)
+            return current == .shiftDown ? .translate : nil
         }
-        return consumed || blocked ? nil : .dictate
+        defer { current = .none }
+        return current == .none && !blocked ? .dictate : nil
     }
     public mutating func chord(_ mode: VoiceMode?) -> VoiceMode? {
-        guard held, !consumed else { return nil }
-        consumed = true
-        return mode
+        guard held else { return nil }
+        let first = current == .none
+        current = first && mode == .translate ? .shiftDown : .other
+        return first ? mode : nil
+    }
+
+    // Only a release followed by a new press can advance the language.
+    // Remember the chord even before the asynchronous session has started.
+    public mutating func leftShift(down: Bool, blocked: Bool) -> VoiceIntent? {
+        guard held else { return nil }
+        if blocked { current = .other; return nil }
+        switch (current, down) {
+        case (.none, true): current = .shiftDown; return .start(.translate)
+        case (.shiftDown, false): current = .shiftUp
+        case (.shiftUp, true): current = .shiftDown; return .nextLanguage
+        case (.none, false): current = .other
+        default: break
+        }
+        return nil
     }
 }
 
