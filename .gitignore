@@ -1,3 +1,22 @@
+# Build and release output
 .build/
+build/
 dist/
+DerivedData/
+*.xcarchive/
+*.xcresult/
+
+# Generated SwiftPM workspace and local IDE state
+**/.swiftpm/xcode/package.xcworkspace/
+xcuserdata/
+.vscode/
+
+# Local tools and macOS metadata
+.codegraph
+.omo/
 .DS_Store
+
+# Local environment
+.env
+.env.*
+!.env.example

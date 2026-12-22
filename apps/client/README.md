@@ -1,0 +1,367 @@
+# Keymote
+
+Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi MIRC
+(VID/PID `2717:32B8`) to keyboard and system actions.
+
+## Features
+
+- Configurable tap and long-press actions for the directional clickpad, Back,
+  TV, Play/Pause, Mute, volume, and Siri buttons.
+- Interactive Apple and MIRC layouts for selecting and editing buttons.
+- Independent mappings per remote model, with app-specific inheritance within
+  each model. Existing Apple mappings are migrated without replacing user choices.
+- App-specific profiles for Terminal, Ghostty, Otty, Rex, Kitty, Chrome, Edge, and
+  ChatGPT, plus a default profile. Profiles can inherit an action from the
+  default profile.
+- Create named profiles with the **+** button beneath the profile list. Choose
+  an existing profile to copy its effective mappings for every remote model;
+  the copy is independent of future source changes. Optionally link an app for
+  automatic switching, or link one later from the profile header. A custom app
+  profile takes priority over its built-in profile.
+- Delete the selected profile with **−** after confirmation. Default cannot be
+  deleted. Deleted profiles stay removed after restarting; deleting a custom
+  app profile restores its built-in profile, or Default when none is available.
+- Volume buttons switch tabs in supported profiles; long-press continues to
+  adjust system volume. The default profile keeps normal system-volume control.
+- TV can open a user-selected application. Long-press TV opens the macOS
+  application switcher; use Left/Right to select, Centre to confirm, or Back
+  to cancel.
+- Chinese and English interfaces, light/dark/system appearance options, and a
+  Dock visibility setting.
+- Optional cloud voice input using the selected microphone with OpenAI or OpenRouter.
+  Provider credentials are encrypted in local configuration.
+
+Under **Device → Language**, Follow System uses the first supported macOS
+language (Simplified Chinese for Chinese, otherwise English with English as
+the fallback). Existing language selections are preserved. Changing the UI
+language leaves speech recognition and translation preferences unchanged.
+
+## Smart voice input
+
+Configure your transcription provider in **Cloud models**, then turn on smart
+voice input in **Voice**. The keyboard works without a paired remote. Allow
+microphone, input monitoring and accessibility access. All modes send finished
+recordings to the selected cloud service and require a network connection.
+When voice input is configured, enabled and authorized, Keymote configures
+one stopped audio engine in advance. Each session installs a fresh input tap
+and buffer. Stopping removes the tap and stops the engine before reuse.
+Changes to the audio route or processing settings invalidate reuse.
+Pressing Fn prepares the device without starting a recording. For dictation, releasing Fn confirms the shortcut. Once the secure
+field and provider checks pass, capture can start while Keymote reads context.
+Recording follows the system input by default. You can pin a microphone in
+Voice settings. If unavailable at startup, the system input is used instead.
+After manual stop, continuous near-silence longer than five seconds is
+shortened locally before upload to one second between phrases or 0.3 seconds
+at either end. Pauses of five seconds or less remain intact.
+
+Voice stays off by default. Upgrading from on-device recognition turns voice
+off until you explicitly enable cloud input.
+
+| Operation | Mac | Apple Siri Remote A2854 |
+| --- | --- | --- |
+| Dictate | Fn | Tap Siri |
+| Translate | Fn + Left Shift | Hold Siri, then release |
+| Edit selected text | Fn + Space | Double tap Siri |
+| Finish | Fn | Tap Siri |
+| Cancel | Esc | Back |
+| Choose translation language | Hold Fn and tap Left Shift again, or use arrows | Directional pad |
+
+In **Voice → Translation languages**, choose **Add language** and select a preset.
+Drag languages to reorder them. Each translation starts with the first language. Keep Fn
+held and tap Left Shift again to advance, wrapping back to the first language.
+Release Fn to keep recording, then tap Fn alone to finish. Both inputs
+control the same recording. If macOS or another app handles Fn, disable its
+conflicting shortcut. Some external keyboards handle Fn internally. Custom Siri
+bindings take precedence unless you enable the override. Xiaomi continues using
+its existing bindings.
+
+In **Cloud models**, enable the providers you need, enter your own keys, select
+models from each provider’s menus and save. Existing saved IDs remain available
+even when absent from the presets. **Test speech** generates a fixed English sentence locally
+with macOS and sends that synthetic WAV to the chosen speech service. **Test
+text** sends a short fixed prompt. Each check saves the current card and displays
+the response there. No microphone or input context is used. For OpenAI, the
+suggested recording model is
+`gpt-transcribe`. In **Voice**, select recognition and text services independently.
+Cloud recognition sends audio and may include dictionary terms. AI polishing,
+translation and editing send the transcript, scene, cloud-approved terms and, for
+editing, the selected text. With a selection, surrounding text stays local.
+Dictate a replacement directly or use Edit to describe the change. If a response
+appears to include surrounding text and the replacement cannot be isolated,
+Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
+
+AI polishing turns rambling dictation into clear written prose while preserving
+questions, constraints and uncertainty. Chat stays conversational, email uses
+professional language and developer tools favor compact technical wording.
+Explicit tone and verbatim requests take priority. This uses the existing model call.
+
+Smart formatting is under Voice → Languages and models. Automatic follows the
+destination, Markdown prefers structured markup, and Plain text uses paragraphs
+and simple numbering. A spoken layout cue for supplied text takes priority.
+For example, dictate “以下内容整理成有序列表：第一点，写测试；第二点，代码审核。”
+to insert a numbered list. A request addressed to a recipient, such as asking
+Codex to produce a Markdown report, stays in the prompt. Formatting shares the
+existing text-model request. Turning off AI polishing bypasses it for dictation.
+Markdown is inserted as text and rendering depends on the receiving app.
+
+When a cloud upload fails, the capsule shows the reason above the controls.
+Retry within two minutes using the circular arrow, Return or the remote
+center button. Keymote keeps only a temporary in-memory retry copy of the failed
+recording until dismissal, timeout or successful recognition. A failed text
+request can be retried using the transcript. If insertion cannot be verified,
+check the destination before copying the result. No automatic repeat paste is
+performed.
+
+In the ChatGPT desktop app, Keymote rechecks the original field and selection,
+then sends one Command-V without Return. It waits for the editor to publish the
+change and restores the previous clipboard unless another copy replaced it.
+If ChatGPT is in the background, Keymote waits for you to return before pasting.
+
+In supported terminal apps including Rex, dictation and translation can paste a
+single line into the same focused terminal without pressing Return. Keymote
+checks the foreground process, window and available focus information. Terminal
+scrollback is excluded. “Paste sent” confirms the shortcut was dispatched.
+Terminals may not expose individual panes, cursor movement or password prompts.
+Avoid switching panes during processing. Keymote can paste raw multiline Markdown
+into a recognized foreground TUI (Codex, Claude, OpenCode, Gemini or Aider).
+Rex requires a local session with bracketed paste enabled. Otty, Terminal and
+iTerm2 require a matching local foreground process on the selected TTY. macOS
+may ask for Automation permission to read the session identifier or TTY.
+Keymote checks the same pane and process again before sending one Command-V,
+without sending Return. If the check fails, the program is unknown, or control
+characters other than line breaks are present, the result stays available for
+review and copying.
+
+If you switch apps, Keymote can write directly to the original accessible field
+without activating its window or using the clipboard. This requires the same
+window, document, field, selection and surrounding context. Unsupported fields
+and terminals wait up to two minutes for the original application to return.
+Fn or Siri during this wait opens the result for manual copying and stops
+automatic delivery. Esc or Back cancels it. Return to the original app to
+retry the destination checks. Even single-line delayed terminal pastes require
+the original supported TUI session and process. Changed targets, closed apps,
+timeouts and unconfirmed writes fall back to review. With history enabled,
+the pending result and final status share one entry in **Voice → History**.
+
+When you start dictation or translation outside an editable field, the result
+opens above the Dock. Moving focus later does not redirect the text. Press
+Return, tap Siri or click Copy to copy it. Esc, Back or Close dismiss the result
+without changing the clipboard. Editing requires an editable selection. Assistant is enabled by default for selection questions and drafting without a selection.
+
+**Voice → Voice history** keeps the latest 100 completed results by default.
+The encrypted file is stored in Application Support/Keymote on this Mac using
+a dedicated Keychain key. Entries include time, mode, target language for
+translations, models, delivery status and final text. Original transcripts and audio are saved by default while history is enabled.
+Both can be turned off separately. Audio expires after seven days or 16 MiB. Exported
+WAV files are ordinary audio files. History revisions are previews until saved.
+You can copy or delete an entry, clear all entries, or stop saving new results.
+Closing a result does not delete its saved entry.
+
+**Voice → Personal dictionary** stores terms in a separate local encrypted file.
+New terms stay local until approved for cloud use. Existing terms retain prior
+permissions. Local correction learning covers all supported apps by default and can be limited to selected apps. Only verified dictations in supported fields qualify, for up to 30
+seconds. Suggestions require review. No terminal observation or sync is used.
+
+**Local noise suppression and voice detection** is on by default under Voice → Input, learning and statistics.
+Apple Voice Processing handles echo cancellation, noise suppression and automatic gain during capture.
+Unsupported setups fall back to standard capture. The level test reports which path was used.
+Before upload, Sound Analysis checks the recording locally for speech and whispers. Background-only
+detections skip the cloud request. Short recordings under 0.5 seconds, uncertain results and unavailable
+classifiers pass through. This is not speaker separation. Music with vocals or nearby conversations may
+still be transcribed. Saved audio uses the same signal as the upload.
+
+**Input, learning and statistics** includes microphone selection, an offline
+level test, sound and attenuation options, additional key/mouse bindings,
+quality presets and local metrics. Automatic quality, recording sounds, volume reduction, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
+Auto uses the configured enhanced model for edits, translations and dictations
+of at least 120 characters. **Assistant and search** offers a separate question
+and draft workflow. Press Fn + Space or double tap Siri, then finish with Fn or
+a Siri tap. "Google search SwiftUI" opens Google. "Search GitHub for SwiftUI"
+lists public repositories. Ask a current question for an OpenAI web answer with
+clickable sources and a retrieval time. Explicit browser commands use only a
+local list of HTTPS sites. No generated text can launch a command. Choose Google
+or Bing for generic browser searches. With the answer card open press Fn, Fn + Space or
+Remote Right to follow up in the same conversation. Copy keeps the card open.
+Esc or Back during a follow-up restores the last successful answer. To start
+a fresh voice conversation, close the answer card with Esc or Back, then use
+Fn + Space. The manual assistant has a separate conversation.
+
+**Local commands.** Say “Open Telegram”, “Open Downloads”, “Set volume to 30%”,
+“Mute”, “Unmute”, or “Next tab” in the assistant. Chinese commands also work.
+Voice still uses cloud transcription. These actions run locally without a
+text model or web search. With editable text selected, choose Run or Edit.
+The manual assistant accepts app, folder and audio commands with no pasted material.
+
+**Page summaries.** Start a fresh assistant session in a browser and say
+“Summarize this page”. Keymote uses Accessibility to read up to 8,000 characters
+of static web text and sends them to the configured text model. It does not
+record the screen or run a web search for this summary. If the page cannot
+be read, select the relevant text and ask “Summarize the selection”.
+See the [command guide](docs/assistant-system-actions-plan-zh.md).
+
+Web search uses the configured OpenAI text model and API key. Supported models
+can decide to search during ordinary OpenAI questions. Live lookups can incur
+tool and token fees. Other text providers handle ordinary answers and drafting.
+Reformatting, summarizing or translating an existing answer uses the selected
+text model without search. Web requests can include the current question,
+relevant selected material, dates and locations, and bounded conversation
+excerpts. Keymote retains up to six recent turns, an extractive summary, the
+original task and the current draft in memory until the conversation closes.
+Follow-ups do not recapture the active selection. The web request omits the dictionary, cursor context
+and saved history. Avoid requesting online analysis of confidential material.
+Disable Assistant web search to turn off search and browser commands. Regular
+Fn dictation never opens a browser or uses a search tool.
+See the [advanced voice validation report](docs/advanced-voice-results-zh.md).
+
+In **Voice → App writing styles**, common installed apps are listed automatically.
+Rex, Otty, Codex and Cursor default to AI Coding. Browsers keep site detection.
+Search for an app to change its style or tone, reset an override or add other apps.
+Changes to writing style do not grant terminal access.
+The floating indicator follows the recording, transcription and processing
+stages. Dictate naturally, or explicitly ask for a formatted email without a
+signature. For editing, select editable text first and describe the change.
+If the destination cannot be verified, the preview lets you copy the result
+(Return or remote center), retry where available, or dismiss. Keymote does not send the resulting message. Smart voice commits
+only the final result.
+
+See [voice acceptance checks](docs/voice-acceptance.md) for verification steps.
+
+## Roadmap
+
+See the [Phase 1 completed summary](docs/phase-1-completed.md) for the shipped
+feature set and current boundaries.
+
+The [Phase 2 development plan](docs/phase-2-development-plan.md) tracks broader
+work including custom shortcut actions with conflict handling and signed
+application updates. Named app profiles are now available.
+
+The [assistant roadmap](docs/assistant-roadmap-zh.md) outlines six proposed
+features beyond [multi-turn conversations](docs/assistant-conversation-results-zh.md).
+The [Skydive and Freefall research notes](docs/skydive-freefall-research-zh.md)
+record options for desktop control. Continuous screen capture and visual automation remain on hold.
+
+## Run and build
+
+Run the commands below from `apps/client/`. See the [monorepo guide](../../README.md) for root-level commands.
+
+```sh
+swift run Keymote
+./scripts/build-app.sh
+open dist/Keymote.app
+```
+
+Keymote requests Input Monitoring permission to receive paired remote HID
+events and Accessibility permission to send configured keyboard actions. Pair
+the remote in System Settings before opening Keymote.
+
+### Capture touchpad HID data
+
+Run `swift run Keymote --diagnose-touchpad`, then open **Diagnostics**, perform
+each touchpad gesture, and copy the trace. This mode exclusively opens the
+remote's matching HID interfaces and records the digitizer (usage page `0x0D`)
+interface's raw input reports, including their report ID and bytes. It does not
+inject configured actions. The trace is for mapping a physical remote before
+adding a gesture handler or event suppression rule.
+
+`build-app.sh` prefers the first local Apple Development identity so macOS
+privacy grants stay stable across local rebuilds. Set
+`KEYMOTE_SIGNING_IDENTITY` to choose one explicitly. The legacy
+`SRI_VIBE_SIGNING_IDENTITY` name remains supported for existing local setups.
+
+To launch automatically after logging in to macOS, move `dist/Keymote.app` to
+Applications, open it there, and enable **Device → Application → Launch at login**.
+The switch reflects the macOS login-item registration rather than a saved app
+preference. If approval is required, use **Open Login Items…** to allow Keymote
+in System Settings. Turning the switch off unregisters the login item.
+
+## Diagnose remote input
+
+For safe hardware calibration, run:
+
+```sh
+open dist/Keymote.app --args --diagnose-input
+```
+
+Diagnostic mode logs recognized button presses and never sends actions to
+another app.
+
+### Xiaomi MIRC setup
+
+Select the connected MIRC in **Device**, then open **Mappings**. Its schematic
+layout includes direction/OK, Back, Home, Menu, volume, voice, power and TV keys.
+All thirteen buttons have built-in assignments verified on physical hardware
+(firmware 2671). To recalibrate, choose a button and click **Learn key**, then
+briefly press and release the physical button within 15 seconds.
+Learned assignments override built-in codes and persist across restarts
+and are shared by MIRC devices of this model. Relearning a code replaces its
+previous button assignment. Buttons without Bluetooth keyboard reports cannot
+be learned; vendor audio reports are recorded only in diagnostic mode.
+
+Direction/OK/Back and volume taps have navigation/system-volume defaults; the
+voice key uses existing Mac-microphone transcription when enabled. Other keys,
+double taps and holds start with no action. MIRC profiles inherit tap mappings
+from the MIRC Default profile. Apple profiles and mappings remain separate.
+Voice input does not capture the MIRC's built-in microphone.
+
+Button timing defaults to a 400 ms hold threshold and a 200 ms double-tap
+window. Buttons with no resolved double-tap action fire a single tap immediately
+on release; mapped double taps wait for the second press. Gesture deadlines are
+checked every 16 ms, including during UI tracking. Existing 600/300 ms defaults
+upgrade once; other custom timing values are preserved.
+
+Only the selected remote is opened for input. Where macOS denies exclusive
+access to the MIRC keyboard interface, Keymote reads raw reports and temporarily
+suppresses native keyboard output on that specific device service using
+[Apple's UserKeyMapping API](https://developer.apple.com/library/archive/technotes/tn2450/).
+Other keyboards are unaffected. Previous service mappings are restored on device
+switch, disconnect or normal exit. If Keymote is forcibly terminated, reopen it
+to restore the saved mapping, or disconnect the remote. Changes subsequently
+made by another app are preserved. If device isolation cannot be established,
+Keymote reports the error and does not execute MIRC mappings.
+
+`--diagnose-input` now records selected-device HID values and raw reports,
+including unrecognized MIRC codes, while sending no configured actions. Raw
+capture is bounded; use **Reconnect** to start another capture. Use short presses
+first to identify the keys, then verify double taps, holds and reconnect behavior.
+
+Verified MIRC report 1 keyboard usages (page `0x07`), captured 2026-10-15:
+
+| Button | Usage | Button | Usage |
+| --- | --- | --- | --- |
+| Up | `0x52` | Down | `0x51` |
+| Left | `0x50` | Right | `0x4F` |
+| OK | `0x28` | Back | `0xF1` |
+| Home | `0x4A` | Menu | `0x65` |
+| Volume + | `0x80` | Volume − | `0x81` |
+| Voice | `0x3E` | Power | `0x66` |
+| TV | `0x35` | | |
+
+Reports contain three 16-bit little-endian array entries; the captured device
+places the code in the second entry. An all-zero keyboard payload releases all
+keys. Vendor reports 6–8 are excluded from button decoding.
+
+The MIRC TV key is configurable in both the interactive layout and form list.
+It starts with no action; non-default profiles inherit its tap assignment from
+the MIRC Default profile. Existing configurations receive missing TV gesture
+bindings without changing any saved assignments.
+
+### KeymoteDotMatrix
+
+[Animated gallery](docs/keymote-dot-matrix.gif) · [SwiftUI implementation](Sources/KeymoteDotMatrix/DotMatrix.swift) · [Design reference](https://www.assistant-ui.com/design/components/dot-matrix)
+
+Link the standalone Swift package product `KeymoteDotMatrix` to a macOS 15+ target. No web runtime is required.
+
+```swift
+import SwiftUI
+import KeymoteDotMatrix
+
+struct AssistantStatus: View {
+    let searching: Bool
+    var body: some View {
+        DotMatrix(searching ? .searching : .thinking, size: 18,
+                  label: searching ? "Searching" : "Thinking")
+    }
+}
+```
+
+Use `DotMatrixState.allCases` to enumerate the 20 patterns. Listening and speaking optionally accept five normalized levels from 0 to 1. Recording uses the original ten-bar microphone waveform. The gallery shows the built-in loop. Omit the label when adjacent text already describes the state. Reduce Motion uses static glyphs. The overlay shows a search sweep for explicit web queries and a thinking wave for general model requests that may use tools internally.
