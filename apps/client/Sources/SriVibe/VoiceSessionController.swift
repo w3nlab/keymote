@@ -6,6 +6,8 @@ import SriVibeCore
 final class VoiceSessionController {
     private let hud: VoiceOverlayController
     var assistantService = WebAssistant()
+    var teamEnabled: () -> Bool = { false }
+    var teamRoute: (@MainActor (String) async -> String?)?
     var executeCommand = AssistantActions.run
     var readPage: @MainActor (any VoiceDestination) async -> PageSnapshot? = { destination in
         guard let target = destination as? VoiceTarget else { return nil }
@@ -169,7 +171,7 @@ final class VoiceSessionController {
         dismiss?.cancel()
         hud.settings = configuration.smartVoice ?? VoiceConfiguration()
         hud.settings.words = []
-        hud.microphoneFallback = false; hud.asking = false
+        hud.asking = false
         hud.chinese = (configuration.interfaceLanguage ?? .system).resolved() == .chinese
         hud.mode = .dictate
         hud.pin(nil)
@@ -289,7 +291,7 @@ final class VoiceSessionController {
                 guard let self, self.session?.id == current.id, self.attempt == capture else { return }
                 self.attempt = UUID()
                 self.trace("deviceChanged")
-                self.fail(self.message("音频设备已切换，请重新录音","Audio device changed. Record again."))
+                self.fail(self.explain(VoiceTranscriptionError.noInput))
             }
             task = Task {
                 do {
@@ -354,11 +356,9 @@ final class VoiceSessionController {
 
     private func recording() {
         let title = session?.mode == .translate ? session?.language ?? "" : message("正在听","Listening")
-        let fallback = (recognizer as? VoiceTranscriptionService)?.fallback == true
         if let audio = recognizer as? VoiceTranscriptionService {
             trace(audio.processingActive ? "audio voiceProcessing" : "audio standard")
         }
-        hud.microphoneFallback = fallback
         update(.recording, title)
     }
     private func finish() {
@@ -517,6 +517,22 @@ final class VoiceSessionController {
             }
             return
         }
+        if canAsk, teamEnabled(), !pageRequest, !replacing, target.selected.isEmpty, !target.secure,
+           conversation == nil, TeamIntent.parse(text) != nil, let teamRoute, choice == nil {
+            let token = nextAttempt()
+            update(.processing, message("正在处理团队任务…", "Checking team task…"))
+            task = Task {
+                let feedback = await teamRoute(text)
+                guard !Task.isCancelled, session?.id == current.id, attempt == token else { return }
+                if let feedback {
+                    report("teamTask")
+                    done(feedback, duration: 1800)
+                } else {
+                    process(text, choice: true)
+                }
+            }
+            return
+        }
         let selected = pageRequest ? page?.text : (current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil)
         let explicitEdit = replacing && conversation == nil && (VoicePolicy.explicitEdit(text)
             || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
@@ -659,7 +675,7 @@ final class VoiceSessionController {
         (audio as? VoiceTranscriptionService)?.onInterruption = { [weak self] in
             guard let self, self.session?.id == current.id, self.attempt == capture else { return }
             self.attempt = UUID()
-            self.fail(self.explain(VoiceTranscriptionError.deviceChanged))
+            self.fail(self.explain(VoiceTranscriptionError.noInput))
         }
         task = Task {
             do {
@@ -877,6 +893,10 @@ final class VoiceSessionController {
     }
 
     func cancel() {
+        // Before finish() closes the tap, the capture service plays this cue itself.
+        if session?.state == .recognizing, (recognizer as? VoiceTranscriptionService)?.isCapturing != true {
+            cue(.cancelled)
+        }
         if followingUp { restoreAnswer() }
         else { endSession() }
     }

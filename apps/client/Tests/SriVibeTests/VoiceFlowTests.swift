@@ -19,7 +19,7 @@ final class TestDestination: VoiceDestination {
     var tui = false
     var checked = false
     func beginTerminalCheck() { checked = true }
-    func canPasteMultiline() async -> Bool { checked && tui }
+    func canPasteTerminal(requiresTUI: Bool) async -> Bool { !requiresTUI || (checked && tui) }
     var secure = false
     let subject = false
     var selected = "existing text"
@@ -871,7 +871,7 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
         audio.ready = true
         try await waitUntil { !controller.active }
         #expect(audio.finishes == (cancel ? 0 : 1))
-        #expect(hud.state == (cancel ? .cancelled : .noSpeech))
+        #expect(hud.state == (cancel ? .idle : .noSpeech))
         #expect(audio.cancelled)
     }
 }
@@ -1518,4 +1518,97 @@ private actor RetryingAssistant: VoiceTextProcessor {
     #expect(!browser.matchesRole(["CFBundleURLTypes": [["CFBundleURLSchemes": ["myapp"]]]]))
     #expect(AppDescription("编辑器") == nil)
     #expect(AppDescription("微软的编辑器并打开文件") == nil)
+}
+
+@Test @MainActor func teamVoiceUsesOnlyExplicitAssistantRequests() async throws {
+    let field = TestDestination(), audio = SampleRecognition()
+    field.selected = ""
+    var config = configuration()
+    config.smartVoice?.preferences.assistant = true
+    config.smartVoice?.preferences.search = false
+    config.smartVoice?.ai = false
+    config.cloudProviders?[.anthropic] = nil
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    var remote = [String]()
+    var local = [AssistantCommand]()
+    controller.teamEnabled = { true }
+    controller.teamRoute = { text in remote.append(text); return "OK" }
+    controller.executeCommand = { command, _, _, _ in local.append(command); return ActionFeedback("OK") }
+    func speak(_ mode: VoiceMode, _ text: String) async throws {
+        audio.spoken = text
+        controller.handle(.start(mode), configuration: config, remote: true)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: true)
+        try await waitUntil { !controller.active || controller.preview }
+    }
+    let request = "让开发团队检查版本页"
+    try await speak(.dictate, request)
+    #expect(remote.isEmpty && field.writes == [request])
+    try await speak(.edit, "打开 Telegram")
+    #expect(local == [.application("telegram")] && remote.isEmpty)
+    try await speak(.edit, request)
+    #expect(remote == [request] && field.writes == [request])
+}
+
+// Loopback tests start at the same remote press/release boundary as the live
+// controller. Only the destination, microphone and recognition are replaced.
+@MainActor func submitTeamFromTestRemote(_ hub: TeamHub) async throws {
+    let field = TestDestination(), audio = SampleRecognition()
+    field.selected = ""
+    audio.spoken = "让开发团队检查版本页面"
+    var config = configuration()
+    config.smartVoice?.preferences.assistant = true
+    config.smartVoice?.preferences.search = false
+    config.smartVoice?.ai = false
+    config.cloudProviders?[.anthropic] = nil
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    controller.teamEnabled = { hub.enabled }
+    controller.teamRoute = { await hub.route($0, source: "voice") }
+    controller.handle(.start(.edit), configuration: config, remote: true)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish, configuration: config, remote: true)
+    for _ in 0..<100 where hub.selection == nil { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(hub.selection != nil && field.writes.isEmpty)
+}
+
+@MainActor func verifyLocalActionWhileTeamOffline(_ hub: TeamHub) async throws {
+    let field = TestDestination(), audio = SampleRecognition()
+    field.selected = ""
+    audio.spoken = "打开 Telegram"
+    var config = configuration()
+    config.smartVoice?.preferences.assistant = true
+    config.smartVoice?.ai = false
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    var local = [AssistantCommand]()
+    controller.teamEnabled = { hub.enabled }
+    controller.teamRoute = { _ in Issue.record("Unexpected network request"); return nil }
+    controller.executeCommand = { command, _, _, _ in local.append(command); return ActionFeedback("OK") }
+    controller.handle(.start(.edit), configuration: config, remote: true)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish, configuration: config, remote: true)
+    try await waitUntil { !controller.active || controller.preview }
+    #expect(local == [.application("telegram")])
+}
+
+@Test @MainActor func cancellingTranscriptionHidesImmediatelyAndRespectsSoundPreference() async throws {
+    for enabled in [true, false] {
+        var config = configuration()
+        config.smartVoice?.preferences.sound = enabled
+        let hud = VoiceOverlayController()
+        let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in SampleRecognition() },
+            destination: { _ in TestDestination() })
+        defer { controller.stop() }
+        var cues: [VoiceSound] = []
+        controller.onSound = { cues.append($0) }
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        try await waitUntil { hud.state == .recording }
+        controller.handle(.finish, configuration: config, remote: false)
+        #expect(hud.state == .recognizing)
+        controller.cancel()
+        #expect(!hud.panel.isVisible && hud.pose == nil && hud.state == .idle)
+        #expect(cues == (enabled ? [.cancelled] : []))
+    }
 }

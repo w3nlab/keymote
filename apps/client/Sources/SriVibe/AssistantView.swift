@@ -53,6 +53,7 @@ struct AssistantView: View {
     @State private var results = [URL]()
     @State private var date: Date?
     @State private var actionResult = ""
+    @State private var teamTaskID: String?
     @State private var error = ""
     @State private var busy = false
     @State private var task: Task<Void, Never>?
@@ -61,6 +62,7 @@ struct AssistantView: View {
     private var provider: CloudProvider { model.voiceOptions.textProvider }
     private func clearSession() {
         task?.cancel()
+        teamTaskID = nil
         response = nil
         continuing = false
         lastContext = nil
@@ -74,6 +76,7 @@ struct AssistantView: View {
     }
     private func run(_ search: URL? = nil) {
         busy = true
+        teamTaskID = nil
         error = ""
         actionResult = ""
         task = Task {
@@ -99,6 +102,16 @@ struct AssistantView: View {
                         else if let name = result.suggestion {
                             error = result.text + l("，你是指 ", ". Did you mean ") + name + l("？", "?")
                         } else { error = result.text }
+                        return
+                    }
+                    if model.voiceOptions.preferences.assistant, material.isEmpty, !continuing,
+                       let feedback = await model.team.route(question, source: "mac", onSubmitted: { id in
+                           if !Task.isCancelled { teamTaskID = id }
+                       }) {
+                        try Task.checkCancellation()
+                        response = nil
+                        lastContext = nil
+                        if teamTaskID == nil { actionResult = feedback }
                         return
                     }
                     let plan = AssistantTurnPlan(question, prior: continuing ? lastContext : nil, material: material, parsed: parsed)
@@ -185,6 +198,9 @@ struct AssistantView: View {
                 Text(l("追问会按需引用本次会话的材料、草稿和近期问答。清空后即忘记。", "Follow-ups use relevant material, drafts and recent turns until cleared.")).settingsNote()
             }
             if let response { AssistantAnswerView(answer: response, chinese: model.language == .chinese) }
+            if let id = teamTaskID {
+                AssistantTeamProgress(hub: model.team, id: id, chinese: model.language == .chinese)
+            }
             if !actionResult.isEmpty { Text(actionResult).settingsNote() }
             if !error.isEmpty { Text(error).foregroundStyle(.orange) }
             if enabled {
@@ -213,5 +229,28 @@ struct AssistantView: View {
             .onChange(of: model.voiceOptions.preferences.search) {
                 clearSession()
             }
+    }
+}
+
+private struct AssistantTeamProgress: View {
+    @ObservedObject var hub: TeamHub
+    let id: String
+    let chinese: Bool
+
+    var body: some View {
+        if hub.enabled, let task = hub.items.first(where: { $0.id == id }) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Label("AI " + (chinese ? "团队" : "Teams") + " · #" + task.shortID,
+                          systemImage: "person.2")
+                    Text(TeamView.statusTitle(task.status, chinese: chinese)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(chinese ? "查看任务" : "View task") { hub.open(id) }
+                }
+                if !task.output.isEmpty { Text(task.output).lineLimit(8).textSelection(.enabled) }
+                if let error = task.failureMessage(chinese: chinese) { Text(error).foregroundStyle(.orange) }
+                if !hub.online { Text(chinese ? "等待重新连接" : "Reconnecting").settingsNote() }
+            }.padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+        }
     }
 }

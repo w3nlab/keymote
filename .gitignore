@@ -20,3 +20,11 @@ xcuserdata/
 .env
 .env.*
 !.env.example
+
+# Agent Server
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.pyc
+apps/server/.state/

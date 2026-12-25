@@ -183,16 +183,15 @@ import SriVibeCore
     #expect(middle.height(at: 2, live: 2) > 2)
 }
 
-@Test @MainActor func cancellationLightsEveryCapsule() {
-    guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+@Test @MainActor func cancellationImmediatelyDismissesEveryCapsule() {
     let hud = VoiceOverlayController()
     defer { hud.hide() }
     for phase in [VoiceSessionState.recording, .recognizing, .processing, .waitingForApp] {
         hud.show(phase, "…")
         #expect(hud.panel.hasShadow)
         hud.show(.cancelled, "")
-        #expect(hud.pose?.shutdown != nil)
-        #expect(!hud.panel.hasShadow)
+        #expect(hud.pose == nil && hud.state == .idle)
+        #expect(!hud.panel.isVisible)
         #expect(hud.panel.ignoresMouseEvents)
     }
 }
@@ -204,14 +203,13 @@ import SriVibeCore
     hud.show(.cancelled, "Cancelled")
     #expect(hud.title.isEmpty && hud.result.isEmpty && hud.panel.ignoresMouseEvents)
     #expect(hud.pose?.decode == nil)
-    try await Task.sleep(for: .milliseconds(600))
     #expect(hud.state == .idle && !hud.panel.isVisible)
     hud.show(.failed, "转录失败", failureDetail: "网络请求超时")
     hud.show(.cancelled, "已取消")
     #expect(hud.title.isEmpty && hud.failureDetail == nil)
     hud.show(.recording, "正在听")
     try await Task.sleep(for: .milliseconds(440))
-    #expect(hud.panel.isVisible && hud.state == .recording && !hud.collapsingRecording)
+    #expect(hud.panel.isVisible && hud.state == .recording)
 }
 
 @Test func capsuleShutdownSeparatesScalingLineAndDot() {
@@ -252,7 +250,7 @@ import SriVibeCore
     #expect(!hud.isSearching && hud.panel.isVisible && !hud.panel.ignoresMouseEvents)
 }
 
-@Test @MainActor func cancellationHighlightExtendsVerticallyAtCenter() throws {
+@Test @MainActor func searchDismissalHighlightExtendsVerticallyAtCenter() throws {
     let view = ShutdownLight(frame: CapsuleShutdown(elapsed: 0.16), width: 128)
         .frame(width: 152, height: 32).background(Color.black)
     let renderer = ImageRenderer(content: view)
@@ -266,7 +264,7 @@ import SriVibeCore
     }
 }
 
-@Test @MainActor func cancellationLineRemainsBlueOnLightAndDarkBackgrounds() throws {
+@Test @MainActor func searchDismissalLineRemainsBlueOnLightAndDarkBackgrounds() throws {
     for background in [Color.white, .black] {
         for time in [0.12, 0.20, 0.28] {
             let frame = CapsuleShutdown(elapsed: time)

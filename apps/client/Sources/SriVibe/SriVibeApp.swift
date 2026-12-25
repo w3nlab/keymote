@@ -23,6 +23,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         applyAppearance(model.appearance)
         model.onAppearanceChanged = { [weak self] appearance in self?.applyAppearance(appearance) }
         windowController = SettingsWindowController(model: model)
+        model.team.showWindow = { [weak self] in self?.showMainWindow() }
         statusController = StatusBarController(
             model: model,
             showWindow: { [weak self] in self?.showMainWindow() },

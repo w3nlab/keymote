@@ -66,7 +66,6 @@ final class VoiceOverlayController: ObservableObject {
         return target
     }
     @Published private(set) var pose: CapsulePose?
-    private(set) var collapsingRecording = false
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
     @Published var levels = Array(repeating: 0.0, count: 10)
@@ -98,7 +97,6 @@ final class VoiceOverlayController: ObservableObject {
     var chinese = false
     var send: ((VoiceIntent) -> Void)?
     var selectLanguage: ((Int) -> Void)?
-    @Published var microphoneFallback = false
     @Published var asking = false
     var suggestedApp: (name: String, open: () -> Void)?
     var commandChoice = false
@@ -164,14 +162,9 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false, failureDetail: String? = nil) {
-        collapsingRecording = phase == .cancelled && state == .recording
         if phase == .cancelled {
-            if isSearching { hide(); return }
-            state = phase
-            title = ""
-            result = ""
             self.failureDetail = nil
-            hide()
+            hide(animated: false)
             return
         }
         if !panel.hasShadow { panel.hasShadow = true }
@@ -259,7 +252,7 @@ final class VoiceOverlayController: ObservableObject {
                             completion: (() -> Void)? = nil) {
         motion?.cancel()
         let closing = phase == .idle
-        let shutdown = closing && (state == .cancelled || isSearching)
+        let shutdown = closing && isSearching
         var from = pose ?? .seed
         let end = closing ? CapsulePose.seed : capsuleTarget
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
@@ -307,11 +300,19 @@ final class VoiceOverlayController: ObservableObject {
         }
     }
 
-    func hide(completion: (() -> Void)? = nil) {
+    func hide(animated: Bool = true, completion: (() -> Void)? = nil) {
         preparationLabel = nil
         tick?.invalidate(); tick = nil
-        guard size != .zero, panel.isVisible else { completion?(); return }
         panel.ignoresMouseEvents = true
+        if !animated {
+            let behavior = panel.animationBehavior
+            panel.animationBehavior = .none
+            orderOut()
+            panel.animationBehavior = behavior
+            completion?()
+            return
+        }
+        guard size != .zero, panel.isVisible else { completion?(); return }
         if pose != nil { transition(to: .idle, completion: completion) }
         else { orderOut(); completion?() }
     }
@@ -320,7 +321,6 @@ final class VoiceOverlayController: ObservableObject {
         motion?.cancel()
         motion = nil
         panel.orderOut(nil)
-        collapsingRecording = false
         state = .idle
         searching = false
         title = ""
@@ -385,9 +385,7 @@ private struct RecordingBar: View {
                 action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
                     .opacity(layout.buttonOpacity)
                 Group {
-                    if layout.progress == 1 && hud.microphoneFallback && hud.seconds < 3 {
-                        Text(hud.chinese ? "默认麦" : "Default").font(.caption2).foregroundStyle(.orange)
-                    } else if layout.progress == 1 && hovering {
+                    if layout.progress == 1 && hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     } else {
@@ -451,7 +449,7 @@ struct VoiceOverlayView: View {
                 ZStack(alignment: .bottom) {
                     ZStack(alignment: .bottom) {
                         VoiceCapsule(hud: hud).frame(height: 32)
-                        if hud.state == .recording || hud.collapsingRecording { RecordingBar(hud: hud) }
+                        if hud.state == .recording { RecordingBar(hud: hud) }
                     }
                     .compositingGroup()
                     .scaleEffect(hud.pose?.shutdown?.scale ?? 1, anchor: .center)

@@ -61,6 +61,7 @@ final class AppModel: ObservableObject {
         } else if !VoiceLearning.conflict(item,in:words) { words.append(item) }
         voiceOptions.words = words
     }
+    let team: TeamHub
     let metrics: VoiceMetrics
     let vault: DictionaryVault
     @Published var dictionaryError = false
@@ -83,6 +84,7 @@ final class AppModel: ObservableObject {
     private var workspaceObserver: NSObjectProtocol?
 
     init(defaults: UserDefaults = .standard, vault: DictionaryVault = .init(), history: VoiceHistory = .init()) {
+        team = TeamHub(defaults: defaults)
         metrics = VoiceMetrics(defaults)
         self.vault = vault
         self.voiceHistory = history
@@ -106,6 +108,12 @@ final class AppModel: ObservableObject {
         voiceHistory.preferences = voiceOptions.preferences
         if voiceOptions.preferences.days > 0 || voiceOptions.preferences.audio || preferencesStore.bool(forKey:"voice.audio.retained") {
             voiceHistory.trim()
+        }
+        smart.teamEnabled = { [weak self] in self?.team.enabled == true }
+        smart.teamRoute = { [weak self] text in
+            guard let self else { return nil }
+            self.team.chinese = self.language == .chinese
+            return await self.team.route(text, source: "voice")
         }
         smart.onSound = { $0.play() }
         smart.onSample = { [weak self] sample in
@@ -264,6 +272,8 @@ final class AppModel: ObservableObject {
     var statusSymbol: String { remoteIsListening ? "appletvremote.gen4.fill" : "appletvremote.gen4" }
 
     func start() {
+        team.chinese = language == .chinese
+        team.start()
         retentionTask?.cancel()
         retentionTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -295,6 +305,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        team.stop()
         retentionTask?.cancel()
         VoiceTranscriptionService.cancelActive()
         corrections.stop()

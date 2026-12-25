@@ -36,6 +36,23 @@ language (Simplified Chinese for Chinese, otherwise English with English as
 the fallback). Existing language selections are preserved. Changing the UI
 language leaves speech recognition and translation preferences unchanged.
 
+## AI Teams
+
+Press **⌘7** in Keymote settings to open **AI Teams**. It starts disabled. Under
+**Server**, enter the [Agent Server](../server/README.md) URL and token and select
+**Test & connect**. Only loopback addresses can use HTTP. The token and local
+cache are encrypted with a dedicated Keychain key.
+
+Create a request from **Overview**, follow progress and review history under
+**Tasks**, then inspect the preview and exact commit under **Approvals**.
+The local rehearsal changes only a sample version page. **Disconnect and forget**
+clears credentials and cached tasks on this Mac. Server jobs continue.
+
+With Assistant enabled and no selection, say “Ask the dev team to check the
+version page” or “Show team tasks”. Dictation and local actions retain their
+existing behavior. Typing a task in Overview requires no microphone or cloud
+voice account. See the [local walkthrough](../../docs/local-integration.md).
+
 ## Smart voice input
 
 Configure your transcription provider in **Cloud models**, then turn on smart
@@ -120,15 +137,18 @@ If ChatGPT is in the background, Keymote waits for you to return before pasting.
 In supported terminal apps including Rex, dictation and translation can paste a
 single line into the same focused terminal without pressing Return. Keymote
 checks the foreground process, window and available focus information. Terminal
-scrollback is excluded. “Paste sent” confirms the shortcut was dispatched.
+scrollback is excluded. “Paste sent” confirms dispatch, without reading terminal contents.
 Terminals may not expose individual panes, cursor movement or password prompts.
 Avoid switching panes during processing. Keymote can paste raw multiline Markdown
 into a recognized foreground TUI (Codex, Claude, OpenCode, Gemini or Aider).
 Rex requires a local session with bracketed paste enabled. Otty, Terminal and
 iTerm2 require a matching local foreground process on the selected TTY. macOS
 may ask for Automation permission to read the session identifier or TTY.
-Keymote checks the same pane and process again before sending one Command-V,
-without sending Return. If the check fails, the program is unknown, or control
+Keymote checks the same pane and process again before pasting. For a confirmed
+local Rex TUI, even single lines use a native paste event addressed to the original
+block. Changes to the TUI title and cursor during redraw do not invalidate that
+target. The transcript travels over stdin without replacing the clipboard.
+Other terminals use Command-V. Neither path sends Return. If the check fails, the program is unknown, or control
 characters other than line breaks are present, the result stays available for
 review and copying.
 

@@ -1,12 +1,12 @@
 # Keymote
 
-Keymote 使用 monorepo 管理 macOS 客户端、Claude AI 服务端和 IM 网关。目前只有客户端可运行，客户端按用户配置直接调用模型提供商。
+Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI 团队默认关闭，原有本地命令、听写和云端模型配置独立运行。
 
 | 目录 | 职责 | 状态 |
 | --- | --- | --- |
 | [apps/client](apps/client/README.md) | macOS 菜单栏、遥控器、语音与助手 | Swift 6，使用 SwiftPM |
-| [apps/server](apps/server/README.md) | Claude AI 服务端 | 预留目录 |
-| [apps/im-gateway](apps/im-gateway/README.md) | IM 平台接入与消息转发 | 预留目录 |
+| [apps/server](apps/server/README.md) | AI 团队任务、事件和审批 | Python、FastAPI、CrewAI、SQLite |
+| [apps/im-gateway](apps/im-gateway/README.md) | Telegram 双向任务与审批 | Go，支持离线联调 |
 
 ## 客户端开发
 
@@ -20,3 +20,29 @@ Keymote 使用 monorepo 管理 macOS 客户端、Claude AI 服务端和 IM 网�
 | `open apps/client/dist/Keymote.app` | 打开新构建的应用 |
 
 [客户端文档](apps/client/docs/)和打包脚本中的相对路径以 `apps/client/` 为基准。根目录旧的 `dist/` 不再更新。
+
+
+## AI 团队本机联调
+
+在仓库根目录准备 Python 3.11 至 3.13、uv 和 Git。首次运行 `make server-install`、`make build-client`，然后用 `make server-rehearsal` 启动本机服务。
+
+打开 `apps/client/dist/Keymote.app`，在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。地址填 `http://127.0.0.1:8765`，令牌使用首次启动生成的 `apps/server/.state/token` 文件内容。点击「测试并连接」，在「工作台」新建“检查版本页面”，或在已配置的助手模式下说“让开发团队检查版本页面”。
+
+「任务」显示规划、独立审核、返工和 Git 差异。「审批」可以打开固定示例页预览，批准后仅切换本机隔离目录内的页面。服务用 Ctrl+C 停止。只想试规划时用 `make server-crew` 运行离线示例，支持 Apple 本机模型的 Mac 可用 `make server-local-model` 生成实际方案。三种启动方式任选一个。
+
+| 命令 | 用途 |
+|---|---|
+| `make test-all` | Swift、Python 和 Go 全量单元测试 |
+| `make smoke-server` | 临时离线 CrewAI 服务与 curl、SSE |
+| `make smoke-client`、`make smoke-client-faults` | 语音路径、任务同步、连接中断和工具回执重试 |
+| `make smoke-local-model` | Apple 本机模型 → CrewAI 流式增量 → Swift |
+| `make smoke-proxy`、`make baseline-server` | HTTPS 代理转发和单次规划的内存峰值 |
+| `make smoke-cli` | Codex 和 Claude Code 原生会话、测试仓库与独立审核，本机模拟模型 |
+| `make smoke-approval` | Mac 端查看预览与审批本地演练版本 |
+| `make smoke-restart` | 待审批时中断临时服务，核对重启及 Mac 重连后的版本 |
+| `make smoke-restore` | 两个演练版本、停机备份、同路径还原和指令回滚 |
+| `make smoke-gateway` | Telegram 模拟收发及审批 |
+| `make smoke-cross` | Mac 提交 → 模拟 Telegram 审批 → Mac 同步 |
+| `make smoke-reverse` | 模拟 Telegram 提交 → Mac 审批 → 网关重启并补发 |
+
+详见[服务端与工作流](apps/server/README.md)、[协议与样例](docs/contracts/README.md)、[网关配置](apps/im-gateway/README.md)、[本机验收记录](docs/local-integration.md)和[运维与恢复](docs/operations.md)。

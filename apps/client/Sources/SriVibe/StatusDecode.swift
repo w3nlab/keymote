@@ -84,6 +84,7 @@ struct DecodingStatusLabel: View {
     let frame: StatusDecode.Frame?
     let tint: Color
     let reduced: Bool
+    var shimmer = false
 
     var body: some View {
         if let frame, !reduced {
@@ -126,6 +127,15 @@ struct DecodingStatusLabel: View {
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(text)
+        } else if shimmer && !reduced {
+            TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+                let phase = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2) / 2
+                let x = phase * 1.8 - 0.4
+                let base = Color.white.opacity(0.74)
+                StatusLabel(text: text)
+                    .foregroundStyle(LinearGradient(colors: [base, tint, .white, tint, base],
+                        startPoint: UnitPoint(x: x - 0.4, y: 0.5), endPoint: UnitPoint(x: x + 0.4, y: 0.5)))
+            }
         } else {
             StatusLabel(text: text)
         }

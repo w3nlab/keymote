@@ -91,7 +91,7 @@ protocol VoiceDestination {
     var editable: Bool { get }
     var terminalPaste: Bool { get }
     func beginTerminalCheck()
-    func canPasteMultiline() async -> Bool
+    func canPasteTerminal(requiresTUI: Bool) async -> Bool
     var secure: Bool { get }
     var scene: WritingContext { get }
     var tone: VoiceTone { get }
@@ -111,9 +111,7 @@ extension VoiceDestination {
         let payload = text.replacingOccurrences(of: "\r\n", with: "\n")
         let single = TerminalPaste.safeLine(payload)
         guard single || TerminalPaste.validMultiline(payload) else { return .reviewTerminal }
-        if returning || !single {
-            guard await canPasteMultiline() else { return .reviewTerminal }
-        }
+        guard await canPasteTerminal(requiresTUI: returning || !single) else { return .reviewTerminal }
         guard !Task.isCancelled, isForeground else { return .unsafe }
         return await insert(payload, settings: settings)
     }
@@ -131,8 +129,11 @@ final class VoiceTarget: VoiceDestination {
         }
     }
 
-    func canPasteMultiline() async -> Bool {
-        guard terminalPaste, let initial = await initialInput?.value, !Task.isCancelled else { return false }
+    func canPasteTerminal(requiresTUI: Bool) async -> Bool {
+        guard terminalPaste, !Task.isCancelled else { return false }
+        // A confirmed Rex TUI must stay on the same pane even for a single line.
+        if !requiresTUI && !rexSurface { return true }
+        guard let initial = await initialInput?.value else { return !requiresTUI }
         guard let current = await TerminalInput.capture(bundle:bundle.lowercased(),pid:pid) else {
             terminalReason = "terminalProbeUnavailable"
             return false
@@ -163,6 +164,7 @@ final class VoiceTarget: VoiceDestination {
     let tone: VoiceTone
     let terminal: Bool
     let terminalPaste: Bool
+    private let rexSurface: Bool
     private let terminalTitle: String?
     private let document: String?
     private let windowTitle: String?
@@ -227,6 +229,7 @@ final class VoiceTarget: VoiceDestination {
         range = r
         let role = f?.attribute(kAXRoleAttribute) as? String
         terminalPaste = w != nil && TerminalPaste.accepts(bundle: id, role: role, secure: secret, selectionLength: r?.length ?? 0)
+        rexSurface = terminalPaste && id.lowercased() == "com.superlogical.rex" && role != "AXTextField"
         terminalTitle = terminalPaste && (role == nil || role == "AXWindow" || role == "AXGroup" || role == "AXUnknown") ? w?.attribute(kAXTitleAttribute) as? String : nil
         let size = secret || terminal ? nil : f?.attribute(kAXNumberOfCharactersAttribute) as? Int
         count = size
@@ -332,6 +335,16 @@ final class VoiceTarget: VoiceDestination {
     }
 
     func insert(_ text: String, settings: VoiceConfiguration) async -> InsertionOutcome {
+        if rexSurface, let input = await initialInput?.value {
+            // TUI redraws can change the AX cursor, title and accessibility element.
+            // checkedInsert has already compared the session, pane and foreground PID.
+            guard !Task.isCancelled, isForeground, let window else { return .unsafe }
+            let current = VoiceTarget(settings: settings)
+            guard current.rexSurface, current.pid == pid, let focused = current.window,
+                  CFEqual(window, focused), isForeground, !IsSecureEventInputEnabled(),
+                  !Task.isCancelled else { return .unsafe }
+            return await input.pasteInRex(text)
+        }
         guard !Task.isCancelled, isForeground, !terminal || terminalPaste,
               matches(VoiceTarget(settings: settings)), isForeground, let field else { return .unsafe }
         if !chatGPT, !terminal, field.settable(kAXSelectedTextAttribute) {

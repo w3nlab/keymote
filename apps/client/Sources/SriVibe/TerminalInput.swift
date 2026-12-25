@@ -82,6 +82,50 @@ struct TerminalInput: Equatable, Sendable {
         return "session:" + uuid.uuidString.lowercased()
     }
 
+    private static func configureRex(_ process: Process) {
+        process.executableURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+        process.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
+    }
+
+    func rexEvent(_ text: String) -> (session: String, data: Data)? {
+        guard let separator = pane.lastIndex(of: "/"),
+              let session = Self.rexSessionID(String(pane[..<separator])),
+              TerminalPaste.safeLine(text) || TerminalPaste.validMultiline(text) else { return nil }
+        let block = String(pane[pane.index(after: separator)...])
+        guard block.hasPrefix("block:"), UUID(uuidString: String(block.dropFirst(6))) != nil else { return nil }
+        let event: [String: Any] = ["type": "paste", "payload": ["text": text]]
+        guard let data = try? JSONSerialization.data(withJSONObject: [
+            "session_id": session, "block_id": block, "event": event
+        ]) else { return nil }
+        return (session, data)
+    }
+
+    // Send the transcript only over stdin. Never replay an ambiguous delivery.
+    func pasteInRex(_ text: String) async -> InsertionOutcome {
+        guard let request = rexEvent(text), !Task.isCancelled else { return .reviewTerminal }
+        let process = Process()
+        Self.configureRex(process)
+        process.arguments = ["--autostart=false", "--timeout", "2s", "api", "call",
+                             "-s", request.session, "block.event", "-"]
+        let pipe = Pipe()
+        let writer = pipe.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { return .unsafe }
+        process.standardInput = pipe
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return .unsafe }
+        let sent = await Task.detached(priority: .userInitiated) {
+            defer {
+                try? writer.close()
+                process.waitUntilExit()
+            }
+            do { try writer.write(contentsOf: request.data); return true }
+            catch { return false }
+        }.value
+        return sent && process.terminationStatus == 0 ? .pasteSent : .attempted
+    }
+
     static func probe(_ location: String, rex: Bool) -> TerminalInput? {
         let process = Process()
         if rex {
@@ -89,10 +133,8 @@ struct TerminalInput: Equatable, Sendable {
                 logger.notice("Unrecognized Rex session ID format")
                 return nil
             }
-            process.executableURL = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex")
+            configureRex(process)
             process.arguments = ["--autostart=false", "--timeout", "1s", "-s", session, "do", "-e", rexProbe, "sid=" + session, "--json"]
-            process.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
         } else {
             guard location.wholeMatch(of: /\/dev\/ttys[0-9]+/) != nil else { return nil }
             process.executableURL = URL(fileURLWithPath: "/bin/ps")

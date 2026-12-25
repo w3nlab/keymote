@@ -13,14 +13,26 @@ public enum DotMatrixState: String, CaseIterable, Sendable {
         }
     }
 
-    fileprivate var tint: Color? {
-        switch self {
-        case .recording, .error: .red
-        case .success: .mint
-        case .warning: .orange
-        case .info: .blue
-        default: nil
+    public var tint: Color {
+        let rgb: Int = switch self {
+        case .connecting, .info: 0x64B5FF
+        case .listening, .recording: 0x42E8C0
+        case .loading, .downloading: 0x52B8FF
+        case .thinking, .syncing: 0xA78BFA
+        case .searching, .warning: 0xFFB347
+        case .streaming, .speaking, .uploading: 0x38D9FF
+        case .waiting, .paused: 0xFAD46B
+        case .success: 0x4ADE80
+        case .error: 0xFF625F
+        case .idle, .stopped, .offline: 0xCFD9E8
         }
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255)
+    }
+
+    static func highlight(_ intensity: Double) -> Double {
+        let peak = max(0, (intensity - 0.76) / 0.24)
+        return peak * peak
     }
 
     // Row-major cells. Time is supplied by the caller to keep every dot on one clock.
@@ -37,8 +49,9 @@ public enum DotMatrixState: String, CaseIterable, Sendable {
         case .idle: return 0.3
         case .offline: return 0.15
         case .loading:
-            let seed = Double(index + 1)
-            return pulse(1.25 + 0.35 * sin(seed * 7.27), sin(seed * 2.39), 0.15)
+            guard max(abs(x - 2), abs(y - 2)) == 2 else { return 0.15 }
+            let wave = pulse(1.25, -1.25 * atan2(y - 2, x - 2) / (2 * .pi), 0)
+            return 0.15 + 0.85 * pow(wave, 5)
         case .thinking: return pulse(1.2, 0.09 * (x + y), 0.2)
         case .streaming: return pulse(0.9, sin(x * 2.7) - y * 0.12, 0.15)
         case .searching: return pulse(1.1, -0.12 * x, 0.2)
@@ -89,14 +102,24 @@ public struct DotMatrix: View {
         Canvas { context, bounds in
             let step = bounds.width / 5
             let diameter = step * 0.65
-            let ink: GraphicsContext.Shading = state.tint.map { .color($0) } ?? .foreground
+            let tint = state.tint
             for i in 0..<25 {
                 let x = (CGFloat(i % 5) + 0.5) * step
                 let y = (CGFloat(i / 5) + 0.5) * step
                 let rect = CGRect(x: x - diameter / 2, y: y - diameter / 2, width: diameter, height: diameter)
-                context.opacity = state.brightness(i, at: time,
-                                                   levels: levels, reduced: reduced)
-                context.fill(Path(ellipseIn: rect), with: ink)
+                let intensity = state.brightness(i, at: time, levels: levels, reduced: reduced)
+                let peak = DotMatrixState.highlight(intensity)
+                if peak > 0 {
+                    let halo = rect.insetBy(dx: -diameter, dy: -diameter)
+                    context.fill(Path(ellipseIn: halo), with: .radialGradient(
+                        Gradient(colors: [tint.opacity(0.55 * peak), .clear]),
+                        center: CGPoint(x: x, y: y), startRadius: 0, endRadius: halo.width / 2))
+                }
+                let dot = Path(ellipseIn: rect)
+                context.fill(dot, with: .color(tint.opacity(intensity)))
+                if peak > 0 {
+                    context.fill(dot, with: .color(.white.opacity(peak * (state.animates && !reduced ? 0.82 : 0.25))))
+                }
             }
         }
         .frame(width: size, height: size)

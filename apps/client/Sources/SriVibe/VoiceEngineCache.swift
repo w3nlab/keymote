@@ -12,12 +12,11 @@ struct VoiceEngineKey: Equatable, Sendable {
 
     static func current(_ options: AdvancedVoice, enhanced: Bool) -> Self {
         let system = AudioObjectID(kAudioObjectSystemObject)
-        let input = options.microphone.isEmpty
-            ? VoiceAudio.read(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
-            : VoiceAudio.inputs.first { $0.id == options.microphone }?.device
+        let preferred = options.microphone.isEmpty ? nil : VoiceAudio.inputs.first { $0.id == options.microphone }
+        let input = preferred?.device ?? VoiceAudio.read(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
         let output = VoiceAudio.read(system, kAudioHardwarePropertyDefaultOutputDevice, AudioDeviceID(0))
         let rate = input.flatMap { VoiceAudio.read($0, kAudioDevicePropertyNominalSampleRate, 0.0) }
-        return Self(microphone: options.microphone, processing: enhanced, duck: options.duck,
+        return Self(microphone: preferred?.id ?? "", processing: enhanced, duck: options.duck,
                     input: input ?? 0, output: output ?? 0, sampleRate: rate ?? 0)
     }
 
@@ -38,13 +37,16 @@ final class VoiceEngineCache<Hardware: AnyObject & Sendable>: @unchecked Sendabl
     private var idle: (VoiceEngineKey, Hardware)?
     private var generation: UInt64 = 0
 
-    func preload(key: @escaping @Sendable () -> VoiceEngineKey,
-                 make: @escaping @Sendable () throws -> Hardware) {
+    func preload(refreshIdleOnly: Bool = false, key: @escaping @Sendable () -> VoiceEngineKey,
+                 make: @escaping @Sendable (VoiceEngineKey) throws -> Hardware) {
         queue.async { [self] in
+            // Voice processing itself changes the HAL device list. A notification
+            // must never compete with a checked-out engine or a pending warmup.
+            guard !refreshIdleOnly || idle != nil else { return }
             let route = key()
             guard route.reusable, idle?.0 != route else { return }
             idle = nil
-            if let hardware = try? make() { idle = (route, hardware) }
+            if let hardware = try? make(route) { idle = (route, hardware) }
         }
     }
 

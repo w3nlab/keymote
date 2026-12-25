@@ -41,6 +41,14 @@ final class StatusBarController: NSObject {
         state.isEnabled = false
         menu.addItem(state)
         menu.addItem(.separator())
+        if model.team.enabled {
+            let team = model.team
+            let summary = model.language == .chinese
+                ? "AI 团队 · 运行中 \(team.running.count) · 待审批 \(team.approvals.count)"
+                : "AI Teams · \(team.running.count) active · \(team.approvals.count) pending"
+            menu.addItem(withTitle: summary, action: #selector(openTeam), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+        }
         menu.addItem(withTitle: L10n.text("openSettings", model.language), action: #selector(openSettings), keyEquivalent: ",").target = self
         menu.addItem(withTitle: L10n.text("reconnect", model.language), action: #selector(reconnectRemote), keyEquivalent: "r").target = self
         menu.addItem(.separator())
@@ -50,6 +58,7 @@ final class StatusBarController: NSObject {
         item.menu = nil
     }
 
+    @objc private func openTeam() { model.team.open() }
     @objc private func openSettings() { showWindow() }
     @objc private func reconnectRemote() { reconnect() }
     @objc private func quit() { NSApp.terminate(nil) }

@@ -1,0 +1,12 @@
+id: 1
+data: {"id":1,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":1,"time":"2026-12-22T18:29:04.893+00:00","status":"queued","project":"demo","event":{"type":"CUSTOM","name":"task.status","value":"queued"}}
+
+id: 2
+data: {"id":2,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":2,"time":"2026-12-22T18:29:04.893+00:00","status":"planning","project":"demo","event":{"type":"RUN_STARTED","threadId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+
+id: 3
+data: {"id":3,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":3,"time":"2026-12-22T18:29:04.893+00:00","status":"planning","project":"demo","event":{"type":"TEXT_MESSAGE_START","messageId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","role":"assistant"}}
+
+id: 4
+data: {"id":4,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":4,"time":"2026-12-22T18:29:04.894+00:00","status":"failed","project":"demo","event":{"type":"RUN_ERROR","message":"EXECUTION_FAILED","code":"EXECUTION_FAILED"}}
+

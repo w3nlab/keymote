@@ -1,0 +1,30 @@
+id: 1
+data: {"id":1,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":1,"time":"2026-12-22T18:29:04.886+00:00","status":"queued","project":"demo","event":{"type":"CUSTOM","name":"task.status","value":"queued"}}
+
+id: 2
+data: {"id":2,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":2,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"RUN_STARTED","threadId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+
+id: 3
+data: {"id":3,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":3,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"TEXT_MESSAGE_START","messageId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","role":"assistant"}}
+
+id: 4
+data: {"id":4,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":4,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"TEXT_MESSAGE_CONTENT","messageId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","delta":"检查版本 ✅"}}
+
+id: 5
+data: {"id":5,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":5,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"TEXT_MESSAGE_END","messageId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+
+id: 6
+data: {"id":6,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":6,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"TOOL_CALL_START","toolCallId":"cccccccccccccccccccccccccccccccc","toolCallName":"show_task"}}
+
+id: 7
+data: {"id":7,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":7,"time":"2026-12-22T18:29:04.887+00:00","status":"planning","project":"demo","event":{"type":"TOOL_CALL_ARGS","toolCallId":"cccccccccccccccccccccccccccccccc","delta":"{}"}}
+
+id: 8
+data: {"id":8,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":8,"time":"2026-12-22T18:29:04.887+00:00","status":"awaiting_device","project":"demo","event":{"type":"TOOL_CALL_END","toolCallId":"cccccccccccccccccccccccccccccccc"}}
+
+id: 9
+data: {"id":9,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":9,"time":"2026-12-22T18:29:04.888+00:00","status":"finishing","project":"demo","event":{"type":"TOOL_CALL_RESULT","toolCallId":"cccccccccccccccccccccccccccccccc","messageId":"cccccccccccccccccccccccccccccccc","content":"shown","role":"tool"}}
+
+id: 10
+data: {"id":10,"version":1,"taskId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","seq":10,"time":"2026-12-22T18:29:04.888+00:00","status":"succeeded","project":"demo","event":{"type":"RUN_FINISHED","threadId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","runId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+

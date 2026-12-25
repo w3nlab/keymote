@@ -78,7 +78,7 @@ struct AdvancedSettings: View {
         let service = VoiceTranscriptionService(model.configuration, metering: true)
         test = service
         service.onInterruption = {
-            error = l("设备已切换，请重新测试", "Audio device changed. Test again.")
+            error = L10n.error(VoiceTranscriptionError.noInput, model.language)
             stopTest()
         }
         task = Task {
@@ -89,7 +89,6 @@ struct AdvancedSettings: View {
                     meterStatus = service.processingActive ? l("本地降噪已启用", "Noise suppression active")
                         : l("设备不支持降噪，已回退到普通录音", "Standard capture · noise suppression unavailable")
                 }
-                if service.fallback { error = l("已切回默认设备", "Using default device") }
                 for _ in 0..<150 {
                     try await Task.sleep(for: .milliseconds(100))
                     meter = service.level

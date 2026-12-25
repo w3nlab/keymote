@@ -11,7 +11,20 @@ struct SettingsRootView: View {
     @State private var selectedTab: SettingsTab = .device
 
     private enum SettingsTab: String, CaseIterable {
-        case device, mappings, voice, cloud, permissions, diagnostics
+        case device, mappings, voice, cloud, team, permissions, diagnostics
+
+        // Preserve the six existing shortcuts even though Teams is displayed before Permissions.
+        var shortcut: KeyEquivalent {
+            switch self {
+            case .device: "1"
+            case .mappings: "2"
+            case .voice: "3"
+            case .cloud: "4"
+            case .permissions: "5"
+            case .diagnostics: "6"
+            case .team: "7"
+            }
+        }
 
         var symbol: String {
             switch self {
@@ -19,6 +32,7 @@ struct SettingsRootView: View {
             case .device: "dot.radiowaves.left.and.right"
             case .mappings: "rectangle.3.group"
             case .cloud: "cloud"
+            case .team: "person.2"
             case .permissions: "lock.shield"
             case .diagnostics: "stethoscope"
             }
@@ -29,6 +43,7 @@ struct SettingsRootView: View {
         switch tab {
         case .voice: localized("语音输入", "Voice")
         case .cloud: localized("云端模型", "Cloud models")
+        case .team: localized("AI 团队", "AI Teams")
         default: t(tab.rawValue)
         }
     }
@@ -45,7 +60,7 @@ struct SettingsRootView: View {
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .padding(.horizontal, 6)
             .padding(.bottom, 21)
-            ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
+            ForEach(SettingsTab.allCases, id: \.self) { tab in
                 if tab == .permissions {
                     Divider().padding(10)
                 }
@@ -53,7 +68,7 @@ struct SettingsRootView: View {
                             selected: selectedTab == tab, compact: compact) {
                     selectedTab = tab
                 }
-                .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+                .keyboardShortcut(tab.shortcut, modifiers: .command)
             }
             Spacer()
             HStack(spacing: 8) {
@@ -108,6 +123,10 @@ struct SettingsRootView: View {
                     .background(Color(nsColor: .windowBackgroundColor))
             }
             tabPage(.cloud) { cloudView }
+            tabPage(.team) {
+                TeamView(hub: model.team, chinese: model.language == .chinese)
+                    .onReceive(model.team.$navigation.dropFirst()) { _ in selectedTab = .team }
+            }
             tabPage(.permissions) { permissionsView }
             tabPage(.diagnostics) { diagnosticsView }
             tabPage(.voice) {
