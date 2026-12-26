@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import SriVibeCore
 import SwiftUI
 import Testing
 
@@ -79,6 +81,76 @@ private struct TemporarySecrets: TeamSecrets {
     }
 }
 
+// Render the real settings shell using a private preferences suite and empty stores.
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYMOTE_TEST_RENDER"] != nil))
+func teamSettingsAppearance() async throws {
+    let path = try #require(ProcessInfo.processInfo.environment["KEYMOTE_TEST_RENDER"])
+    let name = "team-layout-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: name))
+    let directory = URL.temporaryDirectory.appending(path: name)
+    defer {
+        defaults.removePersistentDomain(forName: name)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    let key = SymmetricKey(size: .bits256)
+    let model = AppModel(
+        defaults: defaults,
+        vault: DictionaryVault(file: directory.appending(path: "words"), key: { key }),
+        history: VoiceHistory(file: directory.appending(path: "history"), key: { key }))
+    defer { model.stop() }
+    model.setLanguage(.chinese)
+    let icon = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appending(path: "Resources/Keymote.icns")
+    let oldIcon = NSApplication.shared.applicationIconImage
+    NSApplication.shared.applicationIconImage = NSImage(contentsOf: icon)
+    defer { NSApplication.shared.applicationIconImage = oldIcon }
+    let window = try #require(SettingsWindowController(model: model).window)
+    let view = try #require(window.contentView)
+    defer { window.close() }
+    model.setAppearance(.light)
+    try await capture(view, path: path + "-device.png")
+    model.team.open()
+    try await capture(view, path: path + "-first.png")
+    model.setAppearance(.dark)
+    try await capture(view, path: path + "-first-dark.png")
+    model.setLanguage(.english)
+    window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+    try await capture(view, path: path + "-compact.png")
+    #expect(view.bounds.size == window.minSize)
+    #expect(!model.team.enabled)
+
+    // Exercise a populated list and long titles without connecting to a server.
+    let examples = [
+        ("reviewing", "检查版本页面在不同窗口尺寸下的布局，确认较长的版本说明、构建编号和更新日期都能完整显示。"
+            + "请同时检查浅色和深色外观下的按钮对比度、键盘焦点，以及中英文切换后的换行与对齐，并列出需要修复的界面问题和复现步骤。"),
+        ("needs_attention", "核对构建结果与版本信息"),
+        ("awaiting_approval", "检查发布预览"),
+        ("succeeded", "整理本次更新说明"),
+        ("failed", "验证本地构建"),
+    ]
+    let time = "2026-12-23T08:41:49.743Z"
+    let items: [[String: Any]] = examples.enumerated().map { index, sample in
+        ["id": String(format: "%08x", index + 1), "runId": "test", "project": "demo",
+         "mode": "plan", "prompt": sample.1, "source": "mac", "status": sample.0, "seq": 1,
+         "createdAt": time, "updatedAt": time, "output": "", "steps": [
+            ["status": "planning", "time": time, "durationMs": 200],
+            ["status": "coding", "time": time, "durationMs": 850],
+            ["status": sample.0, "time": time],
+         ]]
+    }
+    let page = try JSONSerialization.data(withJSONObject: ["items": items, "cursor": 1])
+    defaults.set(page.base64EncodedString(), forKey: "team.cache")
+    defaults.set(true, forKey: "team.enabled")
+    let cache = TeamHub(defaults: defaults, keys: TemporarySecrets())
+    defer { cache.stop() }
+    cache.start()
+    cache.error = nil
+    try #require(!cache.online && cache.items.count == examples.count)
+    cache.section = .tasks
+    try await renderTeam(cache, path: path + "-list.png", dark: false)
+    try await renderTeam(cache, path: path + "-list-en.png", chinese: false)
+}
+
 @MainActor @Test func teamOffByDefaultDoesNotInterceptVoice() async throws {
     let suite = "team-" + UUID().uuidString
     let defaults = try #require(UserDefaults(suiteName: suite))
@@ -151,6 +223,15 @@ func teamLoopbackIntegration() async throws {
         if let path = env["KEYMOTE_TEST_RENDER"] {
             hub.section = .approvals
             try await renderTeam(hub, path: path + "-approval.png")
+            try await renderTeam(hub, path: path + "-approval-en.png", chinese: false, dark: false)
+            hub.section = .overview
+            try await renderTeam(hub, path: path + "-pending.png", dark: false)
+            let composer = NSHostingView(rootView: TeamTaskComposer(hub: hub, chinese: true, onSubmitted: {})
+                .background(Color(nsColor: .textBackgroundColor)))
+            composer.frame.size = composer.fittingSize
+            #expect(composer.bounds.width < 900 && composer.bounds.height < 640)
+            try await capture(composer, path: path + "-composer.png")
+            hub.section = .approvals
         }
         await hub.action(task, approve: true)
         #expect(hub.error == nil)
@@ -185,6 +266,7 @@ func teamLoopbackIntegration() async throws {
     if let path = env["KEYMOTE_TEST_RENDER"] {
         for (name, section) in [
             ("tasks", TeamHub.Section.tasks), ("overview", .overview), ("settings", .settings),
+            ("empty", .approvals),
         ] {
             hub.section = section
             try await renderTeam(hub, path: path + "-" + name + ".png")
@@ -247,17 +329,27 @@ func teamRetryIntegration() async throws {
     restored.disable()
 }
 
-@MainActor private func renderTeam(_ hub: TeamHub, path: String) async throws {
-    let view = NSHostingView(rootView: TeamView(hub: hub, chinese: true))
+@MainActor private func renderTeam(
+    _ hub: TeamHub, path: String, chinese: Bool = true, dark: Bool = true
+) async throws {
+    let view = NSHostingView(rootView: TeamView(hub: hub, chinese: chinese)
+        .environment(\.locale, Locale(identifier: chinese ? "zh_CN" : "en_US"))
+        .environment(\.colorScheme, dark ? .dark : .light))
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 908, height: 660), styleMask: [.titled], backing: .buffered,
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 640), styleMask: [.titled], backing: .buffered,
         defer: false)
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     window.isReleasedWhenClosed = false
     window.contentView = view
     defer { window.close() }
+    try await capture(view, path: path)
+    #expect(view.bounds.width == 900 && view.bounds.height == 640)
+}
+
+@MainActor private func capture(_ view: NSView, path: String) async throws {
     try await Task.sleep(for: .milliseconds(150))
     view.layoutSubtreeIfNeeded()
     let data = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
     view.cacheDisplay(in: view.bounds, to: data)
-    try data.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    try #require(data.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path))
 }

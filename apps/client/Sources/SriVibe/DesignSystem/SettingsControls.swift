@@ -6,16 +6,21 @@ struct SettingsPage<Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28, content: content)
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(.horizontal, 44)
+                .settingsColumn()
                 .padding(.vertical, 38)
-                .frame(maxWidth: .infinity)
         }
         .settingsControls()
     }
 }
 
 extension View {
+    // Keep pinned headers and split views aligned with scrolling settings pages.
+    func settingsColumn() -> some View {
+        frame(maxWidth: 760, alignment: .leading)
+            .padding(.horizontal, 44)
+            .frame(maxWidth: .infinity)
+    }
+
     func settingsControls() -> some View {
         font(.system(size: 13))
             .buttonStyle(SettingsAction())
@@ -219,10 +224,20 @@ struct TimingControl: View {
 
 struct StatusLine: View {
     let title: String
-    let active: Bool
+    let color: Color
+
+    init(title: String, active: Bool) {
+        self.init(title: title, color: active ? .green : .secondary)
+    }
+
+    init(title: String, color: Color) {
+        self.title = title
+        self.color = color
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(active ? Color.green : Color.secondary).frame(width: 7, height: 7)
+            Circle().fill(color).frame(width: 7, height: 7)
             Text(title).settingsNote()
         }
     }
