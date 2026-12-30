@@ -91,7 +91,7 @@ struct VoiceSettingsView: View {
                     Spacer()
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
                 }
-                Text(l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
+                Text(l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote().notice()
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
@@ -103,13 +103,15 @@ struct VoiceSettingsView: View {
                 recognition
                 SettingsSection(title: l("个性化","Personalization"), symbol: "slider.horizontal.3") {
                     if model.dictionaryError {
-                        Text(l("词典无法读写，请检查钥匙串和磁盘权限。","Dictionary unavailable. Check Keychain and disk permissions.")).foregroundStyle(.orange)
+                        Text(l("词典无法读写，请检查钥匙串和磁盘权限。","Dictionary unavailable. Check Keychain and disk permissions.")).foregroundStyle(KMTheme.warning)
                     }
                     if model.voiceOptions.words.contains(where: { $0.pending && ($0.hits ?? 0) >= 2 }) {
                         Button(l("查看重复纠正的候选词","Review repeated corrections")) { panel = .dictionary }
                     }
                     ForEach([Panel.styles, .dictionary, .advanced, .assistant], id: \.self) { item in
-                        SettingsLink(title: panelTitle(item), value: l("管理", "Manage")) { panel = item }
+                        SettingsLink(title: panelTitle(item), value: l("管理", "Manage"), leadingInset: 12) {
+                            panel = item
+                        }
                     }
                 }
             }
@@ -121,50 +123,53 @@ struct VoiceSettingsView: View {
                     SettingsSwitch(title:l("保存原始转写","Keep transcripts"),isOn:options.preferences.original)
                     SettingsSwitch(title:l("保存录音","Keep audio"),detail:l("本机加密，最多 16 MiB，7 天到期。关闭后停止新增。","Encrypted locally for up to 7 days or 16 MiB. Turning off stops new saves."),isOn:options.preferences.audio)
                     HStack {
-                        Picker(l("最多保留","Limit"),selection:options.preferences.limit) {
-                            ForEach([25,50,100,200],id: \.self) { Text(String($0)).tag($0) }
-                        }.fixedSize()
-                        Picker(l("期限","Retention"),selection:options.preferences.days) {
-                            Text(l("不限","Unlimited")).tag(0)
-                            ForEach([7,30,90],id: \.self) { Text(String($0)+l(" 天"," days")).tag($0) }
-                        }.fixedSize()
+                        let limit = l("最多保留", "Limit")
+                        let retention = l("期限", "Retention")
+                        Text(limit)
+                        SettingsSelector(title: limit, selection: options.preferences.limit,
+                                         choices: [25, 50, 100, 200]) { String($0) }
+                        Text(retention)
+                        SettingsSelector(title: retention, selection: options.preferences.days,
+                                         choices: [0, 7, 30, 90]) { $0 == 0 ? l("不限", "Unlimited") : String($0) + l(" 天", " days") }
                     }
                 }
                 SettingsLink(title: panelTitle(.history), value: l("查看", "View")) { panel = .history }
             }
         }
-        .sheet(item: $panel) { item in
-            if item == .history {
-                VoiceHistoryView(model:model, history: model.voiceHistory, chinese: model.language == .chinese)
-            } else {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text(panelTitle(item)).font(.title2.weight(.semibold))
-                        Spacer()
-                        Button(l("完成", "Done")) { panel = nil }
-                            .buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
-                    }
-                    Divider()
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            switch item {
-                            case .languages: languages
-                            case .styles: WritingStylesView(model: model)
-                            case .dictionary: VocabularyView(model:model)
-                            case .advanced: AdvancedSettings(model:model,metrics:model.metrics)
-                            case .assistant: AssistantView(model:model)
-                            case .history: EmptyView()
-                            }
-                        }.padding(.horizontal, 4).padding(.vertical, 6)
-                    }
+        .sheet(item: $panel) { panelContent($0) }
+    }
+
+    @ViewBuilder func panelContent(_ item: Panel) -> some View {
+        if item == .history {
+            VoiceHistoryView(model:model, history: model.voiceHistory, chinese: model.language == .chinese)
+        } else {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    if item != .assistant { Text(panelTitle(item)).panelTitleStyle() }
+                    Spacer()
+                    Button(l("完成", "Done")) { panel = nil }
+                        .buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
                 }
-                .padding(24).frame(width: 620, height: 440)
-                .settingsControls()
+                if item != .assistant { KMTheme.line.frame(height: 1) }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch item {
+                        case .languages: languages
+                        case .styles: WritingStylesView(model: model)
+                        case .dictionary: VocabularyView(model:model)
+                        case .advanced: AdvancedSettings(model:model,metrics:model.metrics)
+                        case .assistant: AssistantView(model:model)
+                        case .history: EmptyView()
+                        }
+                    }.padding(.horizontal, 4).padding(.vertical, 6)
+                }
             }
+            .padding(24).frame(width: 660, height: 500)
+            .settingsControls()
         }
     }
 
-    private enum Panel: String, Identifiable {
+    enum Panel: String, Identifiable {
         case languages, dictionary, styles, history, advanced, assistant
         var id: String { rawValue }
     }
@@ -206,7 +211,7 @@ struct VoiceSettingsView: View {
                     SettingsSwitch(title: l("优先使用语音手势","Prioritize voice gestures"),
                                    detail: l("覆盖冲突的 Siri 自定义操作","Overrides conflicting custom Siri actions"), isOn: options.overrideSiri)
                     if model.siriMappingConflict && !model.voiceOptions.overrideSiri {
-                        Text(l("当前配置有冲突，已保留原 Siri 按键操作。","Custom Siri bindings are active for this profile.")).foregroundStyle(.orange)
+                        Text(l("当前配置有冲突，已保留原 Siri 按键操作。","Custom Siri bindings are active for this profile.")).foregroundStyle(KMTheme.warning)
                     }
                 }
             }
@@ -219,7 +224,7 @@ struct VoiceSettingsView: View {
                 ForEach(keys, id: \.self) { key in
                     Text(key).font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 8).frame(minWidth: 30, minHeight: 25)
-                        .background(KMTheme.card)
+                        .background(KMTheme.card, in: KMTheme.fieldShape)
                         .fieldBorder()
                 }
             }
@@ -239,10 +244,9 @@ struct VoiceSettingsView: View {
     @ViewBuilder private var recognitionPicker: some View {
         let config = model.configuration.recognition
         SettingsRow(title: l("识别方式","Recognition")) {
-            Picker("", selection: setting(\.local)) {
-                Text(l("本地","Local")).tag(true)
-                Text(l("云端","Cloud")).tag(false)
-            }.labelsHidden().pickerStyle(.segmented).frame(width:160)
+            SettingsTabs(title: l("识别方式", "Recognition"), selection: setting(\.local), options: [
+                (true, l("本地", "Local")), (false, l("云端", "Cloud"))
+            ]).frame(width: 160)
         }
         if config.local {
             if !downloads.installed.isEmpty {
@@ -328,13 +332,18 @@ struct VoiceSettingsView: View {
             }
             ForEach(model.voiceOptions.languages, id: \.self) { name in
                 HStack {
-                    Text(name)
+                    Text(name).font(KMTheme.control)
                     Spacer()
                     Button { move(name, -1) } label: { Image(systemName: "arrow.up") }
+                        .accessibilityLabel(l("上移", "Move up")).disabled(name == model.voiceOptions.languages.first)
                     Button { move(name, 1) } label: { Image(systemName: "arrow.down") }
-                    Button { model.voiceOptions.languages.removeAll { $0 == name } } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel(l("下移", "Move down")).disabled(name == model.voiceOptions.languages.last)
+                    Button(role: .destructive) { model.voiceOptions.languages.removeAll { $0 == name } } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel(l("移除", "Remove") + " " + name)
                         .disabled(model.voiceOptions.languages.count == 1)
                 }
+                .buttonStyle(SettingsAction(kind: .icon))
+                .padding(8).settingsSurface()
                 .draggable(name)
                 .dropDestination(for: String.self) { items, _ in
                     guard let item = items.first, let i = model.voiceOptions.languages.firstIndex(of: item),

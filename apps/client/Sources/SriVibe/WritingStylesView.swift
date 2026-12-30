@@ -115,7 +115,7 @@ struct WritingStylesView: View {
                    "Installed apps use presets automatically. Customize or reset each app. Browsers detect sites by default."))
                 .settingsNote()
             HStack {
-                TextField(l("搜索应用", "Search apps"), text: $query)
+                SettingsSearch(title: l("搜索应用", "Search apps"), query: $query, clearLabel: l("清空搜索", "Clear search"))
                 Button(l("添加其他应用…", "Add another app…")) {
                     guard let app = model.chooseProfileApplication() else { return }
                     if WritingPreset.style(for: app.identifier) == nil && model.voiceOptions.styles[app.identifier] == nil {
@@ -125,7 +125,7 @@ struct WritingStylesView: View {
                     refresh()
                 }
             }
-            Divider()
+            KMTheme.line.frame(height: 1)
             ForEach(apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
                 || $0.id.localizedCaseInsensitiveContains(query) }) { app in
                 row(app)

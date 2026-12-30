@@ -122,7 +122,7 @@ struct ReviewTeamRoute: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(l("确认任务归属", "Confirm task destination")).font(.title2.weight(.semibold))
+            Text(l("确认任务归属", "Confirm task destination")).panelTitleStyle()
             Text(review.message).settingsNote()
             SettingsRow(title: l("项目", "Project")) {
                 SettingsSelector(

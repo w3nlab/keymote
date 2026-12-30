@@ -57,18 +57,18 @@ struct ProjectForm<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             Text(impact == nil ? title : l("确认变更", "Review changes"))
-                .font(.title2.weight(.semibold)).lineLimit(2).accessibilityAddTraits(.isHeader)
-            Divider()
+                .panelTitleStyle().lineLimit(2)
+            KMTheme.line.frame(height: 1)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let impact { reviewImpact(impact) } else { content().disabled(busy) }
                 }.padding(2).frame(maxWidth: .infinity, alignment: .leading)
             }
             if let error {
-                Label(error, systemImage: "exclamationmark.triangle").settingsNote().notice().accessibilityLabel(
+                Label(error, systemImage: "exclamationmark.triangle").font(KMTheme.note).foregroundStyle(KMTheme.danger).notice().accessibilityLabel(
                     error)
             }
-            Divider()
+            KMTheme.line.frame(height: 1)
             HStack(spacing: 10) {
                 if busy { ProgressView().controlSize(.small) }
                 Spacer()
@@ -200,17 +200,14 @@ struct ProjectField: View {
     @Binding var text: String
     var placeholder: String = ""
     var multiline = false
-    @FocusState private var focused: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).fontWeight(.medium)
             if multiline {
-                TextEditor(text: $text).scrollContentBackground(.hidden).focused($focused)
-                    .padding(7).frame(height: 84).fieldBorder(focused: focused).accessibilityLabel(title)
+                TextEditor(text: $text).scrollContentBackground(.hidden)
+                    .frame(height: 72).settingsField().accessibilityLabel(title)
             } else {
-                TextField(placeholder, text: $text).textFieldStyle(.plain).focused($focused)
-                    .padding(.horizontal, 10).frame(height: 31).fieldBorder(focused: focused).accessibilityLabel(
-                        title)
+                TextField(placeholder, text: $text).settingsField().accessibilityLabel(title)
             }
         }
     }

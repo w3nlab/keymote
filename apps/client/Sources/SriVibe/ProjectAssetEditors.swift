@@ -313,7 +313,7 @@ struct GrantEditor: View {
             review: { try await hub.checkImpact(path, body: payload) },
             save: { _ = try await hub.mutate(path, method: "PUT", body: payload) }
         ) {
-            Text((hub.project?.name ?? "") + "  /  " + binding.scope).settingsNote()
+            Text((hub.project?.name ?? "") + "  /  " + binding.scope).settingsNote().notice()
             ForEach(binding.allowedActions, id: \.self) { action in
                 let required = binding.approvalActions.contains(action)
                 let teamMode = draft.teamModes[action] ?? .unassigned
@@ -406,7 +406,7 @@ struct AssetPreview: View {
                 ) { id in teams.first { $0.id == id }?.name ?? "" }
             }
             if let error {
-                Text(error).settingsNote().notice()
+                Text(error).font(KMTheme.note).foregroundStyle(KMTheme.danger).notice()
             } else if loading {
                 ProgressView().controlSize(.small)
             } else if rows.isEmpty {
@@ -421,6 +421,7 @@ struct AssetPreview: View {
                         ForEach(Array(row.permissions.enumerated()), id: \.offset) { _, entry in
                             SettingsRow(title: entry.roleName) {
                                 Text(l.title(entry.action) + (entry.approval ? l(" · 需审批", " · Approval") : ""))
+                                    .foregroundStyle(entry.approval ? KMTheme.warning : KMTheme.ink)
                             }
                         }
                     }

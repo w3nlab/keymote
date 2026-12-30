@@ -127,7 +127,7 @@ struct ProjectTaskScope: View {
                                 hub.taskAssets[i].candidate = value
                             }
                         })
-                ).font(.system(.body, design: .monospaced)).frame(height: 62).fieldBorder()
+                ).font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden).frame(height: 50).settingsField()
             }
         }
     }
@@ -183,7 +183,7 @@ struct ProjectOperationReview: View {
                         detail: l.scope(op.scope, adapter: op.adapter) + " · " + op.roleName
                     ) {
                         Text(state(op.state)).font(.callout).foregroundStyle(
-                            op.state == "pending" ? Color.orange : Color.secondary)
+                            op.state == "pending" ? KMTheme.warning : KMTheme.body)
                     }
                     if let expires = op.expiresAt, ["pending", "approved"].contains(op.state) {
                         Text(

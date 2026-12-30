@@ -161,24 +161,22 @@ struct AssistantView: View {
                         "Live answers use OpenAI web search and may cost extra. Selection questions include selected text. Named searches open in your browser. GitHub receives only repository keywords."
                     )
                 ).settingsNote()
-                Picker(
-                    l("默认搜索引擎", "Default search engine"),
-                    selection: Binding(
-                        get: { engine }, set: { model.voiceOptions.preferences.browserEngine = $0 })
-                ) {
-                    Text("Google").tag("google")
-                    Text("Bing").tag("bing")
-                }.fixedSize()
+                let title = l("默认搜索引擎", "Default search engine")
+                SettingsRow(title: title) {
+                    SettingsSelector(title: title, selection: Binding(
+                        get: { engine }, set: { model.voiceOptions.preferences.browserEngine = $0 }),
+                        choices: ["google", "bing"]) { $0.capitalized }
+                }
             }
             TextField(
                 !continuing ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
                 text: $question
-            )
+            ).settingsField()
             .disabled(busy)
-            TextField(l("可选材料，手动粘贴", "Optional pasted material"), text: $material, axis: .vertical).lineLimit(2...5)
+            TextField(l("可选材料，手动粘贴", "Optional pasted material"), text: $material, axis: .vertical).lineLimit(2...5).settingsField()
                 .disabled(busy)
             HStack {
-                Button(l("提问", "Ask")) { run() }.disabled(
+                Button(l("提问", "Ask")) { run() }.buttonStyle(SettingsAction(kind: .primary)).disabled(
                     busy || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 if busy { Button(l("停止", "Stop")) { task?.cancel() } }
                 if let response {
@@ -202,10 +200,10 @@ struct AssistantView: View {
                 AssistantTeamProgress(hub: model.team, id: id, chinese: model.language == .chinese)
             }
             if !actionResult.isEmpty { Text(actionResult).settingsNote() }
-            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            if !error.isEmpty { Text(error).foregroundStyle(KMTheme.warning) }
             if enabled {
-                Divider()
-                TextField(l("仅发送此检索词", "Only this query will be sent"), text: $query)
+                KMTheme.line.frame(height: 1)
+                TextField(l("仅发送此检索词", "Only this query will be sent"), text: $query).settingsField()
                 HStack {
                     Button(l("查询 ", "Search ") + wiki) {
                         if let url = SearchProvider.url(query, host: wiki, api: true) { run(url) }
@@ -218,7 +216,7 @@ struct AssistantView: View {
                 ForEach(results, id: \.self) { url in
                     Link(url.lastPathComponent, destination: url)
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(KMTheme.link)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -252,9 +250,9 @@ private struct AssistantTeamProgress: View {
                     Button(chinese ? "查看任务" : "View task") { hub.open(id) }
                 }
                 if !task.output.isEmpty { Text(task.output).lineLimit(8).textSelection(.enabled) }
-                if let error = task.failureMessage(chinese: chinese) { Text(error).foregroundStyle(.orange) }
+                if let error = task.failureMessage(chinese: chinese) { Text(error).foregroundStyle(KMTheme.warning) }
                 if !hub.online { Text(chinese ? "等待重新连接" : "Reconnecting").settingsNote() }
-            }.padding(12).background(KMTheme.card)
+            }.padding(12).settingsSurface()
         }
     }
 }

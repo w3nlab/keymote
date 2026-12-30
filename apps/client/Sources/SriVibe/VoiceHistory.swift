@@ -169,7 +169,7 @@ struct VoiceHistoryView: View {
             }
             Spacer()
             HStack(spacing: 4) {
-                Button(l("详情","Details")) { detail = item }.buttonStyle(.borderless)
+                Button(l("详情","Details")) { detail = item }.buttonStyle(SettingsAction(kind: .text))
                 Button {
                     copyFailed = !VoiceHistory.copy(item.text)
                     copied = copyFailed ? nil : item.id
@@ -184,38 +184,41 @@ struct VoiceHistoryView: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Text(l("语音历史记录", "Voice history")).font(.title2.bold())
+                Text(l("语音历史记录", "Voice history")).panelTitleStyle()
                 Spacer()
                 Button(l("清空…", "Clear all…"), role: .destructive) { clearing = true }
                     .disabled(history.entries.isEmpty && !history.failed)
-                Button(l("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
             }
             HStack {
-                TextField(l("搜索","Search"),text:$query)
-                Picker("",selection:$mode) {
-                    Text(l("全部","All")).tag("")
-                    Text(l("听写","Dictation")).tag("dictate")
-                    Text(l("翻译","Translation")).tag("translate")
-                    Text(l("修改","Edit")).tag("edit")
-                }.labelsHidden().fixedSize()
+                SettingsSearch(title: l("搜索", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search"))
+                SettingsSelector(title: l("模式", "Mode"), selection: $mode,
+                                 choices: ["", "dictate", "translate", "edit"]) { value in
+                    switch value {
+                    case "dictate": l("听写", "Dictation")
+                    case "translate": l("翻译", "Translation")
+                    case "edit": l("修改", "Edit")
+                    default: l("全部", "All")
+                    }
+                }.fixedSize()
                 Toggle(l("日期","Date"),isOn:$byDay)
                 if byDay { DatePicker("",selection:$day,displayedComponents:.date).labelsHidden() }
             }
             Text(l("本机加密 · 录音占用 ","Local encrypted audio · ") + ByteCountFormatter.string(fromByteCount:Int64(history.audioBytes), countStyle:.file)).settingsNote()
             if history.failed {
                 Text(l("无法读写历史记录，请检查钥匙串和磁盘权限。", "Cannot read or save history. Check Keychain and disk access."))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(KMTheme.warning)
             }
-            if history.audioSkipped { Text(l("最近一次录音超过空间上限，仅保存文字。","Latest recording exceeded the storage limit. Text only.")).foregroundStyle(.orange) }
-            if copyFailed { Text(l("复制失败，请重试", "Copy failed. Try again.")).foregroundStyle(.orange) }
+            if history.audioSkipped { Text(l("最近一次录音超过空间上限，仅保存文字。","Latest recording exceeded the storage limit. Text only.")).foregroundStyle(KMTheme.warning) }
+            if copyFailed { Text(l("复制失败，请重试", "Copy failed. Try again.")).foregroundStyle(KMTheme.warning) }
             if history.entries.isEmpty {
                 ContentUnavailableView(l("暂无记录", "No history"), systemImage: "clock")
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(days, id: \.self) { day in
-                            Text(dayTitle(day)).font(.headline).padding(.top, 5)
-                            Divider()
+                            Text(dayTitle(day)).sectionHeading().padding(.top, 5)
+                            KMTheme.line.frame(height: 1)
                             ForEach(filtered.filter { Calendar.current.isDate($0.date, inSameDayAs: day) }) { item in
                                 entry(item)
                             }

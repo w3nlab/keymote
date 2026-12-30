@@ -3,6 +3,8 @@
 Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi MIRC
 (VID/PID `2717:32B8`) to keyboard and system actions.
 
+[界面设计规范与组件预览](DESIGN.md)
+
 ## Features
 
 - Configurable tap and long-press actions for the directional clickpad, Back,

@@ -162,15 +162,15 @@ struct TeamProjectPicker: View {
                     $0 + $1.pending
                 }
                 if count > 0 {
-                    Text(String(count)).font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Text(String(count)).font(.caption.weight(.semibold)).foregroundStyle(KMTheme.warning)
                         .padding(.horizontal, 5).padding(.vertical, 2).background(
-                            Color.orange.opacity(0.12)
+                            KMTheme.warning.opacity(0.12), in: Capsule()
                         )
                         .help(l("其他项目有待审批操作", "Pending approvals in other projects"))
                 }
             }
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(KMTheme.ink)
         .frame(maxWidth: 210, alignment: .leading)
         .accessibilityLabel(l("切换项目", "Switch project")).help(hub.project?.name ?? l("选择项目", "Select project"))
     }
@@ -281,7 +281,7 @@ struct TeamProjectPages: View {
                     SettingsRow(title: team.name, detail: team.enabled ? detail : l("已停用", "Disabled")) {
                         if !team.legacy {
                             if (source?.version ?? 0) > (team.templateVersion ?? 0) {
-                                Text(l("模板可更新", "Update available")).foregroundStyle(.orange)
+                                Text(l("模板可更新", "Update available")).foregroundStyle(KMTheme.warning)
                             }
                             Button(l("团队视角", "Team view")) { hub.panel = .preview(team) }
                                 .buttonStyle(SettingsAction(kind: .text)).disabled(!canEdit || !team.enabled)
@@ -381,13 +381,13 @@ struct TeamProjectPages: View {
                                     }
                                     .foregroundStyle(
                                         level == "approval"
-                                            ? Color.orange
+                                            ? KMTheme.warning
                                             : ["unassigned", "denied"].contains(level)
-                                                ? Color.secondary : Color.primary
+                                                ? KMTheme.body : KMTheme.ink
                                     )
                                     .frame(minWidth: 92, maxWidth: 138, minHeight: 30)
                                     .background(
-                                        ["read", "write", "custom"].contains(level) ? KMTheme.card : Color.clear)
+                                        ["read", "write", "custom"].contains(level) ? KMTheme.raised : Color.clear, in: KMTheme.fieldShape)
                                 }.buttonStyle(SettingsAction(kind: .row)).disabled(
                                     !canEdit || !team.enabled || !asset.enabled
                                 )

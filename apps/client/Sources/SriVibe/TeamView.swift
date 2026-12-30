@@ -3,7 +3,6 @@ import SwiftUI
 struct TeamView: View {
     @ObservedObject var hub: TeamHub
     let chinese: Bool
-    @FocusState private var searching: Bool
     private var search: String {
         get { hub.taskSearch }
         nonmutating set { hub.taskSearch = newValue }
@@ -93,7 +92,7 @@ struct TeamView: View {
                             overview
                         }
                     }
-                    .settingsColumn().padding(.bottom, 38)
+                    .settingsColumn().padding(.bottom, KMTheme.inset)
                 }
                 .id("\(hub.workspace.projectID ?? "")/\(hub.section)")
             }
@@ -168,12 +167,12 @@ struct TeamView: View {
             ForEach(sections, id: \.page) { entry in
                 if icons {
                     SidebarItem(title: entry.name, symbol: entry.symbol, selected: entry.page == hub.section,
-                                compact: false) { hub.section = entry.page }
+                                compact: false, horizontal: true) { hub.section = entry.page }
                     .fixedSize()
                 } else {
                     Button { hub.section = entry.page } label: {
                         Text(entry.name).lineLimit(1).padding(.horizontal,10).frame(height:34)
-                    }.buttonStyle(SettingsSelectionStyle(selected: entry.page == hub.section))
+                    }.buttonStyle(SettingsSelectionStyle(selected: entry.page == hub.section, horizontal: true))
                 }
             }
             Spacer(minLength: 8)
@@ -334,7 +333,7 @@ struct TeamView: View {
                     }
                 }
                 .frame(width: 236)
-                Divider()
+                KMTheme.line.frame(width: 1)
                 if let task = active {
                     TeamTaskDetail(hub: hub, task: task, chinese: chinese).id(task.id)
                 } else {
@@ -347,19 +346,9 @@ struct TeamView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(l("搜索任务", "Search tasks"), text: $hub.taskSearch)
-                .textFieldStyle(.plain).focused($searching)
-                .help(l("在已加载的任务中搜索", "Search loaded tasks"))
-            if !search.isEmpty {
-                Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain).accessibilityLabel(l("清除搜索", "Clear search"))
-            }
-        }
-        .padding(.horizontal, 9).frame(height: 30).fieldBorder(focused: searching)
+        SettingsSearch(title: l("搜索任务", "Search tasks"), query: $hub.taskSearch,
+                       clearLabel: l("清除搜索", "Clear search"))
+            .help(l("在已加载的任务中搜索", "Search loaded tasks"))
     }
 
     private func taskRow(_ task: TeamTask, selected: Bool) -> some View {
@@ -402,10 +391,10 @@ struct TeamTaskStatus: View {
 
 extension TeamTask {
     var statusColor: Color {
-        if awaiting || status == "needs_attention" { return .orange }
-        if status == "succeeded" { return .green }
-        if status == "failed" { return .red }
-        return finished ? .secondary : KMTheme.blue
+        if awaiting || status == "needs_attention" { return KMTheme.warning }
+        if status == "succeeded" { return KMTheme.success }
+        if status == "failed" { return KMTheme.danger }
+        return finished ? .secondary : KMTheme.focus
     }
 }
 
@@ -428,7 +417,7 @@ struct TeamTaskComposer: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text(l("新建任务", "New task")).font(.title2.weight(.semibold)).fixedSize()
+                Text(l("新建任务", "New task")).panelTitleStyle().fixedSize()
                 Spacer()
                 if let project = hub.project {
                     Text(project.name).lineLimit(1).truncationMode(.middle).settingsNote()
@@ -458,13 +447,13 @@ struct TeamTaskComposer: View {
                             .allowsHitTesting(false).accessibilityHidden(true)
                     }
                 }
-                .padding(10).frame(height: 140).fieldBorder(focused: editing)
+                .frame(height: 128).settingsField(focused: editing)
             if let error = hub.error {
                 Label(error, systemImage: "exclamationmark.triangle").settingsNote().notice()
             }
             HStack(spacing: 10) {
                 Text("\(hub.draft.count) / 8000").font(.system(size: 12)).monospacedDigit()
-                    .foregroundStyle(hub.draft.count > 8000 ? Color.red : .secondary)
+                    .foregroundStyle(hub.draft.count > 8000 ? KMTheme.danger : KMTheme.body)
                 Spacer()
                 if hub.sending { ProgressView().controlSize(.small) }
                 Button(l("取消", "Cancel")) { hub.taskAssets = []; hub.composing = false }

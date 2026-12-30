@@ -71,7 +71,7 @@ struct TeamTaskDetail: View {
     }
 
     private var prompt: some View {
-        let text = Text(task.prompt).font(.system(size: 15, weight: .semibold))
+        let text = Text(task.prompt).font(.system(size: 16, weight: .semibold))
         return text.lineLimit(expandedPrompt ? nil : 3)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -161,7 +161,7 @@ struct TeamTaskDetail: View {
     private func result(_ text: String, rolledBack: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 7) {
             Image(systemName: rolledBack ? "arrow.uturn.backward.circle" : "checkmark.circle")
-                .foregroundStyle(rolledBack ? Color.orange : .green)
+                .foregroundStyle(rolledBack ? KMTheme.warning : KMTheme.positiveText)
             Text(text).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -244,7 +244,7 @@ struct TeamTaskDetail: View {
                     HStack {
                         Text(l("第 \(review.attempt) 轮", "Round \(review.attempt)"))
                         Text(review.approved ? l("通过", "Passed") : l("返工", "Changes requested"))
-                            .foregroundStyle(review.approved ? Color.green : .orange)
+                            .foregroundStyle(review.approved ? KMTheme.positiveText : KMTheme.warning)
                         Spacer()
                         Text(String(review.commit.prefix(8))).monospaced().foregroundStyle(
                             .secondary)

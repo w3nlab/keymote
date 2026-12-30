@@ -131,7 +131,7 @@ struct RoleEditor: View {
                         set: {
                             if roles.indices.contains(i) { roles[i].name = $0 }
                         })
-                ).textFieldStyle(.plain).padding(8).fieldBorder()
+                ).settingsField()
                 ForEach(["read", "write"], id: \.self) { tool in
                     Toggle(
                         tool == "read" ? l("读取", "Read") : l("写入", "Write"),
@@ -161,7 +161,7 @@ struct RoleEditor: View {
                         roles.indices.contains(i) ? roles[i].instructions : ""
                     }, set: { if roles.indices.contains(i) { roles[i].instructions = $0 } }), axis: .vertical
             )
-            .lineLimit(1...5).textFieldStyle(.plain).padding(8).fieldBorder()
+            .lineLimit(1...5).settingsField()
         }
     }
 }
@@ -350,7 +350,7 @@ struct DraftHandoffEditor: View {
             } else if let draft {
                 Text(draft.content).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .lineSpacing(3)
-                Divider()
+                KMTheme.line.frame(height: 1)
                 if draft.recipients.isEmpty {
                     Text(
                         l(

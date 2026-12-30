@@ -2,6 +2,8 @@
 
 Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI 团队默认关闭，原有本地命令、听写和云端模型配置独立运行。
 
+[客户端设计规范与页面预览](DESIGN.md) · [SwiftUI 组件使用指南](apps/client/DESIGN.md)
+
 | 目录 | 职责 | 状态 |
 | --- | --- | --- |
 | [apps/client](apps/client/README.md) | macOS 菜单栏、遥控器、语音与助手 | Swift 6，使用 SwiftPM |

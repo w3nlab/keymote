@@ -25,6 +25,27 @@ final class RecognitionTests: XCTestCase {
         XCTAssertThrowsError(try part.validate(file))
     }
 
+    func testDeleteOnlySelectedModelAndItsSidecars() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let store = ModelStore(root: root)
+        for model in [ASRModel.sense, .tiny] {
+            try fm.createDirectory(at: store.directory(model), withIntermediateDirectories: true)
+            for part in model.files {
+                try Data([1]).write(to: store.directory(model).appending(path: part.name))
+            }
+        }
+        let extra = store.directory(.sense).appending(path: "notes.txt")
+        try Data([2]).write(to: extra)
+        try store.remove(.sense)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: store.directory(.sense).path), ["notes.txt"])
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: store.directory(.tiny).path).count, 2)
+        try store.remove(.tiny)
+        XCTAssertFalse(fm.fileExists(atPath: store.directory(.tiny).path))
+        try store.remove(.tiny)
+    }
+
     func testRejectIncompletePackage() throws {
         let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temp) }

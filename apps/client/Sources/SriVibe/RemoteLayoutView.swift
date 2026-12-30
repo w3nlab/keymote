@@ -109,7 +109,7 @@ struct InteractiveRemoteLayout: View {
         Button { selectedButton = button } label: {
             ZStack {
                 Circle()
-                    .fill(button == selectedButton ? Color.accentColor : Color(white: 0.14))
+                    .fill(button == selectedButton ? KMTheme.accent : Color(white: 0.14))
                 Circle()
                     .fill(LinearGradient(colors: [.white.opacity(0.06), .clear, .black.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 if let icon {
@@ -135,7 +135,7 @@ struct InteractiveRemoteLayout: View {
         let sector = RemoteDirectionSector(angle: angle, innerRatio: innerRatio)
         return Button { selectedButton = button } label: {
             ZStack {
-                sector.fill(button == selectedButton ? Color.accentColor : .clear)
+                sector.fill(button == selectedButton ? KMTheme.accent : .clear)
                 Circle()
                     .fill(button == selectedButton ? .white.opacity(0.9) : .white.opacity(dotOpacity))
                     .frame(width: dotSize, height: dotSize)
@@ -156,7 +156,7 @@ struct InteractiveRemoteLayout: View {
             // Siri lives on the narrow right edge, rather than on the front.
             Button { selectedButton = .siri } label: {
                 RoundedRectangle(cornerRadius: 1.5)
-                    .fill(selectedButton == .siri ? Color.accentColor : Color(white: 0.76))
+                    .fill(selectedButton == .siri ? KMTheme.accent : Color(white: 0.76))
                     .frame(width: 4, height: 53)
                     .overlay(RoundedRectangle(cornerRadius: 1.5).stroke(.black.opacity(0.17), lineWidth: 0.6))
                     .frame(width: 24, height: 62)
@@ -242,7 +242,7 @@ struct InteractiveRemoteLayout: View {
                 .font(.system(size: 17, weight: .regular))
                 .foregroundStyle(button == selectedButton ? .white : Color(white: 0.8))
                 .frame(width: 44, height: 49)
-                .background(button == selectedButton ? Color.accentColor : .clear)
+                .background(button == selectedButton ? KMTheme.accent : .clear)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -252,16 +252,17 @@ struct InteractiveRemoteLayout: View {
 
     private var annotations: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(selectedButton.title(language)).font(.title3.weight(.semibold))
+            Text(selectedButton.title(language)).panelTitleStyle()
             MappingPickerRow(model: model, profile: profile, button: selectedButton)
+                .padding(12).settingsSurface()
             if model.isMIRC {
                 Text(language == .chinese ? "布局为按键示意。此型号已内置实测按键映射；可通过“学习按键”重新校准。" : "Schematic layout. Verified key assignments are built in; use Learn key to recalibrate.")
                     .font(.caption).foregroundStyle(.secondary)
                 Text(model.runtimeMessage).font(.caption).textSelection(.enabled)
             }
-            Divider().padding(.vertical, 2)
+            KMTheme.line.frame(height: 1).padding(.vertical, 2)
             Text(language == .chinese ? "按键图例" : "Button legend")
-                .font(.headline)
+                .sectionHeading()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -275,11 +276,8 @@ struct InteractiveRemoteLayout: View {
                                     }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(7)
-                                .background(button == selectedButton ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 7))
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(SettingsSelectionStyle(selected: button == selectedButton, inset: 8))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .id(button)
@@ -317,7 +315,7 @@ struct MappingPickerRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            VStack(alignment: .leading, spacing: 8) {
                 picker(language == .chinese ? "轻按" : "Tap", .tap)
                 picker(language == .chinese ? "双击" : "Double tap", .doubleTap)
                 picker(language == .chinese ? "长按" : "Hold", .hold)
@@ -340,12 +338,14 @@ struct MappingPickerRow: View {
     private var language: AppLanguage { model.language }
 
     private func picker(_ label: String, _ gesture: ButtonGesture) -> some View {
-        Picker(label, selection: Binding(
-            get: { model.configuredAction(for: button, gesture: gesture, profile: profile) },
-            set: { model.setAction($0, for: button, gesture: gesture, profile: profile) }
-        )) {
-            ForEach(AppConfiguration.allowedActions(for: profile), id: \.self) { action in
-                Text(action == .launchSelectedApplication ? (language == .chinese ? "启动 \(model.tvApplicationName)" : "Launch \(model.tvApplicationName)") : action.title(language)).tag(action)
+        SettingsRow(title: label) {
+            SettingsSelector(title: label, selection: Binding(
+                get: { model.configuredAction(for: button, gesture: gesture, profile: profile) },
+                set: { model.setAction($0, for: button, gesture: gesture, profile: profile) }
+            ), choices: AppConfiguration.allowedActions(for: profile)) { action in
+                action == .launchSelectedApplication
+                    ? (language == .chinese ? "启动 \(model.tvApplicationName)" : "Launch \(model.tvApplicationName)")
+                    : action.title(language)
             }
         }
     }

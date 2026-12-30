@@ -11,50 +11,63 @@ enum KMTheme {
         })
     }
 
-    static let canvas = adaptive(0x000000, 0xffffff)
-    static let rail = adaptive(0x0d0d0d, 0xf5f5f5)
-    static let card = adaptive(0x1a1a1a, 0xf0f0f0)
-    static let raised = adaptive(0x262626, 0xe4e4e4)
-    static let line = adaptive(0x3c3c3c, 0xcccccc)
-    static let outline = adaptive(0x7e7e7e, 0x767676)
-    static let ink = adaptive(0xffffff, 0x000000)
-    static let body = adaptive(0xbbbbbb, 0x515151)
-    static let blue = adaptive(0x1c69d4, 0x1c69d4)
-    static let success = adaptive(0x0fa336, 0x087528)
-    static let danger = adaptive(0xff786e, 0xb41e12)
+    // The sidebar and filled controls keep their own light-on-dark contrast in either appearance.
+    static let sidebar = Color(red: 47/255, green: 63/255, blue: 82/255)
+    static let selection = Color(red: 211/255, green: 228/255, blue: 243/255)
+    static let accent = Color(red: 65/255, green: 103/255, blue: 144/255)
+    static let accentHover = Color(red: 53/255, green: 84/255, blue: 119/255)
 
-    static let title = Font.system(size: 32, weight: .bold)
-    static let heading = Font.system(size: 14, weight: .bold)
+    static let canvas = adaptive(0x1c2531, 0xf6f3ee)
+    static let rail = adaptive(0x222f3e, 0xedeae5)
+    static let card = adaptive(0x293749, 0xffffff)
+    static let raised = adaptive(0x3a526b, 0xd3e4f3)
+    static let line = adaptive(0x46576b, 0xdcdfe2)
+    static let outline = adaptive(0x90a5bb, 0x808e9c)
+    static let ink = adaptive(0xf2f5f9, 0x263443)
+    static let body = adaptive(0xc1cddd, 0x536376)
+    static let brand = adaptive(0xd3e4f3, 0x2f3f52)
+    static let focus = adaptive(0x9bc5f0, 0x416790)
+    static let sidebarSuccess = Color(red: 125/255, green: 217/255, blue: 179/255)
+    static let success = adaptive(0x7dd9b3, 0x217555)
+    static let warning = adaptive(0xffc48a, 0x924411)
+    static let link = adaptive(0xb4d7fa, 0x365e88)
+    static let positiveText = success
+    static let danger = adaptive(0xffaaa7, 0xb52936)
+
+    static let title = Font.system(size: 26, weight: .semibold, design: .rounded)
+    static let heading = Font.system(size: 16, weight: .semibold, design: .rounded)
     static let control = Font.system(size: 13, weight: .medium)
     static let note = Font.system(size: 12)
     static let controlHeight: CGFloat = 32
-    static let pageGap: CGFloat = 24
+    static let pageGap: CGFloat = 20
     static let inset: CGFloat = 40
     static let column: CGFloat = 760
+    static let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    static let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
 
     struct Signature: View {
         var body: some View {
-            HStack(spacing: 0) {
-                Color(red: 0, green: 102/255, blue: 177/255)
-                KMTheme.blue
-                Color(red: 226/255, green: 39/255, blue: 24/255)
-            }
-            .frame(width: 30, height: 18)
-            .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.4, d: 1, tx: 3.6, ty: 0))
-            .frame(width: 38)
-            .accessibilityHidden(true)
+            Image(systemName: "waveform")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(KMTheme.sidebar)
+                .frame(width: 34, height: 34)
+                .background(KMTheme.selection, in: Circle())
+                .accessibilityHidden(true)
         }
     }
 }
 
 extension View {
     func settingsSurface() -> some View {
-        background(KMTheme.card)
-            .overlay { Rectangle().strokeBorder(KMTheme.line).allowsHitTesting(false) }
+        background {
+            KMTheme.cardShape.fill(KMTheme.card)
+                .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+                .shadow(color: .black.opacity(0.04), radius: 6, y: 3)
+        }
     }
 
     func sectionHeading() -> some View {
-        font(KMTheme.heading).tracking(1.5).textCase(.uppercase)
-            .foregroundStyle(KMTheme.ink).accessibilityAddTraits(.isHeader)
+        font(KMTheme.heading).tracking(-0.15)
+            .foregroundStyle(KMTheme.brand).accessibilityAddTraits(.isHeader)
     }
 }

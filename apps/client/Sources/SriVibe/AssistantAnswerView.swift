@@ -64,9 +64,9 @@ struct AssistantAnswerView: View {
                 .id(answer.text)
                 .textSelection(.enabled)
             if let date = answer.date {
-                Divider()
+                KMTheme.line.frame(height: 1)
                 Label(
-                    (chinese ? "来源 · " : "Sources · ") + date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: chinese ? "zh-Hans" : "en"))),
+                    date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(Locale(identifier: chinese ? "zh-Hans" : "en"))),
                     systemImage: "globe"
                 ).font(.caption).foregroundStyle(.secondary)
                 ForEach(Array(answer.sources.enumerated()), id: \.offset) { index, source in
@@ -86,7 +86,7 @@ struct AssistantAnswerView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(KMTheme.link)
                     .help(source.url.absoluteString)
                 }
             }

@@ -104,11 +104,30 @@ final class LocalModelManager: ObservableObject {
         }
     }
 
-    func remove(_ model: ASRModel) {
-        guard active == nil else { return }
+    func replacement(for model: ASRModel) -> ASRModel? {
+        ASRModel.allCases.first { $0 != model && installed.contains($0) && ModelStore.shared.installed($0) }
+    }
+
+    func remove(_ model: ASRModel, app: AppModel) {
+        guard active != model else { return }
+        let settings = app.configuration.recognition
+        let selected = settings.local && settings.model == model
+        if selected && app.voiceSessionActive {
+            error = app.language == .chinese ? "请先结束当前语音会话，再删除正在使用的模型。" : "End the current voice session before deleting its model."
+            return
+        }
+        error = nil
         do {
             try ModelStore.shared.remove(model)
             installed.remove(model)
+            for file in model.files { resume[file.url] = nil }
+            guard selected else { return }
+            if let next = replacement(for: model) {
+                app.useLocalModel(next)
+            } else {
+                // Keep local mode selected so a later recording cannot silently go to the cloud.
+                app.prepareVoiceEngine()
+            }
         } catch { self.error = error.localizedDescription }
     }
 }

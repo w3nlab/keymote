@@ -32,15 +32,12 @@ struct AdvancedSettings: View {
     }
     private var shortcuts: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(l("附加快捷键", "Additional shortcuts")).font(.headline)
+            Text(l("附加快捷键", "Additional shortcuts")).sectionHeading()
             HStack {
-                Picker("", selection: $mode) {
-                    Text(l("听写", "Dictation")).tag(VoiceMode.dictate)
-                    Text(l("翻译", "Translate")).tag(VoiceMode.translate)
-                    Text(l("修改", "Edit")).tag(VoiceMode.edit)
-                }.labelsHidden()
-                Picker("", selection: $trigger) { ForEach(keys, id: \.self) { Text(keyLabel($0)).tag($0) } }
-                    .labelsHidden()
+                SettingsSelector(title: l("模式", "Mode"), selection: $mode, choices: [.dictate, .translate, .edit]) {
+                    $0.title(model.language)
+                }
+                SettingsSelector(title: l("快捷键", "Shortcut"), selection: $trigger, choices: keys, name: keyLabel)
                 Button(values.bindings[trigger] == nil ? l("添加", "Add") : l("已占用", "Bound")) {
                     model.voiceOptions.preferences.bindings[trigger] = mode
                 }.disabled(values.bindings[trigger] != nil)
@@ -101,12 +98,12 @@ struct AdvancedSettings: View {
     private var audio: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Picker(l("麦克风", "Microphone"), selection: prefs.microphone) {
-                    Text(l("系统默认", "System default")).tag("")
-                    ForEach(inputs) { Text($0.name).tag($0.id) }
-                    if !values.microphone.isEmpty && !inputs.contains(where: { $0.id == values.microphone }) {
-                        Text(l("离线，回退为默认设备", "Offline · default fallback")).tag(values.microphone)
-                    }
+                let ids = inputs.map(\.id)
+                let offline = !values.microphone.isEmpty && !ids.contains(values.microphone)
+                SettingsSelector(title: l("麦克风", "Microphone"), selection: prefs.microphone,
+                                 choices: [""] + ids + (offline ? [values.microphone] : [])) { id in
+                    id.isEmpty ? l("系统默认", "System default") :
+                        inputs.first { $0.id == id }?.name ?? l("离线，回退为默认设备", "Offline · default fallback")
                 }.disabled(test != nil)
                 Button(l("刷新", "Refresh")) { inputs = VoiceAudio.inputs }
                 Button(test == nil ? l("测试电平", "Test level") : l("停止", "Stop"), action: toggleTest)
@@ -115,7 +112,7 @@ struct AdvancedSettings: View {
                 ProgressView(value: meter)
                 if !meterStatus.isEmpty { Text(meterStatus).settingsNote() }
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            if !error.isEmpty { Text(error).foregroundStyle(KMTheme.warning) }
             Toggle(l("本地降噪与人声检测", "Local noise suppression and voice detection"), isOn: Binding(
                 get: { values.usesLocalVoiceProcessing },
                 set: { model.voiceOptions.preferences.localVoiceProcessing = $0 }
@@ -131,26 +128,25 @@ struct AdvancedSettings: View {
     private var quality: some View {
         let config = model.cloudConfiguration(for: provider)
         let enhanced = values.enhanced[provider] ?? config.textModel
+        let selectedName = values.quality == "enhanced" ? enhanced : config.textModel
         let quick = !model.voiceOptions.ai || values.quality == "quick"
         return VStack(alignment: .leading, spacing: 10) {
-            Picker(l("质量", "Quality"), selection: prefs.quality) {
-                Text(l("快速", "Quick")).tag("quick")
-                Text(l("标准", "Standard")).tag("standard")
-                Text(l("增强", "Enhanced")).tag("enhanced")
-                Text(l("自动", "Automatic")).tag("auto")
-            }.pickerStyle(.segmented)
+            Text(l("质量", "Quality")).sectionHeading()
+            SettingsTabs(title: l("质量", "Quality"), selection: prefs.quality, options: [
+                ("quick", l("快速", "Quick")), ("standard", l("标准", "Standard")),
+                ("enhanced", l("增强", "Enhanced")), ("auto", l("自动", "Automatic"))
+            ])
             if ["enhanced", "auto"].contains(values.quality) {
-                Picker(
-                    l("增强模型", "Enhanced model"),
-                    selection: Binding(
-                        get: { enhanced }, set: { model.voiceOptions.preferences.enhanced[provider] = $0 })
-                ) {
-                    ForEach(provider.modelChoices(.text, saved: config), id: \.self) { Text($0).tag($0) }
+                let title = l("增强模型", "Enhanced model")
+                SettingsRow(title: title) {
+                    SettingsSelector(title: title, selection: Binding(
+                        get: { enhanced }, set: { model.voiceOptions.preferences.enhanced[provider] = $0 }),
+                        choices: provider.modelChoices(.text, saved: config)) { $0 }
                 }
             }
             Text(
                 l("听写预计 ", "Dictation requests ")
-                    + (quick ? "1" : "2 · " + (values.quality == "enhanced" ? enhanced : config.textModel))
+                    + (quick ? "1" : "2 · " + (selectedName.isEmpty ? l("未配置模型", "No model configured") : selectedName))
                     + l(
                         "，修改和翻译 2 次。自动档对 120 字以上听写、修改和翻译使用增强模型。",
                         " · Edit and translation use 2. Auto enhances dictation of 120+ characters, edits and translations."
@@ -183,16 +179,16 @@ struct AdvancedSettings: View {
                     "Observe verified dictation locally for up to 30 seconds. Excludes secure fields and terminals. Review candidates within 30 days.")
             ).settingsNote()
             if values.learn {
-                Picker(l("学习范围", "Learning scope"), selection: Binding(
-                    get: { values.learnAllApps != false },
-                    set: { model.voiceOptions.preferences.learnAllApps = $0 }
-                )) {
-                    Text(l("全部应用", "All apps")).tag(true)
-                    Text(l("指定应用", "Selected apps")).tag(false)
-                }.fixedSize()
+                let title = l("学习范围", "Learning scope")
+                SettingsRow(title: title) {
+                    SettingsSelector(title: title, selection: Binding(
+                        get: { values.learnAllApps != false },
+                        set: { model.voiceOptions.preferences.learnAllApps = $0 }
+                    ), choices: [true, false]) { $0 ? l("全部应用", "All apps") : l("指定应用", "Selected apps") }
+                }
                 if values.learnAllApps == false { allowlist(prefs.apps) }
             }
-            Divider()
+            KMTheme.line.frame(height: 1)
             Toggle(l("从确认保存的历史修订学习风格", "Suggest style from confirmed history revisions"), isOn: prefs.suggest)
             ForEach(values.preferences.keys.sorted(), id: \.self) { id in
                 if let evidence = values.preferences[id] {
@@ -244,13 +240,15 @@ struct AdvancedSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             quality
-            Divider()
+            KMTheme.line.frame(height: 1)
+            Text(l("录音", "Recording")).sectionHeading()
             audio
-            Divider()
+            KMTheme.line.frame(height: 1)
             shortcuts
-            Divider()
+            KMTheme.line.frame(height: 1)
+            Text(l("纠正学习", "Correction learning")).sectionHeading()
             learning
-            Divider()
+            KMTheme.line.frame(height: 1)
             stats
         }
     }

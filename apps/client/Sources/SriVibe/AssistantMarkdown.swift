@@ -124,7 +124,7 @@ struct AssistantMarkdown: View {
         }
         .padding(.leading, CGFloat(max(0, block.depth - 1)) * 14 + (block.quote ? 10 : 0))
         .overlay(alignment: .leading) {
-            if block.quote { Capsule().fill(.secondary.opacity(0.5)).frame(width: 3) }
+            if block.quote { Capsule().fill(KMTheme.focus).frame(width: 3) }
         }
         .padding(.top, block.spacing)
     }
@@ -144,12 +144,12 @@ struct AssistantMarkdown: View {
                         if row == 0 { Divider().gridCellUnsizedAxes(.horizontal) }
                     }
                 }.padding(8)
-            }.background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+            }.background(KMTheme.card, in: KMTheme.fieldShape)
         } else if block.code {
             ScrollView(.horizontal) {
                 Text(verbatim: String(block.text.characters).trimmingCharacters(in: .newlines))
                     .font(.system(.callout, design: .monospaced)).padding(8)
-            }.background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
+            }.background(KMTheme.card, in: KMTheme.fieldShape)
         } else if let level = block.heading {
             Text(block.text)
                 .font(.system(size: level == 1 ? 19 : level == 2 ? 16 : 14, weight: .semibold))

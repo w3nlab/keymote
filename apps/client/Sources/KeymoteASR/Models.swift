@@ -85,7 +85,21 @@ public struct ModelStore: Sendable {
         model.files.allSatisfy { $0.matchesSize(directory(model).appending(path: $0.name)) }
     }
     public func remove(_ model: ASRModel) throws {
-        try FileManager.default.removeItem(at: directory(model))
+        let fm = FileManager.default
+        let folder = directory(model)
+        guard fm.fileExists(atPath: folder.path) else { return }
+        // A user can open this folder in Finder. Never recursively remove unrelated files.
+        let attrs = try fm.attributesOfItem(atPath: folder.path)
+        guard attrs[.type] as? FileAttributeType == .typeDirectory else { throw ASRError.integrity }
+        let contents = try fm.contentsOfDirectory(atPath: folder.path)
+        for part in model.files where contents.contains(part.name) {
+            let url = folder.appending(path: part.name)
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { throw ASRError.integrity }
+            try fm.removeItem(at: url)
+        }
+        // rmdir succeeds only when empty, even if a new file arrived during deletion.
+        _ = rmdir(folder.path)
     }
 
     // Commit the entire package at once, including sidecar files. The live

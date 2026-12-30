@@ -21,9 +21,9 @@ struct WordEditor: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(l("确认词条", "Review term")).font(.headline)
-            TextField(l("标准拼写", "Spelling"), text: $item.term)
-            TextField(l("误识别别名，用逗号分隔", "Aliases separated by commas"), text: $item.aliases)
+            Text(l("确认词条", "Review term")).panelTitleStyle()
+            TextField(l("标准拼写", "Spelling"), text: $item.term).settingsField()
+            TextField(l("误识别别名，用逗号分隔", "Aliases separated by commas"), text: $item.aliases).settingsField()
             HStack {
                 Text(item.scope ?? l("全部应用", "All apps")).foregroundStyle(.secondary)
                 Button(l("选择应用", "Choose app")) {
@@ -40,10 +40,10 @@ struct WordEditor: View {
                     "Matching terms merge aliases and keep their existing cloud permission.")
             ).settingsNote()
             if conflict && !clean.term.isEmpty {
-                Text(l("词条或别名存在冲突", "Conflicting term or alias")).foregroundStyle(.orange)
+                Text(l("词条或别名存在冲突", "Conflicting term or alias")).foregroundStyle(KMTheme.warning)
             }
             if model.dictionaryError {
-                Text(l("词典读写失败，请检查钥匙串和磁盘。", "Check Keychain and disk access.")).foregroundStyle(.orange)
+                Text(l("词典读写失败，请检查钥匙串和磁盘。", "Check Keychain and disk access.")).foregroundStyle(KMTheme.warning)
             }
             HStack {
                 Spacer()
@@ -51,9 +51,9 @@ struct WordEditor: View {
                 Button(l("确认保存", "Save")) {
                     model.saveWord(clean)
                     if !model.dictionaryError { dismiss() }
-                }.disabled(conflict).keyboardShortcut(.defaultAction)
+                }.buttonStyle(SettingsAction(kind: .primary)).disabled(conflict).keyboardShortcut(.defaultAction)
             }
-        }.padding(22).frame(width: 460)
+        }.padding(24).frame(width: 460).settingsControls()
     }
 }
 
@@ -161,7 +161,7 @@ struct VocabularyView: View {
             Toggle(l("使用个人词典", "Use dictionary"), isOn: $model.voiceOptions.dictionary)
             if model.dictionaryError {
                 Text(l("词典无法读写，原始数据保留。检查钥匙串和磁盘后重启。", "Dictionary unavailable. Check Keychain and disk, then restart."))
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(KMTheme.warning)
             }
             HStack {
                 Button(l("添加词条", "New term")) {
@@ -187,7 +187,7 @@ struct VocabularyView: View {
                     "示例  标准词是 Keymote，常被识别为 Key Mode。仅将录音发送到识别服务。",
                     "Say the term followed by ‘alias’ and its misrecognition. Audio goes to transcription only.")
             ).settingsNote()
-            if !error.isEmpty { Text(error).foregroundStyle(.orange) }
+            if !error.isEmpty { Text(error).foregroundStyle(KMTheme.warning) }
             if let preview {
                 Text(l("预览 · 标准词,别名 · 仅本机", "Preview · term,aliases · local only"))
                 Text(
@@ -204,20 +204,22 @@ struct VocabularyView: View {
                     }
                 }
             }
-            Picker("", selection: $filter) {
-                Text(l("全部", "All")).tag(0)
-                Text(l("待确认", "Pending")).tag(1)
-                Text(l("手动", "Manual")).tag(2)
-                Text(l("自动学习", "Learned")).tag(3)
-            }.pickerStyle(.segmented).labelsHidden()
+            SettingsTabs(title: l("词条筛选", "Filter terms"), selection: $filter, options: [
+                (0, l("全部", "All")), (1, l("待确认", "Pending")),
+                (2, l("手动", "Manual")), (3, l("自动学习", "Learned"))
+            ])
             HStack {
-                TextField(l("搜索词条", "Search"), text: $query)
+                SettingsSearch(title: l("搜索词条", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search"))
                 Button(l("全选", "All")) { batch = Set(entries.map(\.id)) }
                 if !batch.isEmpty {
                     Button(l("启用", "Enable")) { batchEnable(true) }
                     Button(l("停用", "Disable")) { batchEnable(false) }
                     Button(l("取消", "Cancel")) { batch.removeAll() }
                 }
+            }
+            if entries.isEmpty {
+                Label(query.isEmpty && filter == 0 ? l("暂无词条", "No terms yet") : l("没有匹配的词条", "No matching terms"),
+                      systemImage: "text.book.closed").settingsNote().notice()
             }
             ForEach(entries) { word in
                 HStack {
@@ -239,7 +241,7 @@ struct VocabularyView: View {
                     }
                     Spacer()
                     Button(word.pending ? l("审核", "Review") : l("编辑", "Edit")) { edit = word }
-                    Button(word.pending ? l("拒绝", "Reject") : l("删除", "Delete")) {
+                    Button(word.pending ? l("拒绝", "Reject") : l("删除", "Delete"), role: .destructive) {
                         if word.pending {
                             model.reject(word)
                         } else {

@@ -1233,11 +1233,13 @@ private actor LateAssistantProcessor: VoiceTextProcessor {
     #expect(await processor.pending != nil)
     controller.cancel()
     #expect(hud.answer?.text == "帮我写一封信")
+    #expect(!hud.showsResultTitle && hud.title.isEmpty)
     try await ask("正式一点")
     try await waitUntil { controller.hasAssistantAnswer }
     await processor.release()
     try await Task.sleep(for:.milliseconds(50))
     #expect(hud.answer?.text == "正式一点")
+    #expect(!hud.showsResultTitle && hud.title.isEmpty)
     try await ask("继续")
     controller.endSession()
     #expect(!controller.active && hud.answer == nil)

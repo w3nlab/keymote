@@ -17,7 +17,7 @@ struct TeamServerSettings: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
+        VStack(alignment: .leading, spacing: KMTheme.pageGap) {
             connectionForm
             if hub.enabled { currentConnection }
             SettingsSection(title: l("助手模式语音指令", "Assistant voice commands"), symbol: "waveform") {
@@ -44,9 +44,8 @@ struct TeamServerSettings: View {
                         detail: l("远程连接使用 HTTPS，本机可使用 HTTP", "Use HTTPS for remote servers. HTTP is available locally.")) {
                 TextField("https://", text: $address)
                     .accessibilityLabel(l("服务地址", "Server URL"))
-                    .focused($focused, equals: .address).textFieldStyle(.plain)
-                    .padding(.horizontal, 10).frame(width: 308, height: 31)
-                    .fieldBorder(focused: focused == .address)
+                    .focused($focused, equals: .address)
+                    .settingsField(focused: focused == .address).frame(width: 308)
                     .onSubmit { focused = .secret }
             }
             SettingsRow(title: l("访问令牌", "Access token"),
@@ -54,9 +53,8 @@ struct TeamServerSettings: View {
                 SecureField(hub.enabled ? l("更改连接时重新输入令牌", "Re-enter to change the connection")
                             : l("输入访问令牌", "Enter access token"), text: $secret)
                     .accessibilityLabel(l("访问令牌", "Access token"))
-                    .focused($focused, equals: .secret).textFieldStyle(.plain)
-                    .padding(.horizontal, 10).frame(width: 308, height: 31)
-                    .fieldBorder(focused: focused == .secret)
+                    .focused($focused, equals: .secret)
+                    .settingsField(focused: focused == .secret).frame(width: 308)
                     .onSubmit(connect)
             }
             HStack(spacing: 10) {

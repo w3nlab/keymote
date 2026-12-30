@@ -55,10 +55,10 @@ struct CloudProviderCard: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     .font(.system(size: 13))
-                    .frame(minHeight: 29)
+                    .frame(minHeight: KMTheme.controlHeight)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SettingsAction(kind: .row))
                 .accessibilityValue(expanded ? localized("已展开", "Expanded") : localized("已折叠", "Collapsed"))
                 Toggle(localized("启用", "Enabled") + " " + provider.title, isOn: $enabled)
                     .labelsHidden().disabled(testing)
@@ -69,14 +69,13 @@ struct CloudProviderCard: View {
                         }
                     }
             }
-            Divider()
             if expanded {
+                KMTheme.line.frame(height: 1)
                 SettingsRow(title: localized("API 密钥", "API key"),
                             detail: hasStoredKey ? localized("留空保留已保存的密钥", "Leave blank to keep the saved key") : nil) {
                     SecureField(localized("输入 API 密钥", "Enter API key"), text: $apiKey)
-                        .focused($focused).textFieldStyle(.plain)
-                        .padding(.horizontal, 10).frame(width: 308, height: 31)
-                        .fieldBorder(focused: focused).disabled(testing)
+                        .focused($focused)
+                        .settingsField(focused: focused).frame(width: 308).disabled(testing)
                         .onChange(of: apiKey) { if !apiKey.isEmpty { report = "" } }
                 }
                 SettingsRow(title: localized("API 地址", "API endpoint")) {
@@ -108,6 +107,7 @@ struct CloudProviderCard: View {
                 if !report.isEmpty { Text(report).textSelection(.enabled).settingsNote().notice() }
             }
         }
+        .padding(16).settingsSurface()
         .onAppear { load() }
         .alert(localized("清除已保存的密钥并停用服务？", "Remove the saved key and disable this provider?"), isPresented: $clearing) {
             Button(localized("取消", "Cancel"), role: .cancel) {}

@@ -29,9 +29,9 @@ struct ModelTestView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
-                Text(l("本地识别对比","Local transcription test")).font(.title2.bold())
+                Text(l("本地识别对比","Local transcription test")).panelTitleStyle()
                 Spacer()
-                Button(l("完成","Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(l("完成","Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
             }
             Text(l("同一段音频逐个测试，不上传、不写入历史或光标。","One recording, sequential tests. No upload, history or insertion.")).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:12) {
@@ -44,15 +44,16 @@ struct ModelTestView: View {
                 }
                 audioControls
                 HStack {
-                    Picker(l("语言","Language"),selection:$language) {
-                        Text(l("自动","Auto")).tag("auto")
-                        Text(l("中文","Chinese")).tag("zh")
-                        Text("English").tag("en")
-                    }.fixedSize()
+                    Text(l("语言", "Language"))
+                    SettingsSelector(title: l("语言", "Language"), selection: $language,
+                                     choices: ["auto", "zh", "en"]) {
+                        $0 == "zh" ? l("中文", "Chinese") : $0 == "en" ? "English" : l("自动", "Auto")
+                    }
                     Toggle("Metal",isOn:$metal)
                     Toggle(l("个人词典","Dictionary"),isOn:$hints)
                     if selection.contains(.tiny) {
-                        Picker("Beam",selection:$beam) { Text("1").tag(1); Text("4").tag(4) }.fixedSize()
+                        Text("Beam")
+                        SettingsSelector(title: "Beam", selection: $beam, choices: [1, 4]) { String($0) }
                     }
                 }.disabled(recording)
                 Text(l("Metal 和词典提示仅适用于 Qwen。TinyASR 固定为中文。","Metal and hints apply to Qwen only. TinyASR uses Chinese.")).font(.caption).foregroundStyle(.secondary)
@@ -69,7 +70,7 @@ struct ModelTestView: View {
                 }
                 Spacer()
             }
-            if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !error.isEmpty { Text(error).foregroundStyle(KMTheme.danger) }
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
@@ -79,7 +80,7 @@ struct ModelTestView: View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
         }
-        .padding(22).frame(width:650,height:560)
+        .padding(24).frame(width: 700, height: 580).settingsControls()
         .onAppear {
             metal = model.configuration.recognition.metal
             beam = model.configuration.recognition.beam
@@ -201,10 +202,10 @@ struct ModelTestView: View {
 
     private func result(_ item:ASRModel,_ entry:Result<RecognitionResult,Error>) -> some View {
         VStack(alignment:.leading,spacing:7) {
-            Text(item.title).font(.headline)
+            Text(item.title).font(KMTheme.heading)
             switch entry {
             case .failure(let failure):
-                Text(failure.localizedDescription).foregroundStyle(.red)
+                Text(failure.localizedDescription).foregroundStyle(KMTheme.danger)
             case .success(let value):
                 Text(value.text.isEmpty ? l("未识别到内容","No speech") : value.text).textSelection(.enabled)
                 Text(value.device + String(format:l(" · 加载 %.0f ms · 预热 %.0f ms · 推理 %.0f ms · %.1f×"," · Load %.0f ms · Warmup %.0f ms · Inference %.0f ms · %.1f×"),

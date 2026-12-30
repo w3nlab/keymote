@@ -622,7 +622,7 @@ final class VoiceSessionController {
                     if target.editable && !replacing && !target.terminalPaste {
                         offerDraft(answer.text,sessionID:current.id)
                     }
-                    update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : "", text: answer.text)
+                    update(.preview, "", text: answer.text)
                     report(answer.sources.isEmpty ? "assistantCard" : "webAnswer")
                     return
                 }
@@ -906,7 +906,7 @@ final class VoiceSessionController {
         if let target, target.editable, target.selected.isEmpty, !target.terminalPaste {
             offerDraft(answer.text, sessionID: sessionID)
         }
-        update(.preview, answer.sources.isEmpty ? message("助手","Assistant") : "", text: answer.text)
+        update(.preview, "", text: answer.text)
     }
 
     func cancel() {

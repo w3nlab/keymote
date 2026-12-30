@@ -79,7 +79,7 @@ struct HistoryDetail: View {
     private func highlight(_ lhs: String, _ rhs: String) -> Text {
         let prefix = zip(lhs, rhs).prefix { $0 == $1 }.count
         let delta = difference(lhs, rhs).1
-        return Text(String(rhs.prefix(prefix))) + Text(delta).bold().foregroundColor(.accentColor)
+        return Text(String(rhs.prefix(prefix))) + Text(delta).bold().foregroundColor(KMTheme.link)
             + Text(String(rhs.dropFirst(prefix + delta.count)))
     }
     private func learn() {
@@ -105,9 +105,9 @@ struct HistoryDetail: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(l("对照与纠正", "Compare and correct")).font(.title2.bold())
+                Text(l("对照与纠正", "Compare and correct")).panelTitleStyle()
                 Spacer()
-                Button(l("完成", "Done")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -118,14 +118,14 @@ struct HistoryDetail: View {
                         ].compactMap { $0 }.joined(separator: " · ")
                     ).settingsNote()
                     if let raw = item.raw {
-                        Text(l("原始转写", "Transcript")).bold()
+                        Text(l("原始转写", "Transcript")).sectionHeading()
                         highlight(item.text, raw).textSelection(.enabled)
                     } else {
                         Text(l("仅有整理结果", "Result only")).settingsNote()
                     }
-                    Text(l("已保存结果", "Saved result")).bold()
+                    Text(l("已保存结果", "Saved result")).sectionHeading()
                     highlight(item.raw ?? item.text, item.text).textSelection(.enabled)
-                    TextEditor(text: $draft).frame(minHeight: 96).fieldBorder()
+                    TextEditor(text: $draft).scrollContentBackground(.hidden).frame(minHeight: 96).settingsField()
                     if draft != item.text { highlight(item.text, draft).textSelection(.enabled) }
                     HStack {
                         Button(l("复制", "Copy")) { _ = VoiceHistory.copy(draft) }
@@ -134,7 +134,7 @@ struct HistoryDetail: View {
                             draft.isEmpty || draft == item.text || busy)
                         if item.previous != nil { Button(l("撤销", "Undo")) { commit(undo: true) } }
                     }
-                    Divider()
+                    KMTheme.line.frame(height: 1)
                     Text(
                         item.mode == .dictate && item.raw != nil
                             ? l("重新整理将发送上方原始转写及场景", "Send transcript and scene")
@@ -143,14 +143,11 @@ struct HistoryDetail: View {
                                 "Send saved result and scene without replaying the original action")
                     ).settingsNote()
                     HStack {
-                        Picker("", selection: $provider) {
-                            ForEach(CloudProvider.allCases, id: \.self) { Text($0.title).tag($0) }
-                        }.labelsHidden().fixedSize()
-                        Picker("", selection: $name) { ForEach(choices, id: \.self) { Text($0).tag($0) } }
-                            .labelsHidden()
-                        Picker("", selection: $format) {
-                            ForEach(VoiceFormatting.allCases, id: \.self) { Text($0.title(model.language)).tag($0) }
-                        }.labelsHidden().fixedSize()
+                        SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
+                                         choices: CloudProvider.allCases) { $0.title }
+                        SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
+                        SettingsSelector(title: l("格式", "Format"), selection: $format,
+                                         choices: VoiceFormatting.allCases) { $0.title(model.language) }
                         Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
                             busy || !model.cloudConfiguration(for: provider).isEnabled)
                     }
@@ -161,7 +158,7 @@ struct HistoryDetail: View {
                                 model.configuration.recognition.local ? l("本地重转写", "Retranscribe locally") + " · " + model.configuration.recognition.model.title : l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
                                     + model.cloudConfiguration(for: audioProvider).transcriptionModel
                             ) { run(audio: true) }.disabled(busy)
-                            Button(l("删除录音", "Delete audio")) {
+                            Button(l("删除录音", "Delete audio"), role: .destructive) {
                                 var copy = item
                                 copy.audio = nil
                                 history.replace(copy)
@@ -173,7 +170,7 @@ struct HistoryDetail: View {
                     Text(status).settingsNote()
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
             }
-        }.padding(20).frame(width: 670, height: 540)
+        }.padding(24).frame(width: 700, height: 560).settingsControls()
             .onAppear {
                 draft = item.text
                 provider = model.voiceOptions.textProvider

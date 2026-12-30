@@ -55,7 +55,23 @@
             self.window = window
             hub.showWindow = { [weak self] in self?.show() }
             if environment["KEYMOTE_PREVIEW_CHECK"] == "1" {
-                view.layoutSubtreeIfNeeded()
+                for section in TeamHub.Section.allCases {
+                    hub.section = section
+                    await Task.yield()
+                    view.layoutSubtreeIfNeeded()
+                    guard view.bounds.width > 0, view.bounds.height > 0 else { fail() }
+                    if let folder = environment["KEYMOTE_LAYOUT_DIR"] {
+                        let url = URL(fileURLWithPath: folder).appending(path: "team-\(section).png")
+                        guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { fail() }
+                        view.cacheDisplay(in: view.bounds, to: image)
+                        guard let png = image.representation(using: .png, properties: [:]) else { fail() }
+                        do {
+                            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                                    withIntermediateDirectories: true)
+                            try png.write(to: url)
+                        } catch { fail() }
+                    }
+                }
                 print(
                     "Temporary SwiftUI workspace loaded with \(hub.project?.teams.count ?? 0) teams and \(hub.approvals.count) approval"
                 )

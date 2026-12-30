@@ -74,7 +74,7 @@ final class VoiceOverlayController: ObservableObject {
     var isTextResult: Bool { state == .preview && answer == nil && chooseAction == nil && !result.isEmpty }
 
     var isWebResult: Bool { state == .preview && answer?.sources.isEmpty == false }
-    var showsResultTitle: Bool { !isTextResult && !isWebResult }
+    var showsResultTitle: Bool { !isTextResult && !(state == .preview && answer != nil) }
 
     var indicator: DotMatrixState {
         switch state {
@@ -194,7 +194,7 @@ final class VoiceOverlayController: ObservableObject {
             if mode == .translate {
                 let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
                 size = CGSize(width: min(320, max(RecordingLayout.width, ceil(label.width) + (chinese ? 92 : 124))), height: 66)
-            } else if mode == .edit {
+            } else if mode == .edit && !asking {
                 size = CGSize(width: RecordingLayout.width, height: 66)
             } else {
                 size = CGSize(width: RecordingLayout.width, height: 32)
@@ -374,12 +374,12 @@ private struct RecordingBar: View {
                 .font(.system(size: 12, weight: .medium))
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 10).frame(height: 28)
-                .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
-            } else if hud.state == .recording && hud.mode == .edit {
-                Label(hud.asking ? (hud.chinese ? "助手" : "Assistant") : (hud.chinese ? "修改选区" : "Edit selection"), systemImage: "pencil")
+                .background(KMTheme.card, in: KMTheme.fieldShape)
+            } else if hud.state == .recording && hud.mode == .edit && !hud.asking {
+                Label(hud.chinese ? "修改选区" : "Edit selection", systemImage: "pencil")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 8).frame(height: 28)
-                    .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
+                    .background(KMTheme.card, in: KMTheme.fieldShape)
             }
             HStack(spacing: 0) {
                 action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
@@ -464,7 +464,7 @@ struct VoiceOverlayView: View {
                                 .foregroundStyle(.white)
                                 .lineLimit(1).truncationMode(.middle)
                                 .padding(.horizontal, 10).frame(height: 28)
-                                .background(Color(white: 0.09), in: RoundedRectangle(cornerRadius: 8))
+                                .background(KMTheme.card, in: KMTheme.fieldShape)
                                 .help(detail)
                             HStack(spacing: 0) {
                                 if let retry = hud.retry {
@@ -520,10 +520,10 @@ struct VoiceOverlayView: View {
                             .padding(10)
                     }
                 }
-                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                .background(KMTheme.card, in: KMTheme.fieldShape)
             }
             if !hud.showsResultTitle && !hud.title.isEmpty {
-                Text(hud.title).font(.caption).foregroundStyle(.orange)
+                Text(hud.title).font(.caption).foregroundStyle(KMTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -534,8 +534,8 @@ struct VoiceOverlayView: View {
         .padding(.top, 12)
         .padding(.bottom, 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.16)))
+        .background(KMTheme.canvas, in: KMTheme.cardShape)
+        .overlay(KMTheme.cardShape.strokeBorder(KMTheme.line).allowsHitTesting(false))
     }
 }
 
@@ -545,7 +545,7 @@ private struct ToolbarHover: ViewModifier {
     func body(content: Content) -> some View {
         content
             .frame(minWidth: 28, minHeight: 28)
-            .background(.white.opacity(hovered ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 6))
+            .background(hovered ? KMTheme.raised : Color.clear, in: Capsule())
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
     }
@@ -558,7 +558,7 @@ struct ResultToolbar: View {
     private func icon(_ symbol: String, _ label: String, hint: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .foregroundStyle(symbol == "checkmark" ? Color.green : Color.primary)
+                .foregroundStyle(symbol == "checkmark" ? KMTheme.positiveText : KMTheme.ink)
                 .modifier(ToolbarHover())
         }
         .accessibilityLabel(label)
@@ -576,7 +576,7 @@ struct ResultToolbar: View {
                             Text("Fn").font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 4).frame(height: 16)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.24)))
+                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(KMTheme.outline))
                         }
                     }
                     .padding(.horizontal, 6)
