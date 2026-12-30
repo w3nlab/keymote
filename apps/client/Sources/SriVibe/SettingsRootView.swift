@@ -8,13 +8,14 @@ struct SettingsRootView: View {
     @State private var showsCreateProfile = false
     @State private var profileToDelete: AppProfile?
     @State private var profileLinkError: String?
-    @State private var localModels = true
+    private enum ModelTab { case speech, language, cloud }
+    @State private var modelTab = ModelTab.speech
     @State private var selectedTab: SettingsTab = .device
 
     init(model: AppModel, tab: SettingsTab = .device, localModels: Bool = true) {
         self.model = model
         _selectedTab = State(initialValue: tab)
-        _localModels = State(initialValue: localModels)
+        _modelTab = State(initialValue: localModels ? .speech : .cloud)
     }
 
     enum SettingsTab: String, CaseIterable {
@@ -36,7 +37,7 @@ struct SettingsRootView: View {
         var symbol: String {
             switch self {
             case .voice: "waveform"
-            case .device: "dot.radiowaves.left.and.right"
+            case .device: "gearshape"
             case .mappings: "rectangle.3.group"
             case .cloud: "square.stack.3d.up"
             case .team: "person.2"
@@ -137,7 +138,7 @@ struct SettingsRootView: View {
             tabPage(.permissions) { permissionsView }
             tabPage(.diagnostics) { diagnosticsView }
             tabPage(.voice) {
-                VoiceSettingsView(model: model, showCloud: { localModels = false; selectedTab = .cloud }, showLocal: { localModels = true; selectedTab = .cloud }, showPermissions: { selectedTab = .permissions })
+                VoiceSettingsView(model: model, showCloud: { modelTab = .cloud; selectedTab = .cloud }, showLocal: { modelTab = .speech; selectedTab = .cloud }, showLanguage: { modelTab = .language; selectedTab = .cloud }, showPermissions: { selectedTab = .permissions })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -155,6 +156,7 @@ struct SettingsRootView: View {
     private var deviceView: some View {
         SettingsPage {
             Text(t("device")).settingsTitle()
+            applicationSettings
             SettingsSection(title: localized("遥控器", "Remote"), symbol: "dot.radiowaves.left.and.right") {
                 SettingsRow(title: t("activeRemote"), detail: "Apple Siri Remote · Xiaomi MIRC") {
                     SettingsSelector(title: t("activeRemote"), selection: Binding(
@@ -170,9 +172,7 @@ struct SettingsRootView: View {
                         .buttonStyle(SettingsAction(kind: .icon))
                         .accessibilityLabel(t("reconnect")).help(t("reconnect"))
                 }
-            }
-            applicationSettings
-            SettingsSection(title: localized("按键时序", "Button timing"), symbol: "timer") {
+                KMTheme.line.frame(height: 1)
                 let hold = localized("长按阈值", "Long-press threshold")
                 let double = localized("双击间隔", "Double-tap interval")
                 SettingsRow(title: hold, detail: localized("按住多久触发长按操作", "How long to hold before the action triggers")) {
@@ -416,11 +416,14 @@ struct SettingsRootView: View {
     private var cloudView: some View {
         SettingsPage {
             Text(localized("模型管理", "Models")).settingsTitle()
-            SettingsTabs(title: localized("模型类型", "Model type"), selection: $localModels, options: [
-                (true, localized("本地语音模型", "Local speech")),
-                (false, localized("云端模型", "Cloud models"))
+            SettingsTabs(title: localized("模型类型", "Model type"), selection: $modelTab, options: [
+                (.speech, localized("语音识别模型", "Speech recognition")),
+                (.language, localized("内容处理模型", "Text processing")),
+                (.cloud, localized("云端模型供应商", "Cloud providers"))
             ])
-            if localModels {
+            if modelTab == .language {
+                LanguageModelsView(model: model)
+            } else if modelTab == .speech {
                 LocalModelsView(model: model)
             } else {
                 Label(localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。", "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."), systemImage: "lock")

@@ -1,9 +1,11 @@
+import KeymoteDownloads
 import SwiftUI
 import KeymoteASR
 import SriVibeCore
 
 struct LocalModelsView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var queue = DownloadQueue.shared
     @ObservedObject private var manager = LocalModelManager.shared
     @State private var deletion: ASRModel?
     @State private var selection = Set<ASRModel>()
@@ -15,7 +17,7 @@ struct LocalModelsView: View {
     }
 
     var body: some View {
-        SettingsSection(title:l("本地语音模型","Local speech models"),symbol:"waveform") {
+        SettingsSection(title:l("语音识别模型","Speech recognition models"),symbol:"waveform") {
             HStack {
                 let size = manager.installed.reduce(Int64(0)) { $0 + $1.size }
                 Text("\(manager.installed.count) / \(ASRModel.allCases.count)  ·  " + ByteCountFormatter.string(fromByteCount:size,countStyle:.file))
@@ -33,8 +35,8 @@ struct LocalModelsView: View {
                     testing = true
                 }.disabled(manager.installed.isEmpty)
             }
-            Text(l("模型按需下载，试用不会切换日常识别服务。选择「使用」后录音留在本机，AI 整理仍会向文本服务发送内容。",
-                   "Download models on demand. Testing leaves your provider unchanged. Use keeps audio local. AI polishing still sends text.")).settingsNote()
+            Text(l("模型按需下载，试用不会切换日常识别服务。选择「使用」后录音留在本机，内容整理来源单独设置。",
+                   "Download models on demand. Testing leaves your provider unchanged. Use keeps audio local. Select polishing separately.")).settingsNote()
             ForEach(ASRModel.allCases) { item in
                 KMTheme.line.frame(height: 1)
                 row(item)
@@ -69,7 +71,7 @@ struct LocalModelsView: View {
             Label(l("删除", "Delete"), systemImage: "trash")
         }
         .accessibilityLabel(l("删除 ", "Delete ") + item.title)
-        .disabled(manager.active == item)
+        .disabled(queue.current?.id == item.downloadID)
     }
 
     private func note(_ item: ASRModel) -> String {
@@ -98,17 +100,15 @@ struct LocalModelsView: View {
             if !available {
                 if installed { deleteButton(item) }
                 Text(l("本地引擎需要 Apple Silicon 版完整应用。","Requires the packaged Apple Silicon app.")).foregroundStyle(KMTheme.warning)
-            } else if manager.active == item {
+            } else if let progress = queue.current, progress.id == item.downloadID {
+                ModelTransferView(progress: progress, chinese: model.language == .chinese,
+                                  pause: { manager.cancel(item, keep: true) }, cancel: { manager.cancel(item) })
+            } else if queue.queued.contains(item.downloadID) {
+                Button(l("排队中 · 取消","Queued · Cancel")) { manager.cancel(item) }
+            } else if item.downloads.contains(where: { $0.received > 0 }) {
                 HStack {
-                    if manager.verifying {
-                        ProgressView().controlSize(.small)
-                        Text(l("正在校验…","Verifying…"))
-                    } else {
-                        ProgressView(value:manager.progress)
-                        Text(manager.progress.formatted(.percent)).monospacedDigit()
-                        Button(manager.paused ? l("继续","Resume") : l("暂停","Pause")) { manager.togglePause() }
-                    }
-                    Button(l("取消","Cancel")) { manager.cancel() }
+                    Button(l("继续","Resume")) { manager.install(item, app: model) }
+                    Button(l("取消","Cancel")) { manager.cancel(item) }
                 }
             } else {
                 HStack {
@@ -120,7 +120,6 @@ struct LocalModelsView: View {
                         }
                     } else {
                         Button(l("下载","Download")) { manager.install(item,app:model) }
-                            .disabled(manager.active != nil)
                     }
                     Spacer()
                     if installed { deleteButton(item) }
@@ -130,7 +129,7 @@ struct LocalModelsView: View {
                             Button(l("重新下载","Reinstall")) { manager.install(item,app:model) }
                         }
                         Link(l("模型来源","Source"),destination: source(item))
-                    }.fixedSize().disabled(manager.active != nil)
+                    }.fixedSize()
                 }
             }
         }.padding(.vertical,4)

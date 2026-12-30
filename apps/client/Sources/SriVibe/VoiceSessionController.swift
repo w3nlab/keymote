@@ -224,8 +224,9 @@ final class VoiceSessionController {
             let canAct = mode == .edit && settings.preferences.assistant
             let configuredText = configuration.cloudProviders?[settings.textProvider]
             let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
-            let rawLocal = configuration.recognition.local && !textReady && mode == .dictate
-            let needsText = !rawLocal && ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
+            let localPolish = mode == .dictate && settings.usesLocalPolish
+            let rawLocal = !localPolish && configuration.recognition.local && !textReady && mode == .dictate
+            let needsText = !localPolish && !rawLocal && ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
             let input = primed?.input ?? customDestination?(settings) ?? VoiceTarget(settings: settings) {
                 // Start before site, selection and surrounding text lookups. Edits
                 // still wait for selection validation when assistant mode is off.
@@ -269,7 +270,7 @@ final class VoiceSessionController {
             guard asrReady else {
                 fail(configuration.recognition.local
                     ? message("请检查本地模型和推理引擎","Check the local model and engine")
-                    : message("请在云端模型中配置识别服务","Configure transcription in Cloud models")); return
+                    : message("请在云端模型供应商中配置识别服务","Configure transcription in Cloud providers")); return
             }
             let asr = configuration.cloudProviders?[provider]?.transcriptionModel ?? ""
             if configuration.recognition.local {
@@ -279,9 +280,14 @@ final class VoiceSessionController {
                 models = provider.rawValue + "/" + asr
                 trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
             }
-            if needsText {
+            if localPolish {
+                textModel = settings.localPolishingModel?.rawValue ?? "—"
+                models += " · Local/" + textModel
+                processor = LocalTextProcessor(settings: current.settings)
+                LanguageRuntime.shared.warm(current.settings)
+            } else if needsText {
                 guard textReady, let cloud = configuredText else {
-                    fail(message("请在云端模型中配置文本服务","Configure a text model in Cloud models")); return
+                    fail(message("请在云端模型供应商中配置文本服务","Configure a text model in Cloud providers")); return
                 }
                 let prefix = models + " · " + settings.textProvider.rawValue + "/"
                 textModel = cloud.textModel
@@ -381,7 +387,7 @@ final class VoiceSessionController {
             trace("firstBuffer \(Int((first - requested) / .milliseconds(1))) ms")
         }
         captureRequested = nil
-        hud.retry = nil
+        hud.retry = nil; hud.insertRaw = nil
         if sample.recording == 0 { sample.recording = Int(Date().timeIntervalSince(started)*1000) }
         began = Date(); processingStart = began
         update(.recognizing, message("正在识别…","Transcribing…"))
@@ -460,7 +466,7 @@ final class VoiceSessionController {
         task = Task { [self] in
             guard !Task.isCancelled, attempt == token else { return }
             if reading {
-                guard processor != nil else { fail(message("请配置文本模型","Configure a text model")); return }
+                guard processor != nil || current.settings.usesLocalAssistant || current.settings.assistantProvider != nil else { fail(message("请配置文本模型","Configure a text model")); return }
                 guard conversation == nil else {
                     fail(message("请先关闭助手，再对新页面提问","Close the assistant before reading a new page"))
                     return
@@ -505,7 +511,7 @@ final class VoiceSessionController {
 
     private func process(_ text: String, choice:Bool? = nil) {
         guard let current = session, let target else { return }
-        hud.retry = nil
+        hud.retry = nil; hud.insertRaw = nil
         let prefs = current.settings.preferences
         if let enhancedProcessor, prefs.quality == "enhanced" || (prefs.quality == "auto" && (current.mode != .dictate || text.count >= 120)) {
             self.processor = enhancedProcessor; models = enhancedModels
@@ -534,7 +540,7 @@ final class VoiceSessionController {
             }
             return
         }
-        if canAsk, teamEnabled(), !pageRequest, !replacing, target.selected.isEmpty, !target.secure,
+        if canAsk, !current.settings.usesLocalAssistant, teamEnabled(), !pageRequest, !replacing, target.selected.isEmpty, !target.secure,
            conversation == nil, TeamIntent.parse(text) != nil, let teamRoute, choice == nil {
             let token = nextAttempt()
             update(.processing, message("正在处理团队任务…", "Checking team task…"))
@@ -567,7 +573,7 @@ final class VoiceSessionController {
         let plan = asking ? AssistantTurnPlan(text, prior: conversation, material: selected, parsed: parsed, pageSession: page != nil) : nil
         let intent = plan?.intent ?? parsed
         if asking, case .browse(let url) = intent {
-            guard prefs.search else { fail(explain(AssistantProblem.disabled)); return }
+            guard !current.settings.usesLocalAssistant, prefs.search else { fail(explain(AssistantProblem.disabled)); return }
             guard !Task.isCancelled, openBrowser(url) else { fail(explain(AssistantProblem.openFailed)); return }
             report("browserOpened")
             if followingUp { restoreAnswer() }
@@ -592,23 +598,41 @@ final class VoiceSessionController {
                 }
             }
         }
-        trace("AI " + VoicePolicy.safeModel(textModel,provider:current.settings.textProvider,kind:.text))
+        if current.mode == .dictate && current.settings.usesLocalPolish { trace("AI local") }
+        else { trace("AI " + VoicePolicy.safeModel(textModel,provider:current.settings.textProvider,kind:.text)) }
         let title = switch current.mode {
-        case .dictate: message("正在整理…","Polishing…")
+        case .dictate:
+            current.settings.usesLocalPolish && LanguageRuntime.shared.loaded == nil
+                ? message("正在加载模型并整理…", "Loading and polishing…") : message("正在整理…","Polishing…")
         case .edit: asking ? message("助手处理中…","Thinking…") : message("正在修改…","Editing…")
         case .translate: message("正在翻译…","Translating…")
         }
-        let searching = asking && intent != .answer
+        let searching = asking && !current.settings.usesLocalAssistant && intent != .answer
         update(.processing, searching ? message("正在联网查询…","Searching…") : title, searching: searching)
         let processor = self.processor
         let token = nextAttempt()
         task = Task {
             do {
                 if let plan {
+                    let settings = current.settings
+                    let provider = settings.resolvedAssistantProvider
                     var cloud = assistantConfig?.cloudProviders?[.openAI]
-                    if current.settings.textProvider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
-                    var answer = try await assistantService.respond(request,intent:intent,enabled:prefs.search,
-                        openAI:cloud,processor:processor,autoSearch:current.settings.textProvider == .openAI,engine:engine,plan:plan)
+                    let assistant: (any VoiceTextProcessor)?
+                    if settings.usesLocalAssistant {
+                        assistant = LocalAssistantProcessor(settings: settings)
+                        cloud = nil
+                    } else if settings.assistantProvider != nil {
+                        var selected = assistantConfig?.cloudProviders?[provider]
+                        if let name = settings.assistantCloudModel, !name.isEmpty { selected?.textModel = name }
+                        assistant = selected.map { makeProcessor(provider, $0) }
+                        if provider == .openAI { cloud = selected }
+                    } else {
+                        assistant = processor
+                        if provider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
+                    }
+                    var answer = try await assistantService.respond(request, intent: intent,
+                        enabled: prefs.search && !settings.usesLocalAssistant, openAI: cloud, processor: assistant,
+                        autoSearch: !settings.usesLocalAssistant && provider == .openAI, engine: engine, plan: plan)
                     try Task.checkCancellation()
                     guard session?.id == current.id, attempt == token else { return }
                     if pageRequest && page?.partial == true {
@@ -628,7 +652,7 @@ final class VoiceSessionController {
                 }
                 guard let processor else { throw CloudModelError.notConfigured(current.settings.textProvider) }
                 let generated = try await processor.process(request)
-                guard session?.id == current.id else { return }
+                guard !Task.isCancelled, attempt == token, session?.id == current.id else { return }
                 let changedLanguage = VoiceLanguageGuard.changedLanguage(generated, request: request)
                 if changedLanguage { trace("AI languageFallback") }
                 var output = VoiceFormattingResult.resolve(changedLanguage ? text : generated, for: request)
@@ -668,7 +692,10 @@ final class VoiceSessionController {
                 case .edit: message("选区修改", "Editing")
                 }
                 let reason = failure(error, stage: "AI", label: label)
-                update(.failed, reason + message(" · 原始转写", " · Raw transcript"), text: text)
+                if current.mode == .dictate && current.settings.usesLocalPolish {
+                    offerRaw(text, sessionID: current.id, token: token)
+                }
+                update(.failed, ((error as? LanguageFailure)?.localizedDescription ?? reason) + message(" · 原始转写", " · Raw transcript"), text: text)
             }
         }
     }
@@ -717,6 +744,14 @@ final class VoiceSessionController {
         }
     }
 
+    private func offerRaw(_ text: String, sessionID: UUID, token: UUID) {
+        hud.insertRaw = { [weak self] in
+            guard let self, self.session?.id == sessionID, self.attempt == token else { return }
+            self.models = String(self.models.components(separatedBy: " · Local/").first ?? self.models)
+            self.insert(text)
+        }
+    }
+
     private func setRetry(_ text: String,choice:Bool?) {
         hud.retry = { [weak self] in self?.began = Date(); self?.process(text,choice:choice) }
     }
@@ -738,7 +773,8 @@ final class VoiceSessionController {
                         version: 2, raw: current.settings.preferences.original ? original : nil,
                         app: (target as? VoiceTarget)?.bundle, scene: target?.scene, models: models,
                         format: current.settings.formatting ?? .automatic, delivery: outcome,
-                        audio: current.settings.preferences.audio ? audioData : nil))
+                        audio: current.settings.preferences.audio ? audioData : nil,
+                        recognitionMS: sample.asr, polishingMS: sample.ai))
     }
 
     private func deliver(_ text: String, to target: any VoiceDestination, session current: VoiceSession) async -> InsertionOutcome {
@@ -781,7 +817,7 @@ final class VoiceSessionController {
 
     private func insert(_ text: String) {
         guard let target, let current = session else { return }
-        hud.retry = nil
+        hud.retry = nil; hud.insertRaw = nil
         guard startedInField else {
             update(.preview, "", text: text)
             remember(text, for: current, outcome:"noField")
@@ -851,6 +887,7 @@ final class VoiceSessionController {
     }
 
     private func explain(_ error: Error) -> String {
+        if let local = error as? LanguageFailure { return local.localizedDescription }
         if case VoiceTranscriptionError.unexpectedLanguage = error {
             return message("识别语言与中文设置不符", "Transcription does not match Chinese input")
         }
@@ -889,7 +926,7 @@ final class VoiceSessionController {
         original = nil
         audioData = nil
         finishPending = false
-        hud.retry = nil
+        hud.retry = nil; hud.insertRaw = nil
         if hud.isSearching {
             let token = attempt
             hud.hide { [weak self] in
@@ -935,7 +972,7 @@ final class VoiceSessionController {
         page = nil; outputDevice = nil; hud.commandChoice = false; hud.suggestedApp = nil
         hud.answer = nil; conversation = nil; assistantConfig = nil; textModel = ""
         original = nil; audioData = nil; enhancedProcessor = nil; hud.insertDraft = nil; hud.chooseAction = nil
-        hud.retry = nil
+        hud.retry = nil; hud.insertRaw = nil
         update(phase, title)
         session = nil; task = nil; pendingStart = nil; processor = nil; target = nil; recognizer = nil
         fromRemote = false

@@ -1628,3 +1628,47 @@ private actor RetryingAssistant: VoiceTextProcessor {
         #expect(cues == (enabled ? [.cancelled] : []))
     }
 }
+
+@Test @MainActor func localPolishFailurePreservesTranscriptWithoutCloud() async throws {
+    var config = configuration()
+    config.cloudProviders?[.anthropic] = nil
+    config.smartVoice?.polishingSource = .local
+    let hud = VoiceOverlayController()
+    let field = TestDestination()
+    field.selected = ""
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in SampleRecognition() },
+        destination: { _ in field }, processor: { _,_ in
+            Issue.record("Local polishing must not create a cloud processor")
+            return TestProcessor()
+        })
+    defer { controller.stop() }
+    controller.handle(.start(.dictate), configuration: config, remote: true)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish, configuration: config, remote: true)
+    try await waitUntil { hud.insertRaw != nil }
+    #expect(field.writes.isEmpty)
+    #expect(hud.retry != nil)
+    hud.insertRaw?()
+    try await waitUntil { field.writes == ["please shorten"] }
+}
+
+@Test @MainActor func localPolishingDoesNotTakeOverTranslationOrEditing() async throws {
+    var config = configuration()
+    config.smartVoice?.polishingSource = .local
+    config.smartVoice?.localPolishingModel = .qwen8
+    let field = TestDestination()
+    let processor = TestProcessor()
+    let controller = VoiceSessionController(makeRecognizer: { _ in SampleRecognition() },
+        destination: { _ in field }, processor: { provider, _ in
+            #expect(provider == .anthropic)
+            return processor
+        })
+    defer { controller.stop() }
+    for mode in [VoiceMode.translate, .edit] {
+        controller.handle(.start(mode), configuration: config, remote: true)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: true)
+        try await waitUntil { !controller.active }
+        #expect(await processor.requests.last?.mode == mode)
+    }
+}

@@ -128,7 +128,9 @@ struct AdvancedSettings: View {
     private var quality: some View {
         let config = model.cloudConfiguration(for: provider)
         let enhanced = values.enhanced[provider] ?? config.textModel
-        let selectedName = values.quality == "enhanced" ? enhanced : config.textModel
+        let local = model.voiceOptions.usesLocalPolish
+        let selectedName = local ? model.voiceOptions.localPolishingModel?.rawValue ?? "" :
+            (values.quality == "enhanced" ? enhanced : config.textModel)
         let quick = !model.voiceOptions.ai || values.quality == "quick"
         return VStack(alignment: .leading, spacing: 10) {
             Text(l("质量", "Quality")).sectionHeading()
@@ -144,14 +146,18 @@ struct AdvancedSettings: View {
                         choices: provider.modelChoices(.text, saved: config)) { $0 }
                 }
             }
-            Text(
-                l("听写预计 ", "Dictation requests ")
-                    + (quick ? "1" : "2 · " + (selectedName.isEmpty ? l("未配置模型", "No model configured") : selectedName))
-                    + l(
-                        "，修改和翻译 2 次。自动档对 120 字以上听写、修改和翻译使用增强模型。",
-                        " · Edit and translation use 2. Auto enhances dictation of 120+ characters, edits and translations."
-                    )
-            ).settingsNote()
+            if local {
+                Text(l("普通听写固定使用本地模型，增强模型仅用于修改和翻译。","Dictation uses the local model. Enhanced cloud models apply to edits and translation.") + " " + selectedName).settingsNote()
+            } else {
+                Text(
+                    l("听写预计 ", "Dictation requests ")
+                        + (quick ? "1" : "2 · " + (selectedName.isEmpty ? l("未配置模型", "No model configured") : selectedName))
+                        + l(
+                            "，修改和翻译 2 次。自动档对 120 字以上听写、修改和翻译使用增强模型。",
+                            " · Edit and translation use 2. Auto enhances dictation of 120+ characters, edits and translations."
+                        )
+                ).settingsNote()
+            }
         }
     }
     private func allowlist(_ list: Binding<Set<String>>) -> some View {

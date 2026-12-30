@@ -7,6 +7,11 @@ struct HistoryDetail: View {
     @ObservedObject var history: VoiceHistory
     @State var item: VoiceHistory.Entry
     @State private var draft = ""
+    @ObservedObject private var downloads = LanguageDownloads.shared
+    @State private var local = false
+    @State private var processedBy: String?
+    @State private var elapsedMS: Int?
+    @State private var selected: LanguageModel?
     @State private var provider = CloudProvider.openAI
     @State private var name = ""
     @State private var format = VoiceFormatting.automatic
@@ -20,6 +25,8 @@ struct HistoryDetail: View {
     private var choices: [String] { provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider)) }
     private func run(audio: Bool) {
         busy = true
+        processedBy = nil
+        elapsedMS = nil
         status = ""
         task = Task {
             defer { busy = false }
@@ -40,12 +47,23 @@ struct HistoryDetail: View {
                         mode: .dictate, transcript: item.source, targetLanguage: nil,
                         selectedText: nil, style: item.scene ?? .general, subject: false, dictionary: [],
                         formatting: format)
-                    let generated = try await CloudTextProcessor(provider: provider, configuration: config).process(
-                        request)
+                    let processor: any VoiceTextProcessor
+                    if local {
+                        var settings = model.voiceOptions
+                        settings.localPolishingModel = selected
+                        processor = LocalTextProcessor(settings: settings)
+                    } else {
+                        processor = CloudTextProcessor(provider: provider, configuration: config)
+                    }
+                    let started = Date()
+                    let label = local ? "Local/" + (selected?.rawValue ?? "") : provider.rawValue + "/" + name
+                    let generated = try await processor.process(request)
                     guard !VoiceLanguageGuard.changedLanguage(generated, request: request) else {
                         throw VoiceTranscriptionError.unexpectedLanguage
                     }
                     result = VoiceFormattingResult.resolve(generated, for: request)
+                    processedBy = label
+                    elapsedMS = Int(-started.timeIntervalSinceNow * 1000)
                 }
                 try Task.checkCancellation()
                 draft = result
@@ -57,6 +75,20 @@ struct HistoryDetail: View {
         var next = item
         next.text = undo ? item.previous ?? item.text : draft
         next.previous = undo ? nil : item.text
+        if undo {
+            next.models = item.previousModels ?? item.models
+            next.polishingMS = item.previousModels == nil ? item.polishingMS : item.previousPolishingMS
+            next.previousModels = nil
+            next.previousPolishingMS = nil
+        } else {
+            next.previousModels = item.models ?? ""
+            next.previousPolishingMS = item.polishingMS
+            if let processedBy {
+                let recognition = item.models?.components(separatedBy: " · ").first ?? ""
+                next.models = recognition + " · " + processedBy
+                next.polishingMS = elapsedMS
+            }
+        }
         next.version = (item.version ?? 1) + 1
         let learn = !undo && model.voiceOptions.preferences.suggest && item.feedback != true && item.app != nil
         if learn { next.feedback = true }
@@ -66,6 +98,7 @@ struct HistoryDetail: View {
             return
         }
         item = next
+        processedBy = nil
         draft = next.text
         if learn, let app = item.app { model.voiceOptions.preferences.preferences[app, default: .init()].add(draft) }
     }
@@ -117,6 +150,9 @@ struct HistoryDetail: View {
                             "v\(item.version ?? 1)",
                         ].compactMap { $0 }.joined(separator: " · ")
                     ).settingsNote()
+                    if let asr = item.recognitionMS, let ai = item.polishingMS {
+                        Text(l("识别 ", "Recognition ") + "\(asr) ms · " + l("整理 ", "Polishing ") + "\(ai) ms").settingsNote()
+                    }
                     if let raw = item.raw {
                         Text(l("原始转写", "Transcript")).sectionHeading()
                         highlight(item.text, raw).textSelection(.enabled)
@@ -135,21 +171,24 @@ struct HistoryDetail: View {
                         if item.previous != nil { Button(l("撤销", "Undo")) { commit(undo: true) } }
                     }
                     KMTheme.line.frame(height: 1)
-                    Text(
-                        item.mode == .dictate && item.raw != nil
-                            ? l("重新整理将发送上方原始转写及场景", "Send transcript and scene")
-                            : l(
-                                "重新整理将发送已保存结果及场景，不重放原操作",
-                                "Send saved result and scene without replaying the original action")
-                    ).settingsNote()
+                    Toggle(l("在本机重新整理", "Polish locally"), isOn: $local).disabled(busy)
+                    Text((item.mode == .dictate && item.raw != nil ? l("使用原始转写。", "Using transcript. ") : l("使用已保存结果。", "Using saved text. ")) +
+                         (local ? l("仅在本机处理。", "Processed locally.") : l("文本与场景将发送到云端供应商。", "Text and scene will be sent to the provider."))).settingsNote()
                     HStack {
-                        SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
-                                         choices: CloudProvider.allCases) { $0.title }
-                        SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
+                        if local {
+                            Picker(l("本地模型", "Local model"), selection: $selected) {
+                                Text(l("请选择", "Select")).tag(LanguageModel?.none)
+                                ForEach(LanguageModel.allCases.filter(downloads.installed.contains)) { Text($0.rawValue).tag(Optional($0)) }
+                            }
+                        } else {
+                            SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
+                                             choices: CloudProvider.allCases) { $0.title }
+                            SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
+                        }
                         SettingsSelector(title: l("格式", "Format"), selection: $format,
                                          choices: VoiceFormatting.allCases) { $0.title(model.language) }
                         Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
-                            busy || !model.cloudConfiguration(for: provider).isEnabled)
+                            busy || (local ? selected == nil : !model.cloudConfiguration(for: provider).isEnabled))
                     }
                     if let data = item.audio {
                         HStack {
@@ -173,6 +212,8 @@ struct HistoryDetail: View {
         }.padding(24).frame(width: 700, height: 560).settingsControls()
             .onAppear {
                 draft = item.text
+                local = model.voiceOptions.polishingSource == .local || item.models?.contains(" · Local/") == true
+                selected = model.voiceOptions.localPolishingModel ?? LanguageModel.allCases.first(where: downloads.installed.contains)
                 provider = model.voiceOptions.textProvider
                 name = choices.first ?? ""
                 format = item.format ?? .automatic

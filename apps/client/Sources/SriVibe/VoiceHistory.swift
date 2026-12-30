@@ -21,6 +21,10 @@ final class VoiceHistory: ObservableObject {
         var previous: String?
         var audio: Data?
         var feedback: Bool?
+        var recognitionMS: Int?
+        var polishingMS: Int?
+        var previousModels: String?
+        var previousPolishingMS: Int?
         var source: String { mode == .dictate ? raw ?? text : text }
     }
 

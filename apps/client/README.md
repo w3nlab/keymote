@@ -33,7 +33,7 @@ Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi M
 - Local voice recognition on Apple Silicon or cloud transcription with OpenAI or OpenRouter.
   Provider credentials are encrypted in local configuration.
 
-Under **Device → Language**, Follow System uses the first supported macOS
+Under **Settings → General → Language**, Follow System uses the first supported macOS
 language (Simplified Chinese for Chinese, otherwise English with English as
 the fallback). Existing language selections are preserved. Changing the UI
 language leaves speech recognition and translation preferences unchanged.
@@ -67,11 +67,13 @@ voice account. See the [local walkthrough](../../docs/local-integration.md).
 
 Enable smart voice input in **Voice**. Allow microphone, input monitoring and accessibility access. The keyboard works without a paired remote.
 
-- **Models → Local speech** offers Qwen3-ASR 0.6B Q5_K (594 MB) or Q4_K (511 MB), SenseVoice Small INT8 (240 MB) and TinyASR Chinese (39 MB). Choose Download, or import the matching GGUF file or a folder containing the exact files shown by Import. Installation verifies SHA-256 before replacing an existing model. The model folder is under Application Support/Keymote/Models/ASR.
+- **Models → Speech recognition** offers Qwen3-ASR 0.6B Q5_K (594 MB) or Q4_K (511 MB), SenseVoice Small INT8 (240 MB) and TinyASR Chinese (39 MB). Choose Download, or import the matching GGUF file or a folder containing the exact files shown by Import. Installation verifies SHA-256 before replacing an existing model. The model folder is under Application Support/Keymote/Models/ASR.
 - Use **Test** or **Compare** to record once, import audio or synthesize an example on this Mac. Tests bypass history, AI polishing and cursor insertion. Only **Use** or **Use by default** changes the active model.
 - Qwen uses Metal by default and retries locally on CPU if the GPU fails. SenseVoice and TinyASR use CPU. TinyASR uses simplified Chinese even in automatic mode. GPU acceleration, preloading and TinyASR beam width are in Voice. Idle models unload after 30 minutes or on memory pressure.
-- Local recognition never falls back to cloud transcription. Turn off AI polishing for offline dictation. Without a configured text service, local dictation returns the raw transcript. Translation and editing use the separate text service.
-- **Models → Cloud models** retains OpenAI and OpenRouter settings. Select Cloud in Voice to send finished recordings to the selected provider.
+- Local recognition never falls back to cloud transcription. For offline dictation, select local polishing or disable polishing. Without a configured text service, local dictation returns the raw transcript. Translation and editing use the separate text service.
+- **Models → Text processing** downloads [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) (5.03 GB), [Qwen3 14B](https://huggingface.co/Qwen/Qwen3-14B-GGUF) (9.00 GB) or [Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) (3.11 GB) from pinned Hugging Face revisions. All use Q4_K_M GGUF. Resume a partial download after restarting, or import the matching file. Compare uses synthetic examples, pasted text or saved transcripts. Select cloud providers explicitly and confirm before sending test text.
+- Choose **Voice → Text polishing → Polishing source** and **Voice → Assistant and search → Assistant model** separately. Both default to existing cloud settings. Local processing requires the Apple Silicon helper. No model weights ship in the app. Failed local polishing lets you retry, copy or insert the transcript without cloud fallback. To keep audio local too, choose local speech recognition.
+- **Models → Cloud providers** retains OpenAI and OpenRouter settings. Select Cloud in Voice to send finished recordings to the selected provider.
 
 When voice input is configured, enabled and authorized, Keymote configures
 one stopped audio engine in advance. Each session installs a fresh input tap
@@ -105,7 +107,7 @@ conflicting shortcut. Some external keyboards handle Fn internally. Custom Siri
 bindings take precedence unless you enable the override. Xiaomi continues using
 its existing bindings.
 
-In **Cloud models**, enable the providers you need, enter your own keys, select
+In **Cloud providers**, enable the providers you need, enter your own keys, select
 models from each provider’s menus and save. Existing saved IDs remain available
 even when absent from the presets. **Test speech** generates a fixed English sentence locally
 with macOS and sends that synthetic WAV to the chosen speech service. **Test
@@ -113,19 +115,19 @@ text** sends a short fixed prompt. Each check saves the current card and display
 the response there. No microphone or input context is used. For OpenAI, the
 suggested recording model is
 `gpt-transcribe`. In **Voice**, select recognition and text services independently.
-Cloud recognition sends audio and may include dictionary terms. AI polishing,
+Cloud recognition sends audio and may include dictionary terms. Cloud polishing,
 translation and editing send the transcript, scene, cloud-approved terms and, for
 editing, the selected text. With a selection, surrounding text stays local.
 Dictate a replacement directly or use Edit to describe the change. If a response
 appears to include surrounding text and the replacement cannot be isolated,
-Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw transcript. Translate and edit always require a configured text model.
+Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary cloud polishing, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw transcript. Translate and edit always require a configured text model.
 
 AI polishing turns rambling dictation into clear written prose while preserving
 questions, constraints and uncertainty. Chat stays conversational, email uses
 professional language and developer tools favor compact technical wording.
 Explicit tone and verbatim requests take priority. This uses the existing model call.
 
-Smart formatting is under Voice → Languages and models. Automatic follows the
+Smart formatting is under Voice → Text polishing. Automatic follows the
 destination, Markdown prefers structured markup, and Plain text uses paragraphs
 and simple numbering. A spoken layout cue for supplied text takes priority.
 For example, dictate “以下内容整理成有序列表：第一点，写测试；第二点，代码审核。”
@@ -232,7 +234,9 @@ record the screen or run a web search for this summary. If the page cannot
 be read, select the relevant text and ask “Summarize the selection”.
 See the [command guide](docs/assistant-system-actions-plan-zh.md).
 
-Web search uses the configured OpenAI text model and API key. Supported models
+Local assistant mode uses installed weights for voice and typed conversations, including recent turns, drafts and supplied material. It does not invoke web search, repository lookup or team submission. Switch back to cloud for those features. Switching assistant models ends the conversation. Translation and explicit selection edits still use the cloud text service.
+
+Cloud assistant web search uses the configured OpenAI text model and API key. Supported models
 can decide to search during ordinary OpenAI questions. Live lookups can incur
 tool and token fees. Other text providers handle ordinary answers and drafting.
 Reformatting, summarizing or translating an existing answer uses the selected
@@ -302,7 +306,7 @@ privacy grants stay stable across local rebuilds. Set
 `SRI_VIBE_SIGNING_IDENTITY` name remains supported for existing local setups.
 
 To launch automatically after logging in to macOS, move `dist/Keymote.app` to
-Applications, open it there, and enable **Device → Application → Launch at login**.
+Applications, open it there, and enable **Settings → General → Launch at login**.
 The switch reflects the macOS login-item registration rather than a saved app
 preference. If approval is required, use **Open Login Items…** to allow Keymote
 in System Settings. Turning the switch off unregisters the login item.
@@ -406,3 +410,8 @@ Use `make client` for a development run with the helpers, or `make build-client`
 ```sh
 ASR_HELPERS="$PWD/dist/Keymote.app/Contents/Helpers" ASR_METAL=1 swift test --filter RecognitionTests
 ```
+
+
+### Local language engine
+
+The Apple Silicon build downloads the pinned llama.cpp b13833 XCFramework once, checks its SHA-256 digest, and embeds its arm64 slice and license. The signed helper uses pipes and has no listening socket. The context budget is 8,192 tokens. Large inputs may require splitting. See [local text processing validation](docs/local-text-validation.md).

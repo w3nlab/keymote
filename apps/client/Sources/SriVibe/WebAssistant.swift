@@ -139,6 +139,12 @@ struct WebAssistant: Sendable {
         var request = request
         let plan = plan ?? AssistantTurnPlan(request.transcript, material: request.selectedText, parsed: intent)
         let intent = plan.intent
+        if let local = processor as? LocalAssistantProcessor {
+            // Return before any gateway, including automatic web search and repository lookup.
+            guard intent == .answer else { throw AssistantProblem.disabled }
+            request.previousAnswer = try plan.history(selected: request.selectedText)
+            return AssistantAnswer(text: try await local.process(request), sources: plan.sources)
+        }
         if intent != .answer && !enabled { throw AssistantProblem.disabled }
         let query = request.transcript
         switch intent {

@@ -2,6 +2,7 @@
 
 client:
 	./apps/client/scripts/build-asr.sh "$(CURDIR)/apps/client/.build/asr"
+	./apps/client/scripts/build-language.sh "$(CURDIR)/apps/client/.build/asr" -
 	swift run --package-path apps/client Keymote
 
 build-client:

@@ -20,10 +20,13 @@ struct TextProcessingRequest: Encodable, Sendable {
 }
 
 enum PromptBuilder {
-    static func input(_ request: TextProcessingRequest) throws -> String {
+    static func input(_ request: TextProcessingRequest) throws -> String { try input(request, metadataOnly: false) }
+
+    static func input(_ request: TextProcessingRequest, metadataOnly: Bool) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         var object = try JSONSerialization.jsonObject(with: encoder.encode(request)) as! [String:Any]
+        if metadataOnly { object["transcript"] = nil }
         object["dictionary"] = request.dictionary.filter { !$0.pending && $0.cloud != false && $0.enabled }.map { ["term":$0.term,"aliases":$0.aliases] }
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self)
     }

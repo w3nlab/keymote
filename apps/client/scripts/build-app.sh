@@ -9,10 +9,11 @@ if [[ "${KEYMOTE_BUILD_P6:-}" == "1" ]]; then
 fi
 
 cd "$project_dir"
-swift build -c release
+build_dir="${KEYMOTE_BUILD_DIR:-.build}"
+swift build --scratch-path "$build_dir" -c release
 rm -rf "$output_dir"
 mkdir -p "$output_dir/Contents/MacOS" "$output_dir/Contents/Resources"
-cp ".build/release/Keymote" "$output_dir/Contents/MacOS/Keymote"
+cp "$build_dir/release/Keymote" "$output_dir/Contents/MacOS/Keymote"
 cp "Resources/Info.plist" "$output_dir/Contents/Info.plist"
 for locale in en zh-Hans; do
     mkdir -p "$output_dir/Contents/Resources/$locale.lproj"
@@ -24,6 +25,7 @@ if [[ -z "$signing_identity" ]]; then
   signing_identity="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -n 1)"
 fi
 scripts/build-asr.sh "$output_dir/Contents" "${signing_identity:--}"
+scripts/build-language.sh "$output_dir/Contents" "${signing_identity:--}"
 if [[ "$signing_identity" == "-" ]]; then
   codesign --force --sign - "$output_dir"
   echo "Applied ad-hoc signature (local development)."

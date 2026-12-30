@@ -308,6 +308,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        LanguageRuntime.shared.unload()
         preparation?.cancel()
         Task { await RuntimeManager.shared.unload() }
         team.stop()
@@ -595,6 +596,10 @@ final class AppModel: ObservableObject {
             if (smart.fromRemote && !newValue.remote) || (!smart.fromRemote && !newValue.keyboard) {
                 smart.endSession()
             }
+            if old.assistantSource != newValue.assistantSource || old.localAssistantModel != newValue.localAssistantModel ||
+                old.assistantProvider != newValue.assistantProvider || old.assistantCloudModel != newValue.assistantCloudModel {
+                smart.endSession()
+            }
             if old.enabled != newValue.enabled {
                 resetVoiceGestures()
                 smart.endSession()
@@ -608,6 +613,10 @@ final class AppModel: ObservableObject {
             }
             smart.bindings = newValue.preferences.bindings
             configuration.smartVoice = newValue
+            if old.usesLocalPolish != newValue.usesLocalPolish || old.localPolishingModel != newValue.localPolishingModel ||
+                old.languageModelLoadPolicy != newValue.languageModelLoadPolicy || old.languageModelMetal != newValue.languageModelMetal {
+                LanguageRuntime.shared.configure(newValue)
+            }
             if old.keyboard != newValue.keyboard || old.enabled != newValue.enabled { refreshShortcuts() }
             if old.enabled != newValue.enabled || old.preferences.microphone != newValue.preferences.microphone ||
                old.preferences.usesLocalVoiceProcessing != newValue.preferences.usesLocalVoiceProcessing ||
@@ -628,6 +637,7 @@ final class AppModel: ObservableObject {
     }
 
     func prepareVoiceEngine() {
+        LanguageRuntime.shared.configure(voiceOptions)
         let ready = voiceOptions.enabled && configuration.recognitionReady
         let settings = configuration.recognition
         let lang = configuration.speechRecognitionLanguage?.languageCode

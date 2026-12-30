@@ -1,3 +1,4 @@
+import KeymoteASR
 import Foundation
 
 public enum VoiceMode: String, Codable, Sendable { case dictate, translate, edit }
@@ -58,12 +59,29 @@ public enum VoiceTone: String, Codable, CaseIterable, Sendable {
     case automatic, concise, formal, conversational
 }
 
+public enum PolishSource: String, Codable, Sendable { case local, cloud }
+public enum LanguageLoadPolicy: String, Codable, CaseIterable, Sendable { case automatic, resident, economical }
+
 public struct VoiceConfiguration: Codable, Hashable, Sendable {
     public var enabled = false
     public var keyboard = true
     public var remote = true
     public var overrideSiri = false
     public var ai = true
+    public var polishingSource: PolishSource?
+    public var localPolishingModel: LanguageModel?
+    public var assistantSource: PolishSource?
+    public var localAssistantModel: LanguageModel?
+    public var assistantProvider: CloudProvider?
+    public var assistantCloudModel: String?
+    public var usesLocalAssistant: Bool { assistantSource == .local }
+    public var resolvedAssistantProvider: CloudProvider { assistantProvider ?? textProvider }
+    public var languageModelLoadPolicy: LanguageLoadPolicy?
+    public var languageModelIdleTimeout: Int?
+    public var languageModelMetal: Bool?
+    public var usesLocalPolish: Bool {
+        polishingSource == .local && ai && preferences.quality != "quick"
+    }
     // Absent in configurations saved before smart formatting.
     public var formatting: VoiceFormatting?
     public var textProvider = CloudProvider.openAI

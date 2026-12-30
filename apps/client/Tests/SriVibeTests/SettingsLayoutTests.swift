@@ -54,7 +54,13 @@ import Testing
         try check(SettingsRootView(model: model, tab: .cloud, localModels: false), "providers", window: true)
         try check(CreateProfileSheet(model: model, source: .default) { _ in }, "profile")
         try check(ModelTestView(model: model, selection: []), "compare")
-        let settings = VoiceSettingsView(model: model, showCloud: {}, showLocal: {}, showPermissions: {})
+        try check(TextModelTestView(model: model, initial: nil), "compare-text")
+        try check(LanguageModelsView(model: model).frame(width: 720), "language-models")
+        let settings = VoiceSettingsView(model: model, showCloud: {}, showLocal: {}, showLanguage: {}, showPermissions: {})
+        try check(VStack(spacing: 16) {
+            settings.recognition
+            settings.polishing
+        }.frame(width: 720).padding(16), "voice-models")
         for panel in [VoiceSettingsView.Panel.languages, .dictionary, .styles, .history, .advanced, .assistant] {
             try check(settings.panelContent(panel), panel.rawValue)
         }

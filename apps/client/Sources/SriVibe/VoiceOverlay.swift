@@ -106,6 +106,7 @@ final class VoiceOverlayController: ObservableObject {
     var copyFromToolbar: (() -> Void)?
     @Published var copied = false
     var insertDraft: (() -> Void)?
+    var insertRaw: (() -> Void)?
     var retry: (() -> Void)?
     private var screenNumber: AnyHashable?
     private var preparationLabel: (deadline: ContinuousClock.Instant, text: String)?
@@ -467,6 +468,9 @@ struct VoiceOverlayView: View {
                                 .background(KMTheme.card, in: KMTheme.fieldShape)
                                 .help(detail)
                             HStack(spacing: 0) {
+                                if let insert = hud.insertRaw {
+                                    failureButton("text.insert", hud.chinese ? "插入原文" : "Insert raw", action: insert)
+                                }
                                 if let retry = hud.retry {
                                     failureButton("arrow.clockwise", hud.chinese ? "重试" : "Retry", action: retry)
                                 }
@@ -592,6 +596,7 @@ struct ResultToolbar: View {
                 Button(hud.commandChoice ? l("执行指令", "Run") : l("提问", "Ask")) { choice(true) }
                 Button(l("修改选区", "Edit")) { choice(false) }
             } else if let retry = hud.retry {
+                if let insert = hud.insertRaw { Button(l("插入原文", "Insert raw"), action: insert) }
                 Button { retry() } label: {
                     Label(l("重试", "Retry"), systemImage: "arrow.clockwise")
                         .padding(.horizontal, 6).modifier(ToolbarHover())

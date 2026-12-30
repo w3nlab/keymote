@@ -1,3 +1,4 @@
+import KeymoteASR
 import SriVibeCore
 import SwiftUI
 
@@ -49,7 +50,9 @@ struct AssistantView: View {
     @State private var lastContext: AssistantContext?
     @State private var query = ""
     private var engine: String { model.voiceOptions.preferences.browserEngine ?? "google" }
-    private var enabled: Bool { model.voiceOptions.preferences.search }
+    @ObservedObject private var downloads = LanguageDownloads.shared
+    private var local: Bool { model.voiceOptions.usesLocalAssistant }
+    private var enabled: Bool { !local && model.voiceOptions.preferences.search }
     @State private var results = [URL]()
     @State private var date: Date?
     @State private var actionResult = ""
@@ -59,7 +62,60 @@ struct AssistantView: View {
     @State private var task: Task<Void, Never>?
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private var wiki: String { l("zh.wikipedia.org", "en.wikipedia.org") }
-    private var provider: CloudProvider { model.voiceOptions.textProvider }
+    private var provider: CloudProvider { model.voiceOptions.resolvedAssistantProvider }
+    private var assistantConfig: CloudProviderConfiguration {
+        var config = model.cloudConfiguration(for: provider)
+        if model.voiceOptions.assistantProvider != nil, let name = model.voiceOptions.assistantCloudModel, !name.isEmpty {
+            config.textModel = name
+        }
+        return config
+    }
+
+    private var assistantSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsRow(title: l("助手模型", "Assistant model")) {
+                SettingsSelector(title: l("来源","Source"), selection: Binding(
+                    get: { model.voiceOptions.assistantSource ?? .cloud },
+                    set: { clearSession(); model.voiceOptions.assistantSource = $0 }
+                ), choices: [PolishSource.cloud, .local]) { $0 == .local ? l("本地","Local") : l("云端","Cloud") }
+            }
+            if local {
+                Picker(l("本地助手模型","Local assistant model"), selection: Binding(
+                    get: { model.voiceOptions.localAssistantModel },
+                    set: { clearSession(); model.voiceOptions.localAssistantModel = $0 }
+                )) {
+                    Text(l("请选择已安装的模型","Select installed model")).tag(LanguageModel?.none)
+                    ForEach(LanguageModel.allCases.filter(downloads.installed.contains)) { Text($0.rawValue).tag(Optional($0)) }
+                }
+                Text(l("在「模型管理 → 内容处理模型」下载。助手在本机处理选文、网页正文和对话，不联网搜索。语音识别来源单独设置。",
+                       "Download under Models → Text processing. Selections, page text and conversation stay local. Web search is off. Speech recognition is configured separately.")).settingsNote()
+            } else {
+                Picker(l("云端模型供应商","Cloud provider"), selection: Binding(
+                    get: { model.voiceOptions.assistantProvider }, set: { value in
+                        clearSession()
+                        var settings = model.voiceOptions
+                        settings.assistantProvider = value
+                        settings.assistantCloudModel = nil
+                        model.voiceOptions = settings
+                    }
+                )) {
+                    Text(l("跟随云端文本设置","Follow cloud text settings")).tag(CloudProvider?.none)
+                    ForEach(CloudProvider.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                }
+                if model.voiceOptions.assistantProvider != nil {
+                    Picker(l("助手文本模型","Assistant text model"), selection: Binding(
+                        get: { model.voiceOptions.assistantCloudModel },
+                        set: { clearSession(); model.voiceOptions.assistantCloudModel = $0 }
+                    )) {
+                        Text(l("供应商默认模型","Provider default")).tag(String?.none)
+                        ForEach(provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider)), id: \.self) {
+                            Text($0).tag(Optional($0))
+                        }
+                    }
+                }
+            }
+        }.disabled(busy)
+    }
     private func clearSession() {
         task?.cancel()
         teamTaskID = nil
@@ -104,7 +160,7 @@ struct AssistantView: View {
                         } else { error = result.text }
                         return
                     }
-                    if model.voiceOptions.preferences.assistant, material.isEmpty, !continuing,
+                    if !local, model.voiceOptions.preferences.assistant, material.isEmpty, !continuing,
                        let feedback = await model.team.route(question, source: "mac", onSubmitted: { id in
                            if !Task.isCancelled { teamTaskID = id }
                        }) {
@@ -125,35 +181,38 @@ struct AssistantView: View {
                         mode: .edit, transcript: question, targetLanguage: nil,
                         selectedText: material.isEmpty ? nil : material, style: .general, subject: false,
                         dictionary: [], assistant: true)
+                    let processor: any VoiceTextProcessor
+                    if local { processor = LocalAssistantProcessor(settings: model.voiceOptions) }
+                    else { processor = CloudTextProcessor(provider: provider, configuration: assistantConfig) }
                     let result = try await WebAssistant().respond(
-                        request, intent: intent, enabled: enabled, openAI: model.cloudConfiguration(for: .openAI),
-                        processor: CloudTextProcessor(
-                            provider: provider, configuration: model.cloudConfiguration(for: provider)),
-                        autoSearch: provider == .openAI, engine: engine, plan: plan)
+                        request, intent: intent, enabled: enabled,
+                        openAI: local ? nil : (provider == .openAI ? assistantConfig : model.cloudConfiguration(for: .openAI)),
+                        processor: processor, autoSearch: !local && provider == .openAI, engine: engine, plan: plan)
                     try Task.checkCancellation()
                     lastContext = plan.committing(result)
                     continuing = false
                     response = result
                 }
-            } catch { if !Task.isCancelled { self.error = L10n.error(error, model.language) } }
+            } catch { if !Task.isCancelled { self.error = (error as? LanguageFailure)?.localizedDescription ?? L10n.error(error, model.language) } }
         }
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            assistantSettings
             Toggle(
                 l("用 Fn + Space 或双击 Siri 提问和写作", "Ask or draft with Fn + Space or double Siri"),
                 isOn: $model.voiceOptions.preferences.assistant)
             Text(
                 l(
-                    "启用后，无选区或选中只读文字时进入助手。选区提问会发送选文，回答仅展示。普通听写仍输入原指令。",
-                    "When enabled, missing or read-only selections use the assistant. Selection questions share the selection and show answers only. Dictation stays unchanged."
+                    "启用后，无选区或选中只读文字时进入助手。选区提问使用选文，回答仅展示。普通听写仍输入原指令。",
+                    "When enabled, missing or read-only selections use the assistant. Selection questions use the selection and show answers only. Dictation stays unchanged."
                 )
             ).settingsNote()
             if model.voiceOptions.preferences.assistant {
                 Text(l("试试“打开 Telegram”“音量调到 30%”。在浏览器按 Fn + 空格说“总结当前页面”，会将可读取的网页正文发给文本模型，不截屏。",
                        "Try “Open Telegram” or “Set volume to 30%”. In a browser, press Fn + Space and say “Summarize this page” to send accessible page text to your text model without screenshots.")).settingsNote()
             }
-            Toggle(l("助手联网搜索", "Assistant web search"), isOn: $model.voiceOptions.preferences.search)
+            if !local { Toggle(l("助手联网搜索", "Assistant web search"), isOn: $model.voiceOptions.preferences.search) }
             if enabled {
                 Text(
                     l(
