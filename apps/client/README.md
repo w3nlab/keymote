@@ -28,7 +28,7 @@ Keymote is a macOS menu-bar app that maps Apple Siri Remote (A2854) and Xiaomi M
   to cancel.
 - Chinese and English interfaces, light/dark/system appearance options, and a
   Dock visibility setting.
-- Optional cloud voice input using the selected microphone with OpenAI or OpenRouter.
+- Local voice recognition on Apple Silicon or cloud transcription with OpenAI or OpenRouter.
   Provider credentials are encrypted in local configuration.
 
 Under **Device → Language**, Follow System uses the first supported macOS
@@ -43,6 +43,14 @@ Press **⌘7** in Keymote settings to open **AI Teams**. It starts disabled. Und
 **Test & connect**. Only loopback addresses can use HTTP. The token and local
 cache are encrypted with a dedicated Keychain key.
 
+With a v2 server, use the project switcher next to **AI Teams**. **Manage**
+opens the shared asset library, team templates and server settings. Under
+**Teams**, create a project-specific team from a template. **Assets** sets
+project limits, team grants and individual role access. A text-only task
+needs no repository. Keep a single connection open while switching projects.
+Older servers keep the original interface. From the repository root, run
+`make preview-projects` for a disposable [local workspace](../../docs/p6-local.md).
+
 Create a request from **Overview**, follow progress and review history under
 **Tasks**, then inspect the preview and exact commit under **Approvals**.
 The local rehearsal changes only a sample version page. **Disconnect and forget**
@@ -55,10 +63,14 @@ voice account. See the [local walkthrough](../../docs/local-integration.md).
 
 ## Smart voice input
 
-Configure your transcription provider in **Cloud models**, then turn on smart
-voice input in **Voice**. The keyboard works without a paired remote. Allow
-microphone, input monitoring and accessibility access. All modes send finished
-recordings to the selected cloud service and require a network connection.
+Enable smart voice input in **Voice**. Allow microphone, input monitoring and accessibility access. The keyboard works without a paired remote.
+
+- **Models → Local speech** offers Qwen3-ASR 0.6B Q5_K (594 MB) or Q4_K (511 MB), SenseVoice Small INT8 (240 MB) and TinyASR Chinese (39 MB). Choose Download, or import the matching GGUF file or a folder containing the exact files shown by Import. Installation verifies SHA-256 before replacing an existing model. The model folder is under Application Support/Keymote/Models/ASR.
+- Use **Test** or **Compare** to record once, import audio or synthesize an example on this Mac. Tests bypass history, AI polishing and cursor insertion. Only **Use** or **Use by default** changes the active model.
+- Qwen uses Metal by default and retries locally on CPU if the GPU fails. SenseVoice and TinyASR use CPU. TinyASR uses simplified Chinese even in automatic mode. GPU acceleration, preloading and TinyASR beam width are in Voice. Idle models unload after 30 minutes or on memory pressure.
+- Local recognition never falls back to cloud transcription. Turn off AI polishing for offline dictation. Without a configured text service, local dictation returns the raw transcript. Translation and editing use the separate text service.
+- **Models → Cloud models** retains OpenAI and OpenRouter settings. Select Cloud in Voice to send finished recordings to the selected provider.
+
 When voice input is configured, enabled and authorized, Keymote configures
 one stopped audio engine in advance. Each session installs a fresh input tap
 and buffer. Stopping removes the tap and stops the engine before reuse.
@@ -68,11 +80,10 @@ field and provider checks pass, capture can start while Keymote reads context.
 Recording follows the system input by default. You can pin a microphone in
 Voice settings. If unavailable at startup, the system input is used instead.
 After manual stop, continuous near-silence longer than five seconds is
-shortened locally before upload to one second between phrases or 0.3 seconds
+shortened locally before recognition to one second between phrases or 0.3 seconds
 at either end. Pauses of five seconds or less remain intact.
 
-Voice stays off by default. Upgrading from on-device recognition turns voice
-off until you explicitly enable cloud input.
+Voice stays off by default. Existing cloud selections are preserved.
 
 | Operation | Mac | Apple Siri Remote A2854 |
 | --- | --- | --- |
@@ -105,7 +116,7 @@ translation and editing send the transcript, scene, cloud-approved terms and, fo
 editing, the selected text. With a selection, surrounding text stays local.
 Dictate a replacement directly or use Edit to describe the change. If a response
 appears to include surrounding text and the replacement cannot be isolated,
-Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw cloud transcript. Translate and edit always require a configured text model.
+Keymote shows it for review without writing. Only the current recording is polished at the cursor. Optional local checks use up to 500 preceding and 300 following UTF-16 units to verify the destination and detect duplication. For ordinary AI dictation, Keymote automatically shares up to 200 preceding and 80 following UTF-16 units with the configured text provider. Secure fields, terminals, unverified targets and detected sensitive passages are excluded. Turn off AI polishing to insert the raw transcript. Translate and edit always require a configured text model.
 
 AI polishing turns rambling dictation into clear written prose while preserving
 questions, constraints and uncertainty. Chat stays conversational, email uses
@@ -208,7 +219,7 @@ Fn + Space. The manual assistant has a separate conversation.
 
 **Local commands.** Say “Open Telegram”, “Open Downloads”, “Set volume to 30%”,
 “Mute”, “Unmute”, or “Next tab” in the assistant. Chinese commands also work.
-Voice still uses cloud transcription. These actions run locally without a
+Voice uses the selected recognizer. These actions run locally without a
 text model or web search. With editable text selected, choose Run or Edit.
 The manual assistant accepts app, folder and audio commands with no pasted material.
 
@@ -385,3 +396,11 @@ struct AssistantStatus: View {
 ```
 
 Use `DotMatrixState.allCases` to enumerate the 20 patterns. Listening and speaking optionally accept five normalized levels from 0 to 1. Recording uses the original ten-bar microphone waveform. The gallery shows the built-in loop. Omit the label when adjacent text already describes the state. Reduce Motion uses static glyphs. The overlay shows a search sweep for explicit web queries and a thinking wave for general model requests that may use tools internally.
+
+## Native speech regression tests
+
+Use `make client` for a development run with the helpers, or `make build-client` for a signed app. See [runtime sources and build notes](Vendor/ASR/README.md). The optional regression test expects 0-0 through 0-13, 1-0 through 1-13 and 2-2 through 2-13 as WAV files, the two TinyASR gzip files at the corpus root, and Q5_K.gguf, Q4_K.gguf, model.int8.onnx and tokens.txt in its compare subfolder. Run from apps/client, setting ASR_CORPUS to that directory. Omit ASR_METAL on a CPU-only machine.
+
+```sh
+ASR_HELPERS="$PWD/dist/Keymote.app/Contents/Helpers" ASR_METAL=1 swift test --filter RecognitionTests
+```

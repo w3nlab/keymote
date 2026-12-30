@@ -9,10 +9,12 @@ make smoke-server
 make server-crew
 ```
 
-默认监听 `127.0.0.1:8765`。首次启动在 `apps/server/.state/token` 生成访问令牌。打开 Keymote → AI 团队 → 服务端，输入地址与令牌，点击「测试并连接」。在 Mac 上可用 `pbcopy < apps/server/.state/token` 复制，粘贴后清空剪贴板。令牌不要提交到 Git。仅在同一信任边界内共享一个实例，每个实例对应一个项目和一个 Mac 身份。
+默认监听 `127.0.0.1:8765`。首次启动在 `apps/server/.state/token` 生成访问令牌。打开 Keymote → AI 团队 → 服务端，输入地址与令牌，点击「测试并连接」。在 Mac 上可用 `pbcopy < apps/server/.state/token` 复制，粘贴后清空剪贴板。令牌不要提交到 Git。同一管理者的多个项目复用一个服务实例和一个 Mac 身份。连接成功后可从「全局管理 → 服务端」返回连接设置。
+
+首次体验优先使用 `make preview-projects`，它自带隔离服务与预设项目，不读取已有服务的令牌。已有数据库的首次升级先阅读[迁移和备份说明](../../docs/operations.md#升级)。
 
 - `make server` 使用模拟事件源。只跑此模式时，可在本目录执行 `uv sync --locked`，无需安装 crew 扩展。
-- `make server-crew` 运行真实 CrewAI 和单个项目经理 Agent。默认提供方为确定性的离线模型，回复用于验证传输。设置 `KEYMOTE_MODEL` 与提供方所需的环境凭据才会调用外部模型并产生费用。plan 模式只生成计划。
+- `make server-crew` 运行真实 CrewAI。兼容团队使用项目经理，v2 团队按实例角色和获准材料分步执行。默认提供方为确定性的离线模型，回复用于验证传输。设置 `KEYMOTE_MODEL` 与提供方所需的环境凭据才会调用外部模型并产生费用。
 - `make server-local-model` 在支持 Foundation Models 的 Mac 上构建 Swift 辅助程序，借助 Apple 本机模型生成规划。需要 macOS 26 或更新版本、相应的 SDK 和可用的系统模型。系统模型不可用时会报告失败，服务不会自行切换到在线提供方。用 `make smoke-local-model` 核对真实增量和 Swift 客户端。
 - `make smoke-server` 在临时目录和随机回环端口启动离线进程，curl 检查原生 AG-UI Flow，随后验证任务创建、去重、断开和补发。诊断路由 `/ag-ui` 仅在 Crew 引擎使用 offline 或 apple-local 并显式设置 `KEYMOTE_DIAGNOSTICS=1` 时启用，正常客户端统一走[任务 API](../../docs/contracts/README.md)。
 - `make smoke-client` 追加 macOS Swift 客户端联调。测试使用临时偏好设置和测试密钥存储，不读取用户的模型凭据。
@@ -26,7 +28,13 @@ make server-crew
 
 升级前停止服务，备份状态目录和密钥，记录代码版本与 uv.lock。操作步骤见[运维与恢复](../../docs/operations.md)。当前模板保留给指定测试机，本机联调不会安装 systemd 单元、修改已有站点或注册机器人。
 
-## 三种工作流
+## v2 项目和团队
+
+服务默认提供[项目协议](../../docs/contracts/v2/README.md)。`KEYMOTE_PROJECT` 和 `KEYMOTE_WORKFLOW` 保留给兼容团队。其他团队在应用内配置模板、工作流和授权，同一服务可同时执行纯文字任务和隔离编码任务。`KEYMOTE_SLOTS` 控制调度并发，范围 1 至 8，默认 2。对同一资源的写入会排队。
+
+文件和 Git 适配器仅在明确配置 `KEYMOTE_ASSET_DIR` 后可用。选择独立于服务状态的受控目录，只放可授权的测试文件和可信仓库。全局资产登记使用相对路径。项目绑定文件夹或仓库时，范围精确到一个相对文件。v2 的文档写入仅产出草稿，代码写入仅生成单文件候选副本。完整限制见[本机验收](../../docs/p6-local.md)。
+
+## 兼容团队的三种工作流
 
 | KEYMOTE_WORKFLOW | 用途 | 本机结果 |
 |---|---|---|
@@ -34,7 +42,7 @@ make server-crew
 | rehearsal | 固定的构建版本页示例。使用真实 Git、受控的编码与审核替身、真实审批状态机 | 首轮故意缺少版本，返工一次通过。审批后仅切换状态目录内的 rehearsal/current.html |
 | coding | 仅在显式配置专用测试仓库与命令后开启 | 调用原生 CLI，审核和测试后保留 Git 分支，此模式没有发布能力 |
 
-运行 `make server-rehearsal` 可直接演练。向服务提交任何文本都会执行同一示例，不会将该文本当作真实改码需求。打开审批页，检查版本、差异和预览。预览仅在待审批且未过期时有效。关闭窗口不会取消任务。默认可返工两轮，审批有效期一小时，执行超时三分钟。多个项目或不同信任范围请分别使用独立的 KEYMOTE_STATE 目录。
+运行 `make server-rehearsal` 可直接演练。向兼容团队提交任何文本都会执行同一示例。打开审批页，检查版本、差异和预览。预览仅在待审批且未过期时有效。关闭窗口不会取消任务。默认可返工两轮，审批有效期一小时，执行超时三分钟。不同管理者或信任边界应分设实例和状态目录。
 
 ### 可选的原生编码适配器
 

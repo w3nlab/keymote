@@ -18,6 +18,18 @@ struct TeamTaskDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 summary
+                if let operations = task.operations, !operations.isEmpty {
+                    ProjectOperationReview(hub:hub,task:task,chinese:chinese)
+                }
+                if let roles = task.roleSteps, !roles.isEmpty {
+                    SettingsSection(title:l("角色进度","Team progress"),symbol:"person.2") {
+                        ForEach(roles,id:\.roleId) { role in
+                            SettingsRow(title:role.name) {
+                                Text(role.status == "running" ? l("执行中","Running") : label(role.status)).settingsNote()
+                            }
+                        }
+                    }
+                }
                 if let artifact = task.artifact { release(artifact) }
                 if !task.output.isEmpty {
                     SettingsSection(title: l("团队反馈", "Team response"), symbol: "text.bubble") {
@@ -80,6 +92,10 @@ struct TeamTaskDetail: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let project = hub.project, project.id == task.projectId {
+                let team = task.teamName ?? project.teams.first { $0.id == task.teamId }?.name
+                Text([project.name,team].compactMap { $0 }.joined(separator:"  /  ")).settingsNote()
+            }
             prompt
             HStack(spacing: 10) {
                 TeamTaskStatus(task: task, chinese: chinese)
@@ -162,6 +178,9 @@ struct TeamTaskDetail: View {
                 .buttonStyle(SettingsAction(kind: .text)).fixedSize()
             }
         }
+        if task.legacy == false {
+            Text(artifact.preview).font(.caption.monospaced()).notice()
+        }
         DisclosureGroup(l("产物摘要与源码", "Digest and source")) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("SHA-256 · " + artifact.digest)
@@ -185,7 +204,10 @@ struct TeamTaskDetail: View {
                 approve = true
                 pending = task
             }
-            .buttonStyle(SettingsAction(kind: .primary)).disabled(preview == nil)
+            .buttonStyle(SettingsAction(kind: .primary))
+            .disabled(preview == nil && !(task.legacy == false && task.projectId == hub.project?.id
+                    && artifact.environment == "local-rehearsal" && !artifact.preview.isEmpty
+                    && Double(task.expiresAt ?? 0) > Date().timeIntervalSince1970))
         }
         .disabled(!hub.online)
     }

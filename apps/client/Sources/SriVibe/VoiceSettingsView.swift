@@ -1,3 +1,4 @@
+import KeymoteASR
 import SwiftUI
 import SriVibeCore
 
@@ -46,6 +47,8 @@ struct TranslationPreset {
 struct VoiceSettingsView: View {
     @ObservedObject var model: AppModel
     let showCloud: () -> Void
+    let showLocal: () -> Void
+    @ObservedObject private var downloads = LocalModelManager.shared
     let showPermissions: () -> Void
     @State private var panel: Panel?
     private var options: Binding<VoiceConfiguration> { $model.voiceOptions }
@@ -62,18 +65,19 @@ struct VoiceSettingsView: View {
     }
 
     private var setup: some View {
-        let audioReady = model.cloudConfiguration(for: model.cloudTranscriptionProvider).isReadyForTranscription
+        let audioReady = model.configuration.recognitionReady
         let textReady = configured(model.voiceOptions.textProvider, text: true)
-        let canDictate = audioReady && (!model.voiceOptions.ai || textReady)
+        let canDictate = audioReady && (model.configuration.recognition.local || !model.voiceOptions.ai || textReady)
         return SettingsSection(title: l("开始使用", "Get started"), symbol: "checklist") {
             Label(canDictate ? l("听写模型已选择","Dictation models selected") : l("听写模型未配置完整","Dictation setup incomplete"),
                   systemImage: canDictate ? "checkmark.circle" : "exclamationmark.circle")
             if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted {
                 Button(l("检查麦克风、辅助功能和输入权限…","Review microphone, accessibility and input permissions…"), action: showPermissions)
             }
+            if !audioReady { Button(l("管理本地模型…", "Manage local models…"), action: showLocal) }
             if !textReady || !audioReady {
                 Button(l("配置与测试云端模型…", "Configure and test cloud models…"), action: showCloud)
-                Text(l("所有模式都需要云端识别。AI 整理、翻译与选区修改还需要文本模型。", "All modes require cloud transcription. Polishing, translation and editing also require a text model."))
+                Text(l("本地听写无需密钥。AI 整理、翻译与选区修改需要文本模型。", "Local dictation needs no key. Polishing, translation and editing require a text model."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -87,12 +91,12 @@ struct VoiceSettingsView: View {
                     Spacer()
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
                 }
-                Text(l("使用所选麦克风，结束后将录音和授权的词典术语发送至所选云端识别服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "The selected cloud recognizer receives audio from the selected microphone and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
+                Text(l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。AI 整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. AI processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote()
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
-                    !configured(model.voiceOptions.textProvider, text: true) ||
-                    !model.cloudConfiguration(for: model.cloudTranscriptionProvider).isReadyForTranscription {
+                    (model.voiceOptions.ai && !configured(model.voiceOptions.textProvider, text: true)) ||
+                    !model.configuration.recognitionReady {
                     setup
                 }
                 shortcuts
@@ -215,9 +219,56 @@ struct VoiceSettingsView: View {
                 ForEach(keys, id: \.self) { key in
                     Text(key).font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 8).frame(minWidth: 30, minHeight: 25)
-                        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                        .background(KMTheme.card)
                         .fieldBorder()
                 }
+            }
+        }
+    }
+
+    private func setting<T>(_ key: WritableKeyPath<RecognitionSettings,T>) -> Binding<T> {
+        Binding(get: { model.configuration.recognition[keyPath:key] }, set: { value in
+            var options = model.configuration.recognition
+            options[keyPath:key] = value
+            if options.local && !downloads.installed.contains(options.model),
+               let first = ASRModel.allCases.first(where: downloads.installed.contains) { options.model = first }
+            model.setRecognition(options)
+        })
+    }
+
+    @ViewBuilder private var recognitionPicker: some View {
+        let config = model.configuration.recognition
+        SettingsRow(title: l("识别方式","Recognition")) {
+            Picker("", selection: setting(\.local)) {
+                Text(l("本地","Local")).tag(true)
+                Text(l("云端","Cloud")).tag(false)
+            }.labelsHidden().pickerStyle(.segmented).frame(width:160)
+        }
+        if config.local {
+            if !downloads.installed.isEmpty {
+                SettingsRow(title: l("本地模型","Local model"), detail: model.localDevice) {
+                    SettingsSelector(title: l("本地模型","Local model"), selection: setting(\.model),
+                        choices: ASRModel.allCases.filter(downloads.installed.contains)) { $0.title }
+                }
+            }
+            Button(l("管理与对比本地模型…","Manage and compare models…"),action:showLocal)
+            SettingsSwitch(title:l("GPU 加速","GPU acceleration"),
+                detail: config.model.supportsMetal ? l("优先 Metal，不可用时使用 CPU。","Prefer Metal with CPU fallback.") : l("当前模型仅支持 CPU。","This model uses CPU only."),
+                isOn:setting(\.metal)).disabled(!config.model.supportsMetal)
+            SettingsSwitch(title:l("后台预加载","Preload in background"),isOn:setting(\.preload))
+            if config.model == .tiny {
+                SettingsRow(title:l("解码宽度","Beam width"), detail:l("仅识别中文，输出简体。","Chinese only, simplified output.")) {
+                    SettingsSelector(title:"Beam",selection:setting(\.beam),choices:[1,4]) { String($0) }
+                }
+            }
+            if model.voiceOptions.ai {
+                Text(l("开启 AI 整理会发送文本和允许的上下文。未配置文本服务时直接输出本地转写。","AI polishing sends text and approved context. Without a text service, local dictation inserts the raw transcript.")).settingsNote()
+            }
+        } else {
+            let audio = l("语音识别","Audio provider")
+            SettingsRow(title: audio, detail: modelName(model.cloudTranscriptionProvider, text: false)) {
+                SettingsSelector(title: audio, selection: Binding(get: { model.cloudTranscriptionProvider }, set: model.setCloudTranscriptionProvider),
+                                 choices: CloudProvider.allCases.filter(\.supportsTranscription)) { $0.title }
             }
         }
     }
@@ -236,11 +287,7 @@ struct VoiceSettingsView: View {
                 }
             }
             SettingsLink(title: panelTitle(.languages), value: model.voiceOptions.languages.first ?? "") { panel = .languages }
-            let audio = l("语音识别","Audio provider")
-            SettingsRow(title: audio, detail: modelName(model.cloudTranscriptionProvider, text: false)) {
-                SettingsSelector(title: audio, selection: Binding(get: { model.cloudTranscriptionProvider }, set: model.setCloudTranscriptionProvider),
-                                 choices: CloudProvider.allCases.filter(\.supportsTranscription)) { $0.title }
-            }
+            recognitionPicker
             SettingsSwitch(title: l("普通听写时使用 AI 整理","Polish dictation with AI"), isOn: options.ai)
             let formatting = l("智能排版", "Smart formatting")
             SettingsRow(title: formatting, detail: l("口述排版要求优先。关闭 AI 整理时，普通听写保留原文。", "Spoken formatting requests take priority. Dictation stays verbatim when AI polishing is off.")) {

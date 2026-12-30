@@ -1,3 +1,4 @@
+import KeymoteASR
 import AppKit
 import CoreAudio
 import AVFoundation
@@ -338,9 +339,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var runningInput: PreparedInput?
     var startupTiming: String? { runningInput?.timing }
     private(set) var processingActive = false
-    private let gateway: CloudModelGateway
-    private let provider: CloudProvider
-    private let cloud: CloudProviderConfiguration
+    private let engine: any RecognitionEngine
     private let language: String?
     private let retainAudio: Bool
     private let keywords: [String]
@@ -352,7 +351,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     static func cancelActive() { recording?.cancel() }
     private var sink: AudioCaptureSink?
     private var pendingAudio: Data?
-    private var preparedForUpload = false
+    private var preparedForRecognition = false
     var level: Double { sink?.level ?? 0 }
     var firstBufferTime: ContinuousClock.Instant? { sink?.firstBufferTime }
     var canRetry: Bool { pendingAudio != nil }
@@ -362,20 +361,16 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         self.warmup = warmup
         self.metering = metering
         options = configuration.smartVoice?.preferences ?? .init()
-        self.gateway = gateway
-        provider = configuration.cloudTranscriptionProvider ?? .openAI
-        cloud = configuration.cloudProviders?[provider] ?? CloudProviderConfiguration()
+        engine = configuration.recognizer(gateway: gateway)
         language = configuration.speechRecognitionLanguage?.languageCode
         retainAudio = configuration.smartVoice?.preferences.audio == true && configuration.smartVoice?.saveHistory != false
-        keywords = configuration.smartVoice?.terms.map(\.term) ?? []
+        keywords = configuration.recognition.local ? (configuration.smartVoice?.localTerms ?? []) : (configuration.smartVoice?.terms.map(\.term) ?? [])
     }
 
     func start() async throws {
         try Task.checkCancellation()
         guard sink == nil else { return }
-        guard metering || (provider.supportsTranscription && cloud.isReadyForTranscription) else {
-            throw CloudModelError.notConfigured(provider)
-        }
+        if !metering { try engine.validateReadiness() }
         if AVCaptureDevice.authorizationStatus(for: .audio) != .authorized,
            !(await AVCaptureDevice.requestAccess(for: .audio)) {
             throw VoiceTranscriptionError.microphoneDenied
@@ -498,7 +493,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     }
 
     func finalizeRecording(_ capture: AudioCaptureSink) throws {
-        preparedForUpload = false
+        preparedForRecognition = false
         // Stop may race a format change before the replacement tap is installed.
         pendingAudio = try capture.close(keepValidAudio: true)
     }
@@ -508,7 +503,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard !interrupted else { throw VoiceTranscriptionError.noInput }
         guard !metering else { cancel(); throw VoiceTranscriptionError.notRecording }
         try endCapture(discard:false)
-        if !preparedForUpload, let original = pendingAudio {
+        if !preparedForRecognition, let original = pendingAudio {
             let compact = try await VoiceActivity.compressPauses(original)
             try Task.checkCancellation()
             guard pendingAudio != nil else { throw CancellationError() }
@@ -522,16 +517,18 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                 }
             }
             pendingAudio = compact
-            preparedForUpload = true
+            preparedForRecognition = true
         }
         guard let audio = pendingAudio else { throw VoiceTranscriptionError.notRecording }
-        let transcript = try await gateway.transcribe(audio: audio, provider: provider, configuration: cloud,
-                                                       languageCode: language, keywords: keywords)
+        let transcript = try await engine.transcribe(.init(audio: audio, language: language, keywords: keywords))
+        try Task.checkCancellation()
+        guard pendingAudio != nil else { throw CancellationError() }
         if VoiceLanguageGuard.mismatchedTranscript(transcript.text, language: language) {
             throw VoiceTranscriptionError.unexpectedLanguage
         }
         pendingAudio = nil
-        return VoiceTranscript(text: transcript.text, audio: retainAudio ? audio : nil)
+        let runtime = engine is LocalRecognizer ? "\(transcript.device) · \(Int(transcript.inference * 1000)) ms" : nil
+        return VoiceTranscript(text: transcript.text, runtime: runtime, audio: retainAudio ? audio : nil)
     }
 
     func cancel() {

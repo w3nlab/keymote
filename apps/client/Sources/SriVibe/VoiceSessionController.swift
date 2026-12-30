@@ -1,3 +1,4 @@
+import KeymoteASR
 import AppKit
 import AVFoundation
 import SriVibeCore
@@ -8,6 +9,8 @@ final class VoiceSessionController {
     var assistantService = WebAssistant()
     var teamEnabled: () -> Bool = { false }
     var teamRoute: (@MainActor (String) async -> String?)?
+    var teamContextID: () -> UUID? = { nil }
+    private(set) var capturedTeamID: UUID?
     var executeCommand = AssistantActions.run
     var readPage: @MainActor (any VoiceDestination) async -> PageSnapshot? = { destination in
         guard let target = destination as? VoiceTarget else { return nil }
@@ -184,7 +187,7 @@ final class VoiceSessionController {
         prepareIndicator(configuration)
         guard let settings = configuration.smartVoice,
               AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
-              configuration.cloudProviders?[configuration.cloudTranscriptionProvider ?? .openAI]?.isReadyForTranscription == true else { return }
+              configuration.recognitionReady else { return }
         let input = customDestination?(settings) ?? VoiceTarget(settings: settings)
         guard !input.secure else { return }
         hud.pin(input.screen)
@@ -217,11 +220,12 @@ final class VoiceSessionController {
             if primed == nil { prepareIndicator(configuration) }
             stopObservation?()
             let provider = configuration.cloudTranscriptionProvider ?? .openAI
-            let asrReady = provider.supportsTranscription && configuration.cloudProviders?[provider]?.isReadyForTranscription == true
+            let asrReady = configuration.recognitionReady
             let canAct = mode == .edit && settings.preferences.assistant
             let configuredText = configuration.cloudProviders?[settings.textProvider]
             let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
-            let needsText = ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
+            let rawLocal = configuration.recognition.local && !textReady && mode == .dictate
+            let needsText = !rawLocal && ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
             let input = primed?.input ?? customDestination?(settings) ?? VoiceTarget(settings: settings) {
                 // Start before site, selection and surrounding text lookups. Edits
                 // still wait for selection validation when assistant mode is off.
@@ -230,7 +234,8 @@ final class VoiceSessionController {
                       mode != .edit || settings.preferences.assistant else { return }
                 warmup?.beginCapture()
             }
-            let config = scoped(configuration,input)
+            var config = scoped(configuration,input)
+            if rawLocal { config.smartVoice?.ai = false }
             if mode == .edit && settings.preferences.assistant {
                 outputDevice = AssistantActions.output
                 assistantConfig = config
@@ -244,6 +249,7 @@ final class VoiceSessionController {
             route = String(current.id.uuidString.prefix(8)) + " " + mode.rawValue + " " + sample.category
             trace("focus \(Int((ContinuousClock.now - requestTime) / .milliseconds(1))) ms")
             session = current
+            capturedTeamID = teamContextID()
             keyboard.active = true
             keyboard.translating = mode == .translate
             hud.mode = mode
@@ -261,11 +267,18 @@ final class VoiceSessionController {
                 fail(message("请添加翻译语言","Add a language first")); return
             }
             guard asrReady else {
-                fail(message("请在云端模型中配置识别服务","Configure transcription in Cloud models")); return
+                fail(configuration.recognition.local
+                    ? message("请检查本地模型和推理引擎","Check the local model and engine")
+                    : message("请在云端模型中配置识别服务","Configure transcription in Cloud models")); return
             }
             let asr = configuration.cloudProviders?[provider]?.transcriptionModel ?? ""
-            models = provider.rawValue + "/" + asr
-            trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
+            if configuration.recognition.local {
+                models = "Local/" + configuration.recognition.model.title
+                trace("ASR " + models)
+            } else {
+                models = provider.rawValue + "/" + asr
+                trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
+            }
             if needsText {
                 guard textReady, let cloud = configuredText else {
                     fail(message("请在云端模型中配置文本服务","Configure a text model in Cloud models")); return
@@ -382,6 +395,10 @@ final class VoiceSessionController {
                 }
                 self.recognizer = nil
                 elapsed("ASR")
+                if let runtime = transcript.runtime {
+                    models += " · " + runtime
+                    if enhancedProcessor != nil { enhancedModels += " · " + runtime }
+                }
                 original = transcript.text; audioData = transcript.audio
                 process(transcript.text)
             } catch VoiceTranscriptionError.emptyRecording {

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from uuid import uuid4
 
+from .deployer import run_directory
 from .store import now
 from .tools import ToolFailure, command, git, invoke
 
@@ -21,7 +22,11 @@ class Development:
         self.store = store
         self.task = task
         self.id = task["id"]
-        self.root = config.root / "runs" / self.id
+        self.root = (
+            run_directory(config.root, task)
+            if not task.get("legacy", True)
+            else config.root / "runs" / self.id
+        )
         self.work = self.root / "workspace"
         self.branch = "keymote/" + self.id
         self.rehearsal = task["mode"] == "rehearsal"
@@ -36,7 +41,9 @@ class Development:
         self.task = self.store.update(self.id, status=status, **changes)
 
     async def prepare(self):
-        self.root.mkdir(mode=0o700, parents=True, exist_ok=False)
+        if self.root.resolve() != self.root:
+            raise ToolFailure("PATH_DENIED")
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=not self.task.get("legacy", True))
         if self.rehearsal:
             repo = self.root / "sample"
             repo.mkdir()

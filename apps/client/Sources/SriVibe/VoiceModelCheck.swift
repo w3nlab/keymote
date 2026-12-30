@@ -8,17 +8,17 @@ enum VoiceModelCheck {
     }
 
     // Generate a fixed phrase locally. Never send the microphone, dictionary or focused text for a check.
-    static func sample() async throws -> Data {
+    static func sample(mixed: Bool = false) async throws -> Data {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
-        for voice in ["Samantha", "Alex", ""] {
+        for voice in (mixed ? ["Tingting", ""] : ["Samantha", "Alex", ""]) {
             try Task.checkCancellation()
             let url = directory.appendingPathComponent(voice + "check.wav")
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             process.arguments = (voice.isEmpty ? [] : ["-v", voice]) + [
-                "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@16000", "Hello, this is a voice input test."
+                "-o", url.path, "--file-format=WAVE", "--data-format=LEI16@16000", mixed ? "先启动 Docker，然后连接 Redis 和 MySQL。" : "Hello, this is a voice input test."
             ]
             let status: Int32 = try await withCheckedThrowingContinuation { continuation in
                 process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }

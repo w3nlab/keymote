@@ -1553,7 +1553,7 @@ private actor RetryingAssistant: VoiceTextProcessor {
 
 // Loopback tests start at the same remote press/release boundary as the live
 // controller. Only the destination, microphone and recognition are replaced.
-@MainActor func submitTeamFromTestRemote(_ hub: TeamHub) async throws {
+@MainActor func submitTeamFromTestRemote(_ hub: TeamHub, switchTo projectID: String? = nil) async throws {
     let field = TestDestination(), audio = SampleRecognition()
     field.selected = ""
     audio.spoken = "让开发团队检查版本页面"
@@ -1565,10 +1565,24 @@ private actor RetryingAssistant: VoiceTextProcessor {
     let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field })
     defer { controller.stop() }
     controller.teamEnabled = { hub.enabled }
-    controller.teamRoute = { await hub.route($0, source: "voice") }
+    controller.teamContextID = { hub.voiceContext }
+    controller.teamRoute = { [weak controller] in
+        await hub.route($0, source: "voice", forceReview: controller?.capturedTeamID != hub.voiceContext)
+    }
     controller.handle(.start(.edit), configuration: config, remote: true)
     try await waitUntil { controller.session?.state == .recording }
+    if let projectID {
+        #expect(controller.capturedTeamID == hub.voiceContext)
+        hub.selectProject(projectID)
+        #expect(controller.capturedTeamID != hub.voiceContext)
+    }
     controller.handle(.finish, configuration: config, remote: true)
+    if let projectID {
+        try await waitUntil { hub.routeReview != nil }
+        #expect(hub.project?.id == projectID && hub.composing && field.writes.isEmpty)
+        #expect(hub.routeReview?.projectID == nil && hub.routeReview?.teamID == nil)
+        return
+    }
     for _ in 0..<100 where hub.selection == nil { try await Task.sleep(for: .milliseconds(50)) }
     #expect(hub.selection != nil && field.writes.isEmpty)
 }

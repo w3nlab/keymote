@@ -106,7 +106,7 @@ async def publish(config, store, task):
         or any(approval[k] != artifact[k] for k in BINDINGS)
     ):
         raise ToolFailure("RELEASE_NOT_AUTHORIZED")
-    work = config.root / "runs" / tid / "workspace"
+    work = deployer.run_directory(config.root, task) / "workspace"
     if await git(work, "rev-parse", "HEAD") != task["commit"]:
         raise ToolFailure("COMMIT_CHANGED")
     if await git(work, "status", "--porcelain"):

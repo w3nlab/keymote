@@ -36,8 +36,49 @@ def identifier(value):
     return value
 
 
+def run_directory(root, task):
+    if task.get("legacy", True):
+        return root / "runs" / identifier(task["id"])
+    return (
+        root
+        / "projects"
+        / identifier(task["projectId"])
+        / "teams"
+        / identifier(task["teamId"])
+        / "runs"
+        / identifier(task["id"])
+        / identifier(task["runId"])
+    )
+
+
+def release_directory(root, task):
+    if task.get("legacy", True):
+        return root / "rehearsal"
+    return (
+        root
+        / "projects"
+        / identifier(task["projectId"])
+        / "rehearsal"
+        / identifier(task["targetId"])
+    )
+
+
+def find_release(root, rid):
+    """A receipt ID never selects an arbitrary path. Only a DB-bound target can be used."""
+    identifier(rid)
+    uri = (root / "tasks.sqlite3").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        row = db.execute(
+            "SELECT snapshot FROM tasks WHERE json_extract(snapshot,'$.artifact.approvalId')=?",
+            (rid,),
+        ).fetchone()
+    if not row:
+        raise Refused("RELEASE_NOT_AUTHORIZED")
+    return release_directory(root, json.loads(row[0]))
+
+
 def read_artifact(root, task):
-    path = root / "runs" / identifier(task["id"]) / "preview.html"
+    path = run_directory(root, task) / "preview.html"
     if path.resolve() != path or not path.is_file() or path.stat().st_size > 64000:
         raise Refused("ARTIFACT_CHANGED")
     data = path.read_bytes()
@@ -147,7 +188,9 @@ def read_receipt(folder, rid):
 def verify_receipt(root, task):
     """Confirm the durable outcome, including a rollback whose ACK was lost."""
     rid = identifier(task["artifact"]["approvalId"])
-    folder = root / "rehearsal"
+    folder = release_directory(root, task)
+    if folder.resolve() != folder:
+        raise Refused("UNKNOWN_RELEASE")
     record = read_receipt(folder, rid)
     check_binding(task, record["taskId"], rid)
     if (
@@ -196,10 +239,10 @@ def verify_receipt(root, task):
 
 
 def deploy(root, tid, rid):
-    folder = root / "rehearsal"
-    if folder.is_symlink():
+    folder = find_release(root, rid)
+    if folder.resolve() != folder:
         raise Refused("UNKNOWN_RELEASE")
-    folder.mkdir(mode=0o700, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True, parents=True)
     with (folder / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         receipt = folder / (identifier(rid) + ".json")
@@ -209,6 +252,8 @@ def deploy(root, tid, rid):
                 raise Refused("RELEASE_NOT_AUTHORIZED")
             return record
         task = authorized(root, tid, rid)
+        if release_directory(root, task) != folder:
+            raise Refused("RELEASE_NOT_AUTHORIZED")
         data = read_artifact(root, task)
         previous = active(folder)
         prior = None
@@ -258,8 +303,8 @@ def deploy(root, tid, rid):
 
 
 def rollback(root, rid):
-    folder = root / "rehearsal"
-    if folder.is_symlink():
+    folder = find_release(root, rid)
+    if folder.resolve() != folder:
         raise Refused("UNKNOWN_RELEASE")
     with (folder / "deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

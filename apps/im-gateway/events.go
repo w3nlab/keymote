@@ -19,6 +19,8 @@ type event struct {
 	ID                      int64
 	Version                 int
 	TaskID, Project, Status string
+	ProjectID, TeamID       string
+	Targets                 []deliveryTarget
 	Event                   struct{ Type, Name string }
 }
 
@@ -29,6 +31,8 @@ type eventSink interface {
 
 type checkpoint struct {
 	Project   string
+	PartialID int64
+	Delivered []deliveryTarget
 	Chat      int64
 	Cursor    int64
 	UpdatedAt int64
@@ -124,9 +128,16 @@ var labels = map[string]string{"queued": "已接收，排队中", "planning": "�
 	"needs_attention": "需人工处理", "expired": "已过期", "cancelled": "已取消", "rejected": "已拒绝", "revoked": "已撤销批准"}
 
 func (g *gateway) deliver(ctx context.Context, e event) error {
-	if e.Project != g.project || e.Version != 1 || len(e.TaskID) != 32 || strings.Trim(e.TaskID, "0123456789abcdef") != "" {
+	if g.multi {
+		return g.deliverProjects(ctx, e)
+	}
+	if e.Project != g.project || e.Version != 1 || !validID(e.TaskID) {
 		return errors.New("invalid event envelope")
 	}
+	return g.deliverTask(ctx, e)
+}
+
+func (g *gateway) deliverTask(ctx context.Context, e event) error {
 	if e.Event.Type != "RUN_STARTED" && e.Event.Type != "RUN_FINISHED" && e.Event.Type != "RUN_ERROR" &&
 		!(e.Event.Type == "CUSTOM" && e.Event.Name == "task.status") {
 		return nil
@@ -136,16 +147,22 @@ func (g *gateway) deliver(ctx context.Context, e event) error {
 		return nil
 	}
 	var t task
-	if err := g.call(ctx, "/v1/tasks/"+e.TaskID, nil, 0, "", &t); err != nil {
+	if err := g.call(ctx, g.taskPath()+"/"+e.TaskID, nil, 0, "", &t); err != nil {
+		if g.multi && (err == statusError(404) || err == statusError(403)) {
+			return nil
+		}
 		return err
 	}
-	if t.Project != g.project || t.ID != e.TaskID {
+	if !g.matches(t) || t.ID != e.TaskID {
 		return errors.New("incorrect task binding")
 	}
 	if e.Status == "queued" && (t.Telegram == nil || t.Status != "queued") {
 		return nil
 	}
 	msg := map[string]any{"chat_id": g.chat}
+	if g.multi && g.binding.Topic > 0 {
+		msg["message_thread_id"] = g.binding.Topic
+	}
 	if src := t.Telegram; src != nil {
 		if src.Chat != g.chat {
 			return nil
@@ -155,7 +172,7 @@ func (g *gateway) deliver(ctx context.Context, e event) error {
 		}
 		msg["reply_parameters"] = map[string]any{"message_id": src.Message, "allow_sending_without_reply": true}
 	}
-	text := fmt.Sprintf("%s · #%s · %s", g.project, e.TaskID[:8], title)
+	text := fmt.Sprintf("%s · #%s · %s", g.label(t), e.TaskID[:8], title)
 	if e.Status == "failed" && t.RolledBack {
 		text += " · 本地演练已回滚"
 	}
@@ -164,6 +181,10 @@ func (g *gateway) deliver(ctx context.Context, e event) error {
 			return nil
 		}
 		a := t.Artifact
+		if g.multi && a.ApprovalID == "" {
+			msg["text"] = text + "\n请在 Keymote 核对并审批本次资产操作。"
+			return g.telegram(ctx, "sendMessage", msg)
+		}
 		if a.Environment != "local-rehearsal" {
 			return errors.New("unrecognized approval target")
 		}
@@ -172,7 +193,7 @@ func (g *gateway) deliver(ctx context.Context, e event) error {
 		}
 		expires := time.Unix(t.ExpiresAt, 0).UTC().Format("2006-01-02 15:04 MST")
 		text += fmt.Sprintf("\n本地演练 · 版本页检查通过\nGit %s\nSHA-256 %s\n截止 %s", a.Commit, a.Digest, expires)
-		if g.previewOrigin != "" {
+		if !g.multi && g.previewOrigin != "" {
 			text += fmt.Sprintf("\n核对预览后操作 %s/v1/previews/%s/%s", g.previewOrigin, t.ID, a.ApprovalID)
 			msg["link_preview_options"] = map[string]bool{"is_disabled": true}
 		} else {
@@ -257,7 +278,14 @@ func (g *gateway) consume(ctx context.Context, stream io.Reader, cursor int64) e
 }
 
 func (g *gateway) subscribe(ctx context.Context, cursor int64) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/v1/events?after=%d", g.server, cursor), nil)
+	version := "v1"
+	if g.multi {
+		version = "v2"
+		if _, err := g.routes(ctx); err != nil {
+			return err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("%s/%s/events?after=%d", g.server, version, cursor), nil)
 	if err != nil {
 		return err
 	}

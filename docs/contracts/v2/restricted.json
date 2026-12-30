@@ -1,0 +1,19 @@
+{
+  "id": "68bb85cf277c40fab2a88b8aa65469c5",
+  "runId": "d7361dd97df544cdac0224f14d2760ff",
+  "seq": 2,
+  "createdAt": "2026-12-29T15:03:15.995+00:00",
+  "status": "revoked",
+  "projectId": "546d847371744cdaa889f346e2cf2d75",
+  "teamId": "42cf2130f8c44a6fbb301a4f59fc2c21",
+  "legacy": false,
+  "project": "546d847371744cdaa889f346e2cf2d75",
+  "source": "mac",
+  "mode": "plan",
+  "updatedAt": "2026-12-29T15:03:15.997+00:00",
+  "restricted": true,
+  "prompt": "",
+  "output": "",
+  "steps": [],
+  "error": "ACCESS_REVOKED"
+}

@@ -1,3 +1,4 @@
+import KeymoteASR
 import Foundation
 
 public enum RemoteButton: String, CaseIterable, Codable, Hashable, Sendable {
@@ -186,6 +187,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     public var tvApplicationName: String?
     public var smartVoice: VoiceConfiguration?
     public var speechRecognitionLanguage: SpeechRecognitionLanguage?
+    public var recognitionSettings: RecognitionSettings?
     public var cloudTranscriptionProvider: CloudProvider?
     public var cloudProviders: [CloudProvider: CloudProviderConfiguration]?
     public var mappings: [AppProfile: ProfileMappings]

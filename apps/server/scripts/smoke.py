@@ -167,7 +167,7 @@ def smoke(root):
                 items = client.get("/v1/tasks").json()["items"]
                 assert len(items) == 2 and all(t["status"] == "succeeded" for t in items)
                 assert items[0]["toolResult"] == "shown"
-                assert client.get("/faults").json()["toolAttempts"] == 2
+                assert client.get("/faults").json() == {"toolAttempts": 2, "v2Attempts": 0}
                 return
             if cross or reverse or "--gateway" in sys.argv or "--approval" in sys.argv:
                 if restart:

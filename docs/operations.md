@@ -33,11 +33,27 @@ sqlite3 -readonly "$snapshot/state/tasks.sqlite3" \
 
 - 结果应为 `ok`。另存代码版本、uv.lock、环境配置、网关的 KEYMOTE_CURSOR 文件、完整测试仓库与必要 Git 引用、专用用户的原生 CLI 会话目录。备份目录不得位于正在复制的数据目录内。
 - 还原前停止服务及网关，把故障现场单独保留。先在空目录验证快照。切换前恢复到原用户和原绝对路径，或在受控副本中修复 Git worktree 引用并逐一核对。不要直接运行仍引用原库的备份工作树。
-- 使用 `sqlite3 -readonly` 核对 tasks、events 和 PRAGMA user_version。本版结构版本为 1。若数据库比服务新，先恢复匹配的代码。不要手改版本号。
+- 使用 `sqlite3 -readonly` 核对 tasks、events 和 PRAGMA user_version。P6 的数据库结构版本为 2。若数据库比服务新，先恢复匹配的代码。不要手改版本号。
 - 网关游标和任务事件必须属于同一个项目、群和备份时间点。确认游标没有超过当前事件最大 ID 后再恢复投递。可能出现重复通知，禁止仅为消除重复而跳过尚未确认的事件。
 - 最后重启服务，检查 /readyz、现存任务及审批请求，再恢复网关。核对结束后按保留策略安全清理临时副本。
 
 ## 升级
+
+### 从 v1 到多项目
+
+1. 运行 `make smoke-migration` 验证合成旧库和并列恢复。实际升级前停止写入，保留上一版程序、依赖锁、配置、单群游标和完整状态。先用副本演练，保持 `KEYMOTE_PROJECT` 与原值相同。
+2. P6 首次打开旧库，会在数据库旁用 SQLite backup API 写入 `tasks.sqlite3.v1-<随机标识>.bak`，权限 0600。核验完整性后在事务中迁移。此文件只覆盖数据库。任务目录、原生会话、发布回执、令牌、网关游标和外部资产源仍需另行保存。
+3. 升级后核对 `PRAGMA integrity_check`、`PRAGMA foreign_key_check`、`PRAGMA user_version`、任务与事件总数、最大事件 ID、旧请求重放与重复启动。v1 应只读写兼容项目的默认团队。使用受限反向代理时同步放行 `/v2/`，验证 `/v2/bootstrap` 和流式 `/v2/events`。旧客户端仍走 `/v1/`。
+4. 关注 `needs_attention`、中断的执行和已批准但缺少回执的发布。逐个核验文件与外部结果，避免重复操作。多项目网关另存 `KEYMOTE_CURSOR` 路径加 `.v2` 的游标，需与匹配的 `serverId` 一并恢复。
+5. 回退先暂停写入，保留升级后的完整目录、审计和所有新增记录。在另一目录用旧代码验证旧备份。只有确认不会损失新增数据和副作用时才能切回旧快照。已有新业务时，用并列只读恢复、核对导出或向前修复处理。不要用旧库覆盖新库。
+
+### 路径核对
+
+下文 `runs/` 与 `rehearsal/` 示例针对兼容团队。P6 新团队的运行目录为 `projects/<projectId>/teams/<teamId>/runs/<taskId>/<runId>/`，草稿位于其中的 `artifacts/`，受控 Git 候选位于 `workspace/`。演练发布目录为 `projects/<projectId>/rehearsal/<targetId>/`，其中 `targetId` 为本项目的仓库绑定 ID。回滚命令仍使用状态根目录和准确的发布 ID，它会定位对应目标并核验当前版本。
+
+`KEYMOTE_ASSET_DIR` 需单独备份和校验，避免把状态目录、原生凭据或非目标项目混入资产根。内联资产、资料和任务内容可能留在服务端 SQLite 与历史备份中。撤权会阻断之后的公开访问和执行，历史存储的保留、销毁与备份管理需另行处理。
+
+### 常规版本切换
 
 记录当前 Git 版本与依赖锁，按前述步骤停机备份。在隔离目录准备新代码，核对 `uv lock --check` 与 `make server-install`，运行 `make test-server`、`make test-gateway` 和 `make smoke-server`。有 Mac 时补跑 `make test`、`make build-client`、`make smoke-restart` 和双向联调。先用副本检查数据库与权限，再切换。失败时停机并恢复成套旧代码、依赖和状态，核对实际版本，最后恢复流量。
 

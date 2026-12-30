@@ -74,7 +74,7 @@ import Testing
     }
 }
 
-private struct TemporarySecrets: TeamSecrets {
+struct TemporarySecrets: TeamSecrets {
     func encrypt(_ value: String) -> String { Data(value.utf8).base64EncodedString() }
     func decrypt(_ value: String) throws -> String {
         String(decoding: try #require(Data(base64Encoded: value)), as: UTF8.self)
@@ -293,6 +293,7 @@ func teamRetryIntegration() async throws {
     try #require(await first.configure(address: address, token: token))
     for _ in 0..<100 where !first.online { try await Task.sleep(for: .milliseconds(50)) }
     try #require(first.online)
+    #expect(!first.supportsProjects && first.project == nil)
     let prompt = "核对重试和断线恢复"
     await #expect(throws: TeamError.http(503)) { try await first.submit(prompt) }
     #expect(defaults.string(forKey: "team.pending")?.contains(prompt) == false)
@@ -329,24 +330,24 @@ func teamRetryIntegration() async throws {
     restored.disable()
 }
 
-@MainActor private func renderTeam(
-    _ hub: TeamHub, path: String, chinese: Bool = true, dark: Bool = true
+@MainActor func renderTeam(
+    _ hub: TeamHub, path: String, chinese: Bool = true, dark: Bool = true, width: CGFloat = 900
 ) async throws {
     let view = NSHostingView(rootView: TeamView(hub: hub, chinese: chinese)
         .environment(\.locale, Locale(identifier: chinese ? "zh_CN" : "en_US"))
         .environment(\.colorScheme, dark ? .dark : .light))
     let window = NSWindow(
-        contentRect: NSRect(x: 0, y: 0, width: 900, height: 640), styleMask: [.titled], backing: .buffered,
+        contentRect: NSRect(x: 0, y: 0, width: width, height: 640), styleMask: [.titled], backing: .buffered,
         defer: false)
     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     window.isReleasedWhenClosed = false
     window.contentView = view
     defer { window.close() }
     try await capture(view, path: path)
-    #expect(view.bounds.width == 900 && view.bounds.height == 640)
+    #expect(view.bounds.width == width && view.bounds.height == 640)
 }
 
-@MainActor private func capture(_ view: NSView, path: String) async throws {
+@MainActor func capture(_ view: NSView, path: String) async throws {
     try await Task.sleep(for: .milliseconds(150))
     view.layoutSubtreeIfNeeded()
     let data = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))

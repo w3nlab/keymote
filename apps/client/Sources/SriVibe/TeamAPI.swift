@@ -5,6 +5,9 @@ struct TeamInfo: Codable, Sendable {
     let project, engine, workflow: String
     let offline: Bool
     let onDevice: Bool?
+    let serverId: String?
+    let capabilities: [String]?
+    var supportsProjects: Bool { serverId != nil && capabilities?.contains("projects.v2") == true }
 }
 
 struct TeamMetrics: Decodable, Sendable {
@@ -72,6 +75,19 @@ struct TeamTask: Codable, Identifiable, Sendable {
     let expiresAt: Int?
     let artifact: Artifact?
     let branch, baseline, commit, review, diff, sessionId: String?
+    let projectId, teamId, teamName: String?
+    let teamVersion: Int?
+    let legacy, restricted: Bool?
+    let operations: [TeamOperation]?
+    let roleSteps: [RoleStep]?
+    let toolReceipts: [Receipt]?
+    let handoff: DraftReference?
+    struct RoleStep: Codable, Sendable {
+        let roleId, name, status: String
+    }
+    struct Receipt: Codable, Sendable {
+        let id, action, result: String
+    }
 
     var awaiting: Bool { status == "awaiting_approval" }
     var finished: Bool {
@@ -80,12 +96,18 @@ struct TeamTask: Codable, Identifiable, Sendable {
     }
     var canCancel: Bool { !finished && !["approved", "deploying", "cancelling"].contains(status) }
     var shortID: String { String(id.prefix(8)) }
-    var displayTitle: String { String(prompt.prefix(120)) }
+    var displayTitle: String { restricted == true ? "#" + shortID : String(prompt.prefix(120)) }
 
     func failureMessage(chinese: Bool) -> String? {
         guard let error else { return nil }
         let message: (String, String) =
             switch error {
+            case "ACCESS_REVOKED":
+                ("访问权限已变更，相关内容已隐藏。","Access changed. Restricted content is hidden.")
+            case "APPROVAL_EXPIRED": ("本次操作批准已过期。","This operation approval expired.")
+            case "ASSET_UNAVAILABLE": ("资产不可用，请检查授权与访问范围。","Asset unavailable. Check permissions and scope.")
+            case "CONTEXT_LIMIT": ("输入资料过长，请缩小范围。","Reduce the selected inputs.")
+            case "EMPTY_CHANGE": ("候选文件没有变化。","The candidate file is unchanged.")
             case "TIMEOUT": ("执行超时，后续步骤已停止。", "Execution timed out. Further steps stopped.")
             case "INTERRUPTED": ("服务重启中断了执行，请核对现场。", "Service interrupted. Inspect the run before retrying.")
             case "CONFIG_CHANGED":
@@ -202,8 +224,9 @@ struct TeamAPI: Sendable {
         self.token = token
     }
 
-    private func request(_ path: String) throws -> URLRequest {
-        guard let url = URL(string: "/v1/" + path, relativeTo: base)?.absoluteURL else {
+    private func request(_ path: String, version: Int = 1) throws -> URLRequest {
+        guard let url = URL(string: "/v\(version)/" + path, relativeTo: base)?.absoluteURL,
+            url.host == base.host, url.path.hasPrefix("/v\(version)/") else {
             throw TeamError.address
         }
         var request = URLRequest(url: url, timeoutInterval: 15)
@@ -274,8 +297,54 @@ struct TeamAPI: Sendable {
             ])
     }
 
+    func read<T: Decodable & Sendable>(_ path: String) async throws -> T {
+        let req = try request(path, version: 2)
+        let (data, response) = try await Self.session.data(for: req)
+        try check(response)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func write<Body: Encodable & Sendable, T: Decodable & Sendable>(
+        _ path: String, method: String = "POST", body: Body, key: String? = nil
+    ) async throws -> T {
+        var req = try request(path, version: 2)
+        req.httpMethod = method
+        req.httpBody = try JSONEncoder().encode(body)
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        let (data, response) = try await Self.session.data(for: req)
+        try check(response)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    func page(_ project: String, before: Int? = nil, active: Bool = false) async throws -> TeamPage {
+        var path = "projects/\(project)/tasks?limit=50"
+        if let before { path += "&before=\(before)" }
+        if active { path += "&status=active" }
+        let result: TeamPage = try await read(path)
+        guard result.items.allSatisfy({ $0.projectId == project }) else { throw TeamError.protocolMismatch }
+        return result
+    }
+
     func follow(after: Int, onEvent: @Sendable (TeamEvent) async throws -> Void) async throws {
-        var req = try request("events?after=\(after)")
+        try await stream(after: after, version: 1) { data in
+            let event = try JSONDecoder().decode(TeamEvent.self, from: data)
+            guard event.version == 1 else { throw TeamError.protocolMismatch }
+            try await onEvent(event)
+        }
+    }
+
+    func followProjects(after: Int, onEvent: @Sendable (ProjectEvent) async throws -> Void) async throws {
+        try await stream(after: after, version: 2) { data in
+            let event = try JSONDecoder().decode(ProjectEvent.self, from: data)
+            guard event.version == 2 else { throw TeamError.protocolMismatch }
+            try await onEvent(event)
+        }
+    }
+
+    private func stream(after: Int, version: Int, receive: @Sendable (Data) async throws -> Void) async throws {
+        var req = try request("events?after=\(after)", version: version)
+        req.setValue(String(after), forHTTPHeaderField: "Last-Event-ID")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 45
         let (bytes, response) = try await Self.session.bytes(for: req)
@@ -286,9 +355,7 @@ struct TeamAPI: Sendable {
         for try await byte in bytes {
             if let data = try parser.feed(byte) {
                 try Task.checkCancellation()
-                let event = try JSONDecoder().decode(TeamEvent.self, from: data)
-                guard event.version == 1 else { throw TeamError.protocolMismatch }
-                try await onEvent(event)
+                try await receive(data)
             }
         }
         throw TeamError.disconnected

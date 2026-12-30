@@ -1,0 +1,14 @@
+{
+  "id": "14a54019e3bd44ffb5efeae186c988dc",
+  "projectId": "546d847371744cdaa889f346e2cf2d75",
+  "teamId": "7c14270f383d436f8b688e6e44dfcd84",
+  "status": "awaiting_approval",
+  "expiresAt": 1798560196,
+  "artifact": {
+    "approvalId": "e7f9def50cbe4534a1787e09f669988a",
+    "commit": "e0e7b1f124ddf08fcf0c448d6ce9bb1a222865be",
+    "digest": "70c60ed1995657420495dc53a0d6475bc2ee1f9525263f1658b965e9eaefa980",
+    "environment": "local-rehearsal",
+    "preview": "<!doctype html><html lang=\"en\"><title>Keymote</title><body>Build version: 1.0</body></html>\n"
+  }
+}

@@ -1,3 +1,4 @@
+import KeymoteASR
 import SriVibeCore
 import SwiftUI
 
@@ -26,10 +27,9 @@ struct HistoryDetail: View {
                 let result: String
                 if audio, let data = item.audio {
                     let lang = model.configuration.speechRecognitionLanguage?.languageCode
-                    result = try await CloudModelGateway().transcribe(
-                        audio: data, provider: audioProvider,
-                        configuration: model.cloudConfiguration(for: audioProvider), languageCode: lang
-                    ).text
+                    let config = model.configuration
+                    let hints = config.recognition.local ? config.smartVoice?.snapshot("").localTerms ?? [] : []
+                    result = try await config.recognizer().transcribe(.init(audio: data, language: lang, keywords: hints)).text
                     if VoiceLanguageGuard.mismatchedTranscript(result, language: lang) {
                         throw VoiceTranscriptionError.unexpectedLanguage
                     }
@@ -158,7 +158,7 @@ struct HistoryDetail: View {
                         HStack {
                             Button(l("下载 WAV", "Export WAV")) { download(data) }
                             Button(
-                                l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
+                                model.configuration.recognition.local ? l("本地重转写", "Retranscribe locally") + " · " + model.configuration.recognition.model.title : l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
                                     + model.cloudConfiguration(for: audioProvider).transcriptionModel
                             ) { run(audio: true) }.disabled(busy)
                             Button(l("删除录音", "Delete audio")) {

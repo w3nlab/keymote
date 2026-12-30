@@ -27,8 +27,21 @@ class Settings:
     files: tuple[str, ...] = ()
     repo: Path | None = None
     test_runner: Path | None = None
+    asset_dir: Path | None = None
+    slots: int = 2
 
     def __post_init__(self):
+        if not 1 <= self.slots <= 8:
+            raise ValueError("Set between one and eight execution slots")
+        if self.asset_dir:
+            root, folder = self.root.resolve(), self.asset_dir.resolve()
+            if (
+                not self.asset_dir.is_absolute()
+                or not folder.is_dir()
+                or folder.is_relative_to(root)
+                or root.is_relative_to(folder)
+            ):
+                raise ValueError("Select a separate directory for approved local assets")
         if (
             len(self.token) < 24
             or not self.token.isascii()
@@ -116,6 +129,10 @@ class Settings:
 
         return cls(
             root=Path(env("KEYMOTE_STATE", ".state")).resolve(),
+            asset_dir=Path(env("KEYMOTE_ASSET_DIR")).resolve()
+            if env("KEYMOTE_ASSET_DIR")
+            else None,
+            slots=int(env("KEYMOTE_SLOTS", "2")),
             token=env("KEYMOTE_TOKEN", ""),
             project=env("KEYMOTE_PROJECT", "demo"),
             engine=env("KEYMOTE_ENGINE", "demo"),

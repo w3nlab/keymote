@@ -238,8 +238,12 @@ private struct AssistantTeamProgress: View {
     let chinese: Bool
 
     var body: some View {
-        if hub.enabled, let task = hub.items.first(where: { $0.id == id }) {
+        if hub.enabled, let task = hub.taskAnywhere(id) {
             VStack(alignment: .leading, spacing: 8) {
+                if let project = hub.workspace.projects.first(where: { $0.id == task.projectId }),
+                   let team = project.teams.first(where: { $0.id == task.teamId }) {
+                    Text(project.name + " / " + team.name).settingsNote()
+                }
                 HStack {
                     Label("AI " + (chinese ? "团队" : "Teams") + " · #" + task.shortID,
                           systemImage: "person.2")
@@ -250,7 +254,7 @@ private struct AssistantTeamProgress: View {
                 if !task.output.isEmpty { Text(task.output).lineLimit(8).textSelection(.enabled) }
                 if let error = task.failureMessage(chinese: chinese) { Text(error).foregroundStyle(.orange) }
                 if !hub.online { Text(chinese ? "等待重新连接" : "Reconnecting").settingsNote() }
-            }.padding(12).background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            }.padding(12).background(KMTheme.card)
         }
     }
 }

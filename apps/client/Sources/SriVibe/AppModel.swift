@@ -1,3 +1,4 @@
+import KeymoteASR
 import AppKit
 import AVFoundation
 import Combine
@@ -68,6 +69,7 @@ final class AppModel: ObservableObject {
     private var migrated = false
     let voiceHistory: VoiceHistory
     private let smart = VoiceSessionController()
+    var voiceSessionActive: Bool { smart.active }
     private var voiceGestures = ButtonGestureEngine()
     private var capturedButtons = Set<RemoteButton>()
     private var decidingSiri = false
@@ -110,10 +112,11 @@ final class AppModel: ObservableObject {
             voiceHistory.trim()
         }
         smart.teamEnabled = { [weak self] in self?.team.enabled == true }
+        smart.teamContextID = { [weak self] in self?.team.voiceContext }
         smart.teamRoute = { [weak self] text in
             guard let self else { return nil }
             self.team.chinese = self.language == .chinese
-            return await self.team.route(text, source: "voice")
+            return await self.team.route(text, source: "voice", forceReview: self.smart.capturedTeamID != self.team.voiceContext)
         }
         smart.onSound = { $0.play() }
         smart.onSample = { [weak self] sample in
@@ -133,7 +136,7 @@ final class AppModel: ObservableObject {
         }
         smart.shortcutAudioOptions = { [weak self] in
             guard let self, !self.diagnosticInputMode, self.voiceOptions.enabled, self.voiceOptions.keyboard,
-                  self.cloudConfiguration(for: self.configuration.cloudTranscriptionProvider ?? .openAI).isReadyForTranscription
+                  self.configuration.recognitionReady
             else { return nil }
             return self.voiceOptions.preferences
         }
@@ -305,6 +308,8 @@ final class AppModel: ObservableObject {
     }
 
     func stop() {
+        preparation?.cancel()
+        Task { await RuntimeManager.shared.unload() }
         team.stop()
         retentionTask?.cancel()
         VoiceTranscriptionService.cancelActive()
@@ -431,6 +436,7 @@ final class AppModel: ObservableObject {
 
     func setSpeechRecognitionLanguage(_ language: SpeechRecognitionLanguage) {
         configuration.speechRecognitionLanguage = language
+        prepareVoiceEngine()
         persist()
     }
 
@@ -612,8 +618,34 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func prepareVoiceEngine() {
-        let ready = voiceOptions.enabled && cloudConfiguration(for: configuration.cloudTranscriptionProvider ?? .openAI).isReadyForTranscription
+    private var preparation: Task<Void, Never>?
+    @Published private(set) var localDevice: String?
+
+    func setRecognition(_ settings: RecognitionSettings) {
+        configuration.recognitionSettings = settings
+        prepareVoiceEngine()
+        persist()
+    }
+
+    func prepareVoiceEngine() {
+        let ready = voiceOptions.enabled && configuration.recognitionReady
+        let settings = configuration.recognition
+        let lang = configuration.speechRecognitionLanguage?.languageCode
+        preparation?.cancel()
+        localDevice = nil
+        preparation = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            if ready && settings.local && settings.preload {
+                do {
+                    let state = try await RuntimeManager.shared.run(settings, language: lang)
+                    if !Task.isCancelled { self?.localDevice = state.device }
+                } catch {
+                    if !Task.isCancelled { self?.localDevice = error.localizedDescription }
+                }
+            } else {
+                await RuntimeManager.shared.unload(resetGPU: true)
+            }
+        }
         VoiceTranscriptionService.preloadEngine(ready ? voiceOptions.preferences : nil)
     }
 
@@ -734,7 +766,7 @@ final class AppModel: ObservableObject {
             recordDiagnostic("\(currentProfile.rawValue): \(button.rawValue) \(gesture.rawValue) → \(action.rawValue)")
             if action == .toggleVoiceTranscription {
                 guard voiceOptions.enabled, isMIRC || voiceOptions.remote else {
-                    lastMessage = language == .chinese ? "请先在语音输入中启用云端听写" : "Enable cloud dictation in Voice first"
+                    lastMessage = language == .chinese ? "请先在语音输入中启用听写" : "Enable dictation in Voice first"
                     continue
                 }
                 smart.handle(smart.active ? .finish : .start(.dictate), configuration: configuration, remote: true)

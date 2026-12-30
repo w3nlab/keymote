@@ -8,6 +8,7 @@ struct SettingsRootView: View {
     @State private var showsCreateProfile = false
     @State private var profileToDelete: AppProfile?
     @State private var profileLinkError: String?
+    @State private var localModels = true
     @State private var selectedTab: SettingsTab = .device
 
     private enum SettingsTab: String, CaseIterable {
@@ -31,7 +32,7 @@ struct SettingsRootView: View {
             case .voice: "waveform"
             case .device: "dot.radiowaves.left.and.right"
             case .mappings: "rectangle.3.group"
-            case .cloud: "cloud"
+            case .cloud: "square.stack.3d.up"
             case .team: "person.2"
             case .permissions: "lock.shield"
             case .diagnostics: "stethoscope"
@@ -42,7 +43,7 @@ struct SettingsRootView: View {
     private func title(for tab: SettingsTab) -> String {
         switch tab {
         case .voice: localized("语音输入", "Voice")
-        case .cloud: localized("云端模型", "Cloud models")
+        case .cloud: localized("模型管理", "Models")
         case .team: localized("AI 团队", "AI Teams")
         default: t(tab.rawValue)
         }
@@ -51,15 +52,15 @@ struct SettingsRootView: View {
     private func sidebar(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable().frame(width: 32, height: 32)
+                KMTheme.Signature()
                 if !compact {
-                    Text("Keymote").font(.system(size: 18, weight: .semibold))
+                    Text("KEYMOTE").font(.system(size: 17, weight: .bold)).tracking(1.5)
                 }
             }
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .padding(.horizontal, 6)
-            .padding(.bottom, 21)
+            .frame(height: 32)
+            .padding(.bottom, 24)
             ForEach(SettingsTab.allCases, id: \.self) { tab in
                 if tab == .permissions {
                     Divider().padding(10)
@@ -73,7 +74,7 @@ struct SettingsRootView: View {
             Spacer()
             HStack(spacing: 8) {
                 Image(systemName: model.statusSymbol).font(.system(size: 19))
-                    .foregroundStyle(model.remoteIsListening ? Color.green : Color.secondary)
+                    .foregroundStyle(model.remoteIsListening ? KMTheme.success : KMTheme.body)
                 if !compact {
                     Text(model.remoteIsListening ? model.selectedDevice?.name ?? model.statusText : localized("遥控器未连接", "Remote offline")).font(.callout).foregroundStyle(.secondary)
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
@@ -87,20 +88,21 @@ struct SettingsRootView: View {
         .padding(.top, 45)
         .padding(.bottom, 12)
         .frame(width: compact ? 64 : 188)
-        .background(Color.primary.opacity(0.035))
+        .background(KMTheme.rail)
     }
 
     var body: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 sidebar(compact: geometry.size.width < 1089)
-                Divider()
+                KMTheme.line.frame(width: 1)
                 pages
             }
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 965, minHeight: 640)
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(KMTheme.canvas)
+        .tint(KMTheme.blue)
         .environment(\.locale, model.language.locale)
         .preferredColorScheme(model.preferredColorScheme)
         .onAppear { model.refreshLoginItemStatus() }
@@ -120,7 +122,7 @@ struct SettingsRootView: View {
             tabPage(.device) { deviceView }
             tabPage(.mappings) {
                 mappingsView.padding(.top, 32)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .background(KMTheme.canvas)
             }
             tabPage(.cloud) { cloudView }
             tabPage(.team) {
@@ -130,7 +132,7 @@ struct SettingsRootView: View {
             tabPage(.permissions) { permissionsView }
             tabPage(.diagnostics) { diagnosticsView }
             tabPage(.voice) {
-                VoiceSettingsView(model: model, showCloud: { selectedTab = .cloud }, showPermissions: { selectedTab = .permissions })
+                VoiceSettingsView(model: model, showCloud: { localModels = false; selectedTab = .cloud }, showLocal: { localModels = true; selectedTab = .cloud }, showPermissions: { selectedTab = .permissions })
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -238,12 +240,12 @@ struct SettingsRootView: View {
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
                                     if model.currentProfile == profile {
-                                        Circle().fill(.teal).frame(width: 6, height: 6)
+                                        Circle().fill(KMTheme.success).frame(width: 6, height: 6)
                                             .accessibilityLabel(localized("当前生效", "Currently active"))
                                     }
                                 }
                             }
-                            .buttonStyle(SettingsTabButtonStyle(isSelected: selectedProfile == profile))
+                            .buttonStyle(SettingsSelectionStyle(selected: selectedProfile == profile, inset: 12))
                             .accessibilityAddTraits(selectedProfile == profile ? [.isSelected] : [])
                             .help(model.profileName(profile))
                         }
@@ -269,7 +271,7 @@ struct SettingsRootView: View {
                     .help(localized("删除选中的 Profile", "Delete selected profile"))
                     .accessibilityLabel(localized("删除选中的 Profile", "Delete selected profile"))
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(SettingsAction())
                 .padding(.horizontal, 8)
 
                 Label(localized("绿点表示当前生效配置", "Green dot marks the active profile"), systemImage: "circle.fill")
@@ -295,7 +297,7 @@ struct SettingsRootView: View {
                         Button(localized("关联应用…", "Link app…")) {
                             profileLinkError = model.chooseProfileApplication(for: selectedProfile)
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(SettingsAction())
                     }
                 }
                 .padding([.horizontal, .top])
@@ -407,11 +409,19 @@ struct SettingsRootView: View {
 
     private var cloudView: some View {
         SettingsPage {
-            Text(localized("云端模型", "Cloud models")).settingsTitle()
-            Label(localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。", "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."), systemImage: "lock")
-                .settingsNote().notice()
-            ForEach([CloudProvider.openAI, .openRouter, .anthropic], id: \.self) { provider in
-                CloudProviderCard(model: model, provider: provider)
+            Text(localized("模型管理", "Models")).settingsTitle()
+            Picker(localized("模型类型", "Model type"), selection: $localModels) {
+                Text(localized("本地语音模型", "Local speech")).tag(true)
+                Text(localized("云端模型", "Cloud models")).tag(false)
+            }.pickerStyle(.segmented).labelsHidden()
+            if localModels {
+                LocalModelsView(model: model)
+            } else {
+                Label(localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。", "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."), systemImage: "lock")
+                    .settingsNote().notice()
+                ForEach([CloudProvider.openAI, .openRouter, .anthropic], id: \.self) { provider in
+                    CloudProviderCard(model: model, provider: provider)
+                }
             }
         }
     }
@@ -569,7 +579,7 @@ private struct CreateProfileSheet: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(SettingsAction(kind: .primary))
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canCreateProfile(named: name, bundleIdentifier: bundleIdentifier))
             }
@@ -577,55 +587,8 @@ private struct CreateProfileSheet: View {
         }
         .padding(28)
         .frame(width: 480)
+        .settingsControls()
         .onAppear { nameIsFocused = true }
-    }
-}
-
-private extension View {
-    func settingsSurface() -> some View {
-        background(Color(nsColor: .controlBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay {
-                RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
-            }
-    }
-}
-
-private struct SettingsTabButtonStyle: ButtonStyle {
-    let isSelected: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        TabLabel(isSelected: isSelected, isPressed: configuration.isPressed, label: configuration.label)
-    }
-
-    private struct TabLabel: View {
-        let isSelected: Bool
-        let isPressed: Bool
-        let label: ButtonStyleConfiguration.Label
-        @State private var isHovered = false
-
-        var body: some View {
-            label
-                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 12)
-                .background {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(isSelected ? Color(nsColor: .controlBackgroundColor) : Color.primary.opacity(isHovered ? 0.05 : 0))
-                        .shadow(color: .black.opacity(isSelected ? 0.07 : 0), radius: 3, y: 1)
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(Color.primary.opacity(isSelected ? 0.06 : 0), lineWidth: 1)
-                }
-                .opacity(isPressed ? 0.7 : 1)
-                .contentShape(RoundedRectangle(cornerRadius: 10))
-                .onHover { isHovered = $0 }
-                .animation(.easeOut(duration: 0.16), value: isSelected)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
-        }
     }
 }
 

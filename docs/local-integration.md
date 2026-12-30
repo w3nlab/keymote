@@ -1,10 +1,16 @@
 # Keymote AI 团队本机验收
 
+## P6 多项目试用
+
+在仓库根目录运行 `make preview-projects`，首次准备依赖用 `make server-install`。预览会打开独立 SwiftUI 窗口并连接临时服务。先用「电商系统 → 资产」核对团队权限，再到「品牌运营」创建无代码任务。详见[操作步骤、验收和限制](p6-local.md)。常规 App 连接新版服务后，在「AI 团队 → 全局管理 → 服务端」管理连接。旧服务保留「AI 团队 → 服务端」。
+
+## P1–P5 验收记录
+
 2026-12-23 · macOS 27.3 arm64 · Swift 6.4.4 · Python 3.11.16 · uv 0.14.0 · Git 2.54.0 · Go 1.27.5
 
 **本轮范围**　在这台 Mac 上运行 Agent Server、原生 Swift 客户端代码和 Telegram 网关。测试使用临时数据库、独立 Git 仓库与回环端口。保留 VPS 模板。未连接实际 VPS、外部 IM 或付费模型，未提交业务改动、安装系统服务或发布生产版本。
 
-## 直接体验
+### 兼容项目演练
 
 1. 首次安装需要 Python 3.11 至 3.13、Git 和 uv。在仓库根目录运行 `make server-install`、`make build-client`。本机已完成这两步。
 2. 运行 `make server-rehearsal` 并保持终端开启。等待服务就绪，打开 `apps/client/dist/Keymote.app`。在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。填入 `http://127.0.0.1:8765` 和首次启动生成的 `apps/server/.state/token` 文件内容，点击「测试并连接」。

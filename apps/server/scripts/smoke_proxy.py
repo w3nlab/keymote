@@ -90,6 +90,25 @@ http {{
                 raise TimeoutError("Nginx failed to start")
             assert client.get("/telegram").status_code == 403
             assert client.get("/ag-ui").status_code == 404
+            assert (
+                client.get("/v2/bootstrap", headers={"Authorization": "Bearer invalid"}).status_code
+                == 401
+            )
+            initial = client.get("/v2/bootstrap").raise_for_status().json()
+            created = (
+                client.post("/v2/projects", json={"name": "TLS 项目"}).raise_for_status().json()
+            )
+            changed = client.get(
+                "/v2/events", params={"after": initial["cursor"], "once": "true"}
+            ).raise_for_status()
+            notices = [
+                json.loads(line[5:])
+                for line in changed.text.splitlines()
+                if line.startswith("data:")
+            ]
+            assert len(notices) == 1 and notices[0]["projectId"] == created["id"]
+            assert notices[0]["event"]["name"] == "registry.changed"
+            print("V2 bootstrap, project creation and SSE through local TLS verified.")
             item = (
                 client.post(
                     "/v1/tasks",

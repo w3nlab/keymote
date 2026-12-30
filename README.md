@@ -8,6 +8,12 @@ Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI
 | [apps/server](apps/server/README.md) | AI 团队任务、事件和审批 | Python、FastAPI、CrewAI、SQLite |
 | [apps/im-gateway](apps/im-gateway/README.md) | Telegram 双向任务与审批 | Go，支持离线联调 |
 
+## 多项目 AI 团队
+
+一个服务地址、一套 Mac 凭据、一条事件订阅。项目在 Keymote 中创建，每个项目可以从模板建立独立团队。全局资产先分配给项目，再按团队和角色授权。纯文字任务可以从空项目开始。
+
+在仓库根目录执行 `make preview-projects`，首次使用先执行 `make server-install`。临时窗口包含「电商系统」和「品牌运营」，可以切换项目、调整授权、提交任务和处理审批。演示使用离线 CrewAI 与临时数据，关闭窗口即清理。已有服务无需停机。详见[本机体验和验收](docs/p6-local.md)与[协议 v2](docs/contracts/v2/README.md)。
+
 ## 客户端开发
 
 在 macOS 15 或更高版本上使用 Swift 6。可用 Xcode 打开 `apps/client/Package.swift`，或在仓库根目录执行以下命令。
@@ -22,7 +28,7 @@ Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI
 [客户端文档](apps/client/docs/)和打包脚本中的相对路径以 `apps/client/` 为基准。根目录旧的 `dist/` 不再更新。
 
 
-## AI 团队本机联调
+## AI 团队兼容项目联调
 
 在仓库根目录准备 Python 3.11 至 3.13、uv 和 Git。首次运行 `make server-install`、`make build-client`，然后用 `make server-rehearsal` 启动本机服务。
 
@@ -33,6 +39,10 @@ Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI
 | 命令 | 用途 |
 |---|---|
 | `make test-all` | Swift、Python 和 Go 全量单元测试 |
+| `make smoke-multiproject`、`make smoke-project-crew` | 单订阅、断线和重试，分别使用测试模型和离线 CrewAI |
+| `make smoke-asset-policy`、`make smoke-migration` | 团队资产策略、执行和旧库副本验证 |
+| `make smoke-project-telegram`、`make smoke-project-preview` | 多项目模拟群回调、临时 SwiftUI 窗口连接 |
+| `make build-project-client` | 在 `.build/p6-client/` 独立打包，不替换日常构建 |
 | `make smoke-server` | 临时离线 CrewAI 服务与 curl、SSE |
 | `make smoke-client`、`make smoke-client-faults` | 语音路径、任务同步、连接中断和工具回执重试 |
 | `make smoke-local-model` | Apple 本机模型 → CrewAI 流式增量 → Swift |

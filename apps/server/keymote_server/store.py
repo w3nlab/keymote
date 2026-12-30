@@ -3,9 +3,12 @@
 import asyncio
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from .schema import migrate
 
 TERMINAL = {"succeeded", "failed", "cancelled", "rejected", "revoked", "expired", "needs_attention"}
 WAITING = {"awaiting_approval", "awaiting_device"}
@@ -24,7 +27,7 @@ class Conflict(Exception):
 
 
 class Store:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, project="demo", workflow="plan"):
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.root = path.parent
         self.db = sqlite3.connect(path)
@@ -32,7 +35,8 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 1:
+        if version > 2:
+            self.db.close()
             raise RuntimeError("Database is newer than this server")
         if version == 0:
             self.db.executescript("""
@@ -54,13 +58,73 @@ class Store:
                 PRAGMA user_version=1;
                 COMMIT;
             """)
+        if version < 2:
+            try:
+                migrate(self.db, path, project, workflow, backup=version == 1)
+            except BaseException:
+                self.db.close()
+                raise
+        self.server_id = self.db.execute("SELECT id FROM server_meta").fetchone()[0]
         self.changed = asyncio.Event()
+
+    @contextmanager
+    def atomic(self):
+        """Nested writes share the outer transaction. Never await inside."""
+        if self.db.in_transaction:
+            yield
+            return
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            yield
+
+    def legacy(self, project):
+        row = self.db.execute(
+            """
+            SELECT p.id, t.id AS team FROM projects p JOIN teams t ON p.id=t.project_id
+            WHERE p.legacy_key=? AND t.legacy=1 AND p.archived=0 AND t.enabled=1
+            """,
+            (project,),
+        ).fetchone()
+        return (row["id"], row["team"]) if row else None
+
+    def wake(self):
+        self.changed.set()
+        self.changed = asyncio.Event()
+
+    def cursor(self):
+        return self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+
+    def notify(self, project_id, name="registry.changed"):
+        body = {"version": 2, "time": now(), "event": {"type": "CUSTOM", "name": name}}
+        self.db.execute(
+            "INSERT INTO events(project,project_id,legacy,body) VALUES(?,?,0,?)",
+            (project_id or "", project_id, encode(body)),
+        )
+        self.wake()
+
+    def audit(self, actor, project_id, action, **details):
+        self.db.execute(
+            "INSERT INTO audit_log(time,actor,project_id,action,details) VALUES(?,?,?,?,?)",
+            (now(), actor, project_id, action, encode(details)),
+        )
 
     def get(self, task_id):
         row = self.db.execute("SELECT snapshot FROM tasks WHERE id=?", (task_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
-    def list_tasks(self, project, before=None, limit=50, status=None, prefix=None):
+    def list_tasks(
+        self,
+        project,
+        before=None,
+        limit=50,
+        status=None,
+        prefix=None,
+        *,
+        v2=False,
+        team=None,
+        origin=None,
+    ):
+        scope = "project_id=?" if v2 else "legacy=1 AND project=?"
         where, extra = "", ()
         if status == "active":
             extra = tuple(sorted(TERMINAL))
@@ -70,13 +134,20 @@ class Store:
         if prefix:
             where += " AND id>=? AND id<?"
             extra += (prefix, prefix + "g")
+        if team:
+            where += " AND team_id=?"
+            extra += (team,)
+        if origin:
+            where += " AND (json_extract(snapshot,'$.telegram') IS NULL OR (json_extract(snapshot,'$.telegram.chat')=? AND coalesce(json_extract(snapshot,'$.telegram.topic'),0)=?))"
+            where += " AND json_extract(snapshot, '$.channelCursor') >= ?"
+            extra += tuple(origin)
         rows = self.db.execute(
-            "SELECT ordinal, snapshot FROM tasks WHERE project=? AND ordinal<?"
+            f"SELECT ordinal, snapshot FROM tasks WHERE {scope} AND ordinal<?"
             + where
             + " ORDER BY ordinal DESC LIMIT ?",
             (project, before or 2**63 - 1, *extra, limit + 1),
         ).fetchall()
-        cursor = self.db.execute("SELECT coalesce(max(id),0) FROM events").fetchone()[0]
+        cursor = self.cursor()
         return {
             "items": [json.loads(r["snapshot"]) for r in rows[:limit]],
             "next": rows[limit - 1]["ordinal"] if len(rows) > limit else None,
@@ -95,16 +166,24 @@ class Store:
         origin=None,
         *,
         execution_key=None,
+        context=None,
     ):
-        with self.db:
+        with self.atomic():
+            ids = (context["projectId"], context["teamId"]) if context else self.legacy(project)
+            if not ids:
+                raise Conflict("No active legacy team")
+            pid, tid = ids
             row = self.db.execute(
-                "SELECT snapshot FROM tasks WHERE owner=? AND request_key=?", (owner, key)
+                "SELECT snapshot FROM tasks WHERE owner=? AND project_id=? AND team_id=? AND request_key=?",
+                (owner, pid, tid, key),
             ).fetchone()
             inputs = dict(
                 project=project, prompt=prompt, source=source, mode=mode, presentOnMac=present
             )
             if origin:
                 inputs["telegram"] = origin
+            if context:
+                inputs["assets"] = context["assets"]
             if row:
                 old = json.loads(row[0])
                 if any(old.get(k, False) != value for k, value in inputs.items()):
@@ -120,13 +199,28 @@ class Store:
                 status="queued",
                 output="",
                 steps=[],
+                projectId=pid,
+                teamId=tid,
+                legacy=context is None,
                 **inputs,
             )
+            if context:
+                task.update(context)
             self.db.execute(
-                "INSERT INTO tasks(id,owner,request_key,project,status,snapshot) VALUES(?,?,?,?,?,?)",
-                (task["id"], owner, key, project, "queued", "{}"),
+                "INSERT INTO tasks(id,owner,request_key,project,project_id,team_id,legacy,status,snapshot) VALUES(?,?,?,?,?,?,?,?,?)",
+                (task["id"], owner, key, project, pid, tid, context is None, task["status"], "{}"),
             )
-            self._append(task, {"type": "CUSTOM", "name": "task.status", "value": "queued"})
+            for item in task.get("assets", []):
+                self.db.execute(
+                    "INSERT INTO task_assets VALUES(?,?,?,?)",
+                    (pid, tid, task["id"], item["bindingId"]),
+                )
+            for op in task.get("operations", []):
+                self.db.execute(
+                    "INSERT INTO operation_requests VALUES(?,?,?,?,?,?)",
+                    (op["id"], task["id"], op["bindingId"], op["action"], op["state"], encode(op)),
+                )
+            self._append(task, {"type": "CUSTOM", "name": "task.status", "value": task["status"]})
         return task
 
     def _append(self, task, event):
@@ -142,19 +236,28 @@ class Store:
             project=task["project"],
             event=event,
         )
+        if not task.get("legacy", True):
+            body.update(version=2, projectId=task["projectId"], teamId=task["teamId"])
         self.db.execute(
             "UPDATE tasks SET status=?, snapshot=? WHERE id=?",
             (task["status"], encode(task), task["id"]),
         )
         self.db.execute(
-            "INSERT INTO events(task,seq,project,body) VALUES(?,?,?,?)",
-            (task["id"], task["seq"], task["project"], encode(body)),
+            "INSERT INTO events(task,seq,project,project_id,team_id,legacy,body) VALUES(?,?,?,?,?,?,?)",
+            (
+                task["id"],
+                task["seq"],
+                task["project"],
+                task["projectId"],
+                task["teamId"],
+                task["legacy"],
+                encode(body),
+            ),
         )
-        self.changed.set()
-        self.changed = asyncio.Event()
+        self.wake()
 
     def update(self, task_id, *, status=None, event=None, expected=None, **changes):
-        with self.db:
+        with self.atomic():
             task = self.get(task_id)
             if (
                 task is None
@@ -177,6 +280,14 @@ class Store:
             if event and event["type"] == "TEXT_MESSAGE_CONTENT":
                 task["output"] += event["delta"]
             task.update(changes)
+            if task.get("operations") and (status in TERMINAL or "operations" in changes):
+                for op in task["operations"]:
+                    if status in TERMINAL and op["state"] in {"pending", "approved", "ready"}:
+                        op["state"] = "expired" if status == "expired" else "revoked"
+                    self.db.execute(
+                        "UPDATE operation_requests SET state=?,descriptor=? WHERE task_id=? AND id=?",
+                        (op["state"], encode(op), task_id, op["id"]),
+                    )
             self._append(
                 task,
                 event
@@ -191,12 +302,12 @@ class Store:
     def events(self, project, task_id, after, limit=128):
         if task_id:
             rows = self.db.execute(
-                "SELECT id,body FROM events WHERE project=? AND task=? AND seq>? ORDER BY seq LIMIT ?",
+                "SELECT id,body FROM events WHERE legacy=1 AND project=? AND task=? AND seq>? ORDER BY seq LIMIT ?",
                 (project, task_id, after, limit),
             )
         else:
             rows = self.db.execute(
-                "SELECT id,body FROM events WHERE project=? AND id>? ORDER BY id LIMIT ?",
+                "SELECT id,body FROM events WHERE legacy=1 AND project=? AND id>? ORDER BY id LIMIT ?",
                 (project, after, limit),
             )
         return [dict(id=r["id"], **json.loads(r["body"])) for r in rows]
@@ -216,8 +327,9 @@ class Store:
         )
         return [json.loads(row[0]) for row in rows]
 
-    def metrics(self, project, after):
+    def metrics(self, project, after, *, v2=False):
         """Small project-level aggregates only. Missing measurements stay null."""
+        scope = "project_id=?" if v2 else "legacy=1 AND project=?"
         row = self.db.execute(
             """SELECT count(*) AS tasks, count(*) FILTER (WHERE status='queued') AS queued,
                 count(*) FILTER (WHERE status='awaiting_approval') AS awaitingApproval,
@@ -229,7 +341,8 @@ class Store:
                 cast(count(*) FILTER (WHERE status IN ('failed','needs_attention')) AS REAL)
                   / nullif(count(*) FILTER (WHERE status IN ('succeeded','failed','needs_attention')),0)
                     AS failureRate
-            FROM tasks WHERE project=?""",
+            FROM tasks WHERE """
+            + scope,
             (project,),
         ).fetchone()
         usage = self.db.execute(
@@ -238,13 +351,14 @@ class Store:
                     sum(json_extract(call.value,'$.tokens.output_tokens')) AS knownCLIOutputTokens,
                     count(*) FILTER (WHERE json_extract(call.value,'$.tokens.input_tokens') IS NULL
                       OR json_extract(call.value,'$.tokens.output_tokens') IS NULL) AS unmeteredCalls
-               FROM tasks, json_each(tasks.snapshot,'$.sessions') AS call WHERE project=?""",
+               FROM tasks, json_each(tasks.snapshot,'$.sessions') AS call WHERE """
+            + scope,
             (project,),
         ).fetchone()
         count = None
         if after is not None:
             count = self.db.execute(
-                "SELECT count(*) FROM events WHERE project=? AND id>?", (project, after)
+                f"SELECT count(*) FROM events WHERE {scope} AND id>?", (project, after)
             ).fetchone()[0]
         return dict(row) | dict(usage) | {"eventsAfterCursor": count}
 

@@ -13,11 +13,22 @@ struct KeymoteApp: App {
 
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
-    private let model = AppModel()
+    private lazy var model = AppModel()
+    #if DEBUG
+    private var preview: ProjectPreviewSession?
+    #endif
     private var statusController: StatusBarController?
     private var windowController: SettingsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if CommandLine.arguments.contains("--preview-projects") {
+            let session = ProjectPreviewSession()
+            preview = session
+            Task { await session.open() }
+            return
+        }
+        #endif
         applyDockVisibility(model.showsInDock)
         model.onDockVisibilityChanged = { [weak self] visible in self?.applyDockVisibility(visible) }
         applyAppearance(model.appearance)
@@ -33,9 +44,17 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         model.start()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        #if DEBUG
+        if let preview { preview.stop(); return }
+        #endif
+        model.stop()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        #if DEBUG
+        if let preview { preview.show(); return true }
+        #endif
         showMainWindow()
         return true
     }

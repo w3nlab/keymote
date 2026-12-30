@@ -4,6 +4,9 @@ set -euo pipefail
 script_dir="${0:A:h}"
 project_dir="${script_dir:h}"
 output_dir="${project_dir}/dist/Keymote.app"
+if [[ "${KEYMOTE_BUILD_P6:-}" == "1" ]]; then
+  output_dir="${project_dir}/../../.build/p6-client/Keymote.app"
+fi
 
 cd "$project_dir"
 swift build -c release
@@ -20,6 +23,7 @@ signing_identity="${KEYMOTE_SIGNING_IDENTITY:-${SRI_VIBE_SIGNING_IDENTITY:-}}"
 if [[ -z "$signing_identity" ]]; then
   signing_identity="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -n 1)"
 fi
+scripts/build-asr.sh "$output_dir/Contents" "${signing_identity:--}"
 if [[ "$signing_identity" == "-" ]]; then
   codesign --force --sign - "$output_dir"
   echo "Applied ad-hoc signature (local development)."

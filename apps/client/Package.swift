@@ -10,9 +10,11 @@ let package = Package(
         .executable(name: "Keymote", targets: ["SriVibe"])
     ],
     targets: [
-        .target(name: "SriVibeCore"),
+        .target(name: "KeymoteASR"),
+        .target(name: "SriVibeCore", dependencies: ["KeymoteASR"]),
         .target(name: "KeymoteDotMatrix"),
-        .executableTarget(name: "SriVibe", dependencies: ["SriVibeCore", "KeymoteDotMatrix"]),
+        .executableTarget(name: "SriVibe", dependencies: ["SriVibeCore", "KeymoteDotMatrix", "KeymoteASR"]),
+        .testTarget(name: "KeymoteASRTests", dependencies: ["KeymoteASR"]),
         .testTarget(name: "SriVibeCoreTests", dependencies: ["SriVibeCore"]),
         .testTarget(name: "SriVibeTests", dependencies: ["SriVibe", "KeymoteDotMatrix"])
     ]

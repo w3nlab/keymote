@@ -1,4 +1,4 @@
-// Telegram webhook and event relay for one explicitly configured project and chat.
+// Telegram webhook and event relay. Server-managed project routes are opt-in.
 package main
 
 import (
@@ -53,13 +53,14 @@ type origin struct {
 	Topic   int64 `json:"topic"`
 }
 type task struct {
-	ID, Project, Status string
-	Telegram            *origin
-	Artifact            struct{ ApprovalID, Commit, Digest, Environment string }
-	ValidationPassed    bool
-	ReviewOutcome       string
-	RolledBack          bool
-	ExpiresAt           int64
+	ID, Project, Status         string
+	ProjectID, TeamID, TeamName string
+	Telegram                    *origin
+	Artifact                    struct{ ApprovalID, Commit, Digest, Environment string }
+	ValidationPassed            bool
+	ReviewOutcome               string
+	RolledBack                  bool
+	ExpiresAt                   int64
 }
 type gateway struct {
 	server, token, botAPI, botName, secret, project, cursorFile string
@@ -68,13 +69,16 @@ type gateway struct {
 	users                                                       map[int64]bool
 	client                                                      *http.Client
 	sink                                                        eventSink
+	multi                                                       bool
+	serverID                                                    string
+	binding                                                     channelBinding
 }
 type statusError int
 
 func (s statusError) Error() string { return fmt.Sprintf("remote HTTP %d", s) }
 
 func (g *gateway) allowed(chat int64, u user) bool {
-	return chat == g.chat && u.ID > 0 && !u.Bot && g.users[u.ID]
+	return (chat == g.chat || (g.multi && chat < 0)) && u.ID > 0 && !u.Bot && g.users[u.ID]
 }
 
 func (g *gateway) webhook(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +113,15 @@ func (g *gateway) webhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rest := strings.TrimSpace(text[end:])
+		if g.multi {
+			g, err = g.forUser(ctx, m.Chat.ID, m.Topic, m.From.ID, false)
+			if err != nil {
+				if err != statusError(404) && err != statusError(403) {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+				return
+			}
+		}
 		fields := strings.Fields(rest)
 		if len(fields) > 0 && (fields[0] == "进度" || strings.EqualFold(fields[0], "status")) {
 			if len(fields) == 2 {
@@ -119,12 +132,17 @@ func (g *gateway) webhook(w http.ResponseWriter, r *http.Request) {
 				"telegram": origin{m.Chat.ID, m.ID, m.Topic}}
 			key := fmt.Sprintf("telegram:%d:%d", m.Chat.ID, m.ID)
 			var t task
-			err = g.call(ctx, "/v1/tasks", payload, m.From.ID, key, &t)
+			if g.multi {
+				delete(payload, "project")
+				payload["teamId"] = g.binding.TeamID
+				key = fmt.Sprintf("telegram:%d:%d:%d", m.Chat.ID, m.Topic, m.ID)
+			}
+			err = g.call(ctx, g.taskPath(), payload, m.From.ID, key, &t)
 		}
 	}
 	if err != nil {
 		var code statusError
-		if errors.As(err, &code) && (code == 403 || code == 409 || code == 422) {
+		if errors.As(err, &code) && (code == 403 || code == 404 || code == 409 || code == 422) {
 			log.Printf("Webhook rejected (%d)", code)
 			return
 		}
@@ -138,13 +156,13 @@ func (g *gateway) lookup(ctx context.Context, m message, prefix string) error {
 		return nil
 	}
 	var page struct{ Items []task }
-	if err := g.call(ctx, "/v1/tasks?limit=2&prefix="+prefix, nil, m.From.ID, "", &page); err != nil {
+	if err := g.call(ctx, g.taskPath()+"?limit=2&prefix="+prefix, nil, m.From.ID, "", &page); err != nil {
 		return err
 	}
 	text := "没有唯一匹配的任务，请核对编号。"
 	if len(page.Items) == 1 {
 		t := page.Items[0]
-		if t.Project != g.project || !strings.HasPrefix(t.ID, prefix) ||
+		if !g.matches(t) || !strings.HasPrefix(t.ID, prefix) ||
 			(t.Telegram != nil && (t.Telegram.Chat != g.chat || t.Telegram.Topic != m.Topic)) {
 			return nil
 		}
@@ -157,7 +175,7 @@ func (g *gateway) lookup(ctx context.Context, m message, prefix string) error {
 		if status == "" {
 			status = "状态待确认"
 		}
-		text = fmt.Sprintf("%s · #%s · %s", g.project, prefix, status)
+		text = fmt.Sprintf("%s · #%s · %s", g.label(t), prefix, status)
 		if t.ReviewOutcome == "passed" {
 			text += " · 审核通过"
 		}
@@ -189,6 +207,11 @@ func (g *gateway) call(ctx context.Context, path string, body any, uid int64, ke
 	}
 	req.Header.Set("Authorization", "Bearer "+g.token)
 	req.Header.Set("Content-Type", "application/json")
+	if g.multi && g.binding.Version > 0 {
+		req.Header.Set("X-Telegram-Chat", strconv.FormatInt(g.binding.Chat, 10))
+		req.Header.Set("X-Telegram-Topic", strconv.FormatInt(g.binding.Topic, 10))
+		req.Header.Set("X-Telegram-Binding", strconv.FormatInt(g.binding.Version, 10))
+	}
 	if uid != 0 {
 		req.Header.Set("X-Telegram-User", strconv.FormatInt(uid, 10))
 	}
@@ -227,17 +250,32 @@ func (g *gateway) respond(ctx context.Context, q callback) error {
 	if decision == "" {
 		return nil
 	}
-	path := "/v1/tasks/" + hex.EncodeToString(raw[:16])
+	if g.multi {
+		g, err = g.forUser(ctx, q.Message.Chat.ID, q.Message.Topic, q.From.ID, true)
+		if err != nil {
+			return err
+		}
+	}
+	path := g.taskPath() + "/" + hex.EncodeToString(raw[:16])
 	var t task
 	err = g.call(ctx, path, nil, q.From.ID, "", &t)
 	text := "审批已失效或无权限"
-	if err == nil && t.Project == g.project && t.ID == hex.EncodeToString(raw[:16]) &&
+	if err == nil && g.matches(t) && t.ID == hex.EncodeToString(raw[:16]) &&
 		(t.Telegram == nil || (t.Telegram.Chat == g.chat && t.Telegram.Topic == q.Message.Topic)) &&
 		t.Status == "awaiting_approval" && t.ExpiresAt > time.Now().Unix() &&
 		t.Artifact.ApprovalID == hex.EncodeToString(raw[16:]) && t.Artifact.Environment == "local-rehearsal" {
 		payload := map[string]string{"approvalId": t.Artifact.ApprovalID, "commit": t.Artifact.Commit,
 			"environment": t.Artifact.Environment, "digest": t.Artifact.Digest, "decision": decision}
-		err = g.call(ctx, path+"/approvals", payload, q.From.ID, "", &t)
+		decisionPath := path + "/approvals"
+		if g.multi {
+			if !t.ValidationPassed {
+				return statusError(409)
+			}
+			delete(payload, "approvalId")
+			payload["taskId"] = t.ID
+			decisionPath = "/v2/projects/" + g.binding.ProjectID + "/approvals/" + t.Artifact.ApprovalID + "/decisions"
+		}
+		err = g.call(ctx, decisionPath, payload, q.From.ID, "", &t)
 		if err == nil {
 			text = "已记录本地演练审批"
 		}
@@ -250,14 +288,21 @@ func (g *gateway) respond(ctx context.Context, q callback) error {
 
 func settings() (*gateway, error) {
 	env := os.Getenv
+	multi := env("KEYMOTE_MULTIPROJECT") == "1"
 	chat, err := strconv.ParseInt(env("TELEGRAM_CHAT"), 10, 64)
-	if err != nil || chat >= 0 {
+	if !multi && (err != nil || chat >= 0) {
 		return nil, errors.New("configure one group TELEGRAM_CHAT")
 	}
 	g := &gateway{server: strings.TrimRight(env("KEYMOTE_SERVER"), "/"), token: env("KEYMOTE_GATEWAY_TOKEN"),
 		botName: strings.TrimPrefix(env("TELEGRAM_BOT_NAME"), "@"), secret: env("TELEGRAM_WEBHOOK_SECRET"),
 		project: env("KEYMOTE_PROJECT"), cursorFile: env("KEYMOTE_CURSOR"), chat: chat, users: map[int64]bool{},
 		client: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if multi {
+		g.multi, g.project, g.chat = true, "v2", 0
+		if g.cursorFile != "" {
+			g.cursorFile += ".v2"
+		}
+	}
 	u, err := url.Parse(g.server)
 	if err != nil || u.User != nil || u.Hostname() == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
 		!(u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost"))) {
@@ -298,6 +343,14 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if g.multi {
+		pin, cancel := context.WithTimeout(ctx, 12*time.Second)
+		err = g.pinServer(pin)
+		cancel()
+		if err != nil {
+			log.Fatal("could not verify server identity and project routes")
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/telegram", g.webhook)
 	srv := http.Server{Addr: "127.0.0.1:8787", Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second}

@@ -1,0 +1,84 @@
+import XCTest
+@testable import KeymoteASR
+
+final class RecognitionTests: XCTestCase {
+    func testCatalog() throws {
+        XCTAssertEqual(ASRModel.allCases.count,4)
+        XCTAssertEqual(ASRModel.allCases.map(\.size),[593751680,511168128,239549735,39185302])
+        XCTAssertEqual(ASRModel.allCases.filter(\.supportsMetal),[.q5,.q4])
+        XCTAssertEqual(ASRModel.tiny.language(nil),"zh-Hans")
+        XCTAssertEqual(ASRModel.sense.language(nil),"auto")
+        for part in ASRModel.allCases.flatMap(\.files) {
+            XCTAssertEqual(part.digest.count,64)
+            XCTAssertEqual(part.url.scheme,"https")
+        }
+    }
+
+    func testInvalidAudioAndIntegrity() throws {
+        XCTAssertThrowsError(try AudioConverter.pcm(Data([0,1,2])))
+        let file = FileManager.default.temporaryDirectory.appending(path:UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:file) }
+        try Data("abc".utf8).write(to:file)
+        let part = ModelFile("tiny",3,"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","https://example.com/model")
+        try part.validate(file)
+        try Data("abd".utf8).write(to:file)
+        XCTAssertThrowsError(try part.validate(file))
+    }
+
+    func testRejectIncompletePackage() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = ModelStore(root: temp)
+        XCTAssertThrowsError(try store.install(.sense, from:temp))
+        XCTAssertFalse(store.installed(.sense))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:temp.path).isEmpty)
+    }
+
+    func testLocalCorpus() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["ASR_CORPUS"], let helpers = env["ASR_HELPERS"] else {
+            throw XCTSkip("Set ASR_CORPUS and ASR_HELPERS for the native regression suite")
+        }
+        let temp = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let store = ModelStore(root:temp)
+        let runtime = RuntimeManager(store:store, helpers:URL(filePath:helpers))
+        let root = URL(filePath:path, directoryHint:.isDirectory)
+        try FileManager.default.createDirectory(at:temp,withIntermediateDirectories:true)
+        let inputs = try (0..<3).flatMap { v in
+            try ((v == 2 ? 2 : 0)..<14).map { i in
+                try AudioConverter.pcm(Data(contentsOf:root.appending(path:"\(v)-\(i).wav")))
+            }
+        }
+        XCTAssertEqual(inputs.count,40)
+        for model in ASRModel.allCases {
+            try store.install(model,from:model == .tiny ? root : root.appending(path:"compare",directoryHint:.isDirectory))
+            XCTAssertThrowsError(try store.install(model,from:temp))
+            XCTAssertTrue(store.installed(model))
+            var options = RecognitionSettings()
+            options.local = true
+            options.model = model
+            var seconds = 0.0, nonempty = 0
+            for (i,pcm) in inputs.enumerated() {
+                let r = try await runtime.run(options,language:"zh",pcm:pcm)
+                seconds += r.inference
+                if !r.text.isEmpty { nonempty += 1 }
+                if i == 9 {
+                    print(model,r.device,r.text)
+                    if model.supportsMetal { XCTAssertTrue(r.text.lowercased().contains("docker")) }
+                    if env["ASR_METAL"] == "1" && model.supportsMetal { XCTAssertEqual(r.device,"Metal") }
+                }
+            }
+            print(model,nonempty,seconds)
+            XCTAssertGreaterThan(nonempty,30)
+            if model == .q5 {
+                options.metal = false
+                let cpu = try await runtime.run(options,language:"zh",pcm:inputs[9])
+                XCTAssertEqual(cpu.device, "CPU")
+                XCTAssertTrue(cpu.text.lowercased().contains("docker"))
+            }
+            await runtime.unload()
+            try store.remove(model)
+        }
+    }
+}

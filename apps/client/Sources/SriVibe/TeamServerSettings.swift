@@ -22,7 +22,8 @@ struct TeamServerSettings: View {
             if hub.enabled { currentConnection }
             SettingsSection(title: l("助手模式语音指令", "Assistant voice commands"), symbol: "waveform") {
                 SettingsRow(title: l("提交任务", "Submit a task")) {
-                    Text(l("“让开发团队检查版本页面”", "“Ask the dev team to check the version page”"))
+                    Text(hub.supportsProjects ? l("“让电商系统的运营团队整理活动计划”", "“Ask Store / Content to plan the campaign”") :
+                            l("“让开发团队检查版本页面”", "“Ask the dev team to check the version page”"))
                         .foregroundStyle(.secondary)
                 }
                 SettingsRow(title: l("打开工作台", "Open overview")) {
@@ -102,10 +103,20 @@ struct TeamServerSettings: View {
                 Text(hub.address).foregroundStyle(.secondary).textSelection(.enabled)
             }
             SettingsRow(title: l("项目", "Project")) {
-                Text(hub.info?.project ?? "—").foregroundStyle(.secondary)
+                Text(hub.project?.name ?? hub.info?.project ?? "—").foregroundStyle(.secondary)
             }
-            SettingsRow(title: l("执行方式", "Workflow")) {
-                Text(hub.info?.engineTitle(chinese: chinese) ?? "—").foregroundStyle(.secondary)
+            if hub.supportsProjects {
+                SettingsRow(title: l("项目同步", "Project sync")) {
+                    Text(l("\(hub.workspace.projects.count) 个项目 · 共用一条事件订阅", "\(hub.workspace.projects.count) projects · one event stream"))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                SettingsRow(title: l("执行方式", "Workflow")) {
+                    Text(hub.info?.engineTitle(chinese: chinese) ?? "—").foregroundStyle(.secondary)
+                }
+                if hub.online {
+                    Text(l("当前服务端使用单项目模式。升级服务端后可管理多个项目。", "This server uses single-project mode. Upgrade to manage multiple projects.")).settingsNote()
+                }
             }
             if let stats = hub.statistics, hub.online {
                 DisclosureGroup(l("服务端统计", "Server statistics")) {
@@ -113,7 +124,7 @@ struct TeamServerSettings: View {
                 }
             }
         }
-        .task(id: hub.online) { await hub.refreshStatistics() }
+        .task(id: "\(hub.online)/\(hub.workspace.projectID ?? "")") { await hub.refreshStatistics() }
     }
 
     private func statistics(_ stats: TeamMetrics) -> some View {

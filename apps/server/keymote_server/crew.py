@@ -27,6 +27,8 @@ class OfflineLLM(BaseLLM):
     """A deterministic provider for exercising the real Crew without paid inference."""
 
     def call(self, messages, **kwargs):
+        if self.model == "keymote/team-offline":
+            return "Final Answer: 离线联调 · 已验证角色分工与授权范围。本次使用测试模型，未生成真实业务结论。"
         return (
             "Final Answer: 离线联调 · 未调用外部模型。\n"
             "1. 确认目标页面和预期的构建版本。\n"
@@ -78,17 +80,21 @@ class DeviceLLM(BaseLLM):
             return "Final Answer: " + answer
 
 
-async def plan(prompt, model):
+async def plan(prompt, model, *, role=None):
     if model == "offline":
-        llm = OfflineLLM(model="keymote/offline")
+        llm = OfflineLLM(model="keymote/team-offline" if role else "keymote/offline")
     elif model == "apple-local":
         llm = DeviceLLM(model="keymote/apple-local", request=prompt)
     else:
         llm = model
     manager = Agent(
-        role="Project manager",
-        goal="Plan a small, verifiable change",
-        backstory="You prepare implementation steps and acceptance criteria.",
+        role=role["name"] if role else "Project manager",
+        goal=(role["instructions"] or "Complete the requested work within the assigned scope")
+        if role
+        else "Plan a small, verifiable change",
+        backstory="You work within the supplied project and role only."
+        if role
+        else "You prepare implementation steps and acceptance criteria.",
         llm=llm,
         max_iter=2,
         max_retry_limit=0,
@@ -96,9 +102,13 @@ async def plan(prompt, model):
     )
     task = Task(
         description="{request}"
-        if model == "apple-local"
+        if model == "apple-local" or role
         else "Plan this request in the user's language: {request}",
-        expected_output="A short numbered plan with acceptance criteria. Do not claim execution.",
+        expected_output=(
+            "Produce your assigned deliverable in the user's language. Do not claim external actions."
+            if role
+            else "A short numbered plan with acceptance criteria. Do not claim execution."
+        ),
         agent=manager,
     )
     crew = Crew(agents=[manager], tasks=[task], stream=True, verbose=False)

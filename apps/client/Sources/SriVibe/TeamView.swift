@@ -3,22 +3,43 @@ import SwiftUI
 struct TeamView: View {
     @ObservedObject var hub: TeamHub
     let chinese: Bool
-    @State private var search = ""
-    @State private var filter = Filter.all
     @FocusState private var searching: Bool
+    private var search: String {
+        get { hub.taskSearch }
+        nonmutating set { hub.taskSearch = newValue }
+    }
+    private var filter: Filter {
+        get { Filter(rawValue: hub.taskFilter) ?? .all }
+        nonmutating set { hub.taskFilter = newValue.rawValue }
+    }
 
-    private enum Filter: CaseIterable { case all, active, completed }
+    private enum Filter: String, CaseIterable { case all, active, completed }
 
     private func l(_ zh: String, _ en: String) -> String { chinese ? zh : en }
 
     private var sections: [(name: String, symbol: String, page: TeamHub.Section)] {
         let count = hub.approvals.count
-        return [
+        let settings = (l("服务端", "Server"), "server.rack", TeamHub.Section.settings)
+        if hub.supportsProjects && hub.section.global {
+            return [
+                (l("全局资产库", "Asset library"), "square.stack.3d.up", .library),
+                (l("团队模板", "Team templates"), "square.grid.3x2", .templates),
+                settings,
+            ]
+        }
+        var result: [(String, String, TeamHub.Section)] = [
             (l("工作台", "Overview"), "square.grid.2x2", .overview),
             (l("任务", "Tasks"), "list.bullet", .tasks),
             (l("审批", "Approvals") + (count > 0 ? " (\(count))" : ""), "checkmark.seal", .approvals),
-            (l("服务端", "Server"), "server.rack", .settings),
         ]
+        if hub.supportsProjects {
+            result += [
+                (l("团队","Teams"),"person.2",.teams),
+                (l("资产权限","Assets"),"lock.shield",.assets),
+                (l("项目设置","Project"),"gearshape",.project),
+            ]
+        } else { result.append(settings) }
+        return result
     }
 
     private var connection: String {
@@ -36,7 +57,7 @@ struct TeamView: View {
             "building": "构建中", "awaiting_approval": "待审批", "awaiting_device": "等待 Mac",
             "approved": "已批准", "deploying": "部署中", "succeeded": "已完成", "failed": "执行失败",
             "needs_attention": "需人工处理", "cancelled": "已取消", "cancelling": "正在取消",
-            "rejected": "已拒绝", "revoked": "已撤销批准", "expired": "已过期", "finishing": "正在完成",
+            "rejected": "已拒绝", "revoked": "已撤销", "expired": "已过期", "finishing": "正在完成",
         ]
         return chinese ? titles[state] ?? state : state.replacingOccurrences(of: "_", with: " ").capitalized
     }
@@ -57,66 +78,106 @@ struct TeamView: View {
                     .settingsNote().notice()
                 }
             }
-            .settingsColumn().padding(.top, 38).padding(.bottom, 28)
+            .settingsColumn().padding(.top, KMTheme.inset).padding(.bottom, KMTheme.pageGap)
 
             if hub.enabled && (hub.section == .tasks || hub.section == .approvals) {
                 taskBrowser.settingsColumn().padding(.bottom, 24)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 28) {
+                    VStack(alignment: .leading, spacing: KMTheme.pageGap) {
                         if !hub.enabled || hub.section == .settings {
                             TeamServerSettings(hub: hub, chinese: chinese)
+                        } else if hub.supportsProjects && hub.section != .overview {
+                            TeamProjectPages(hub: hub, chinese: chinese)
                         } else {
                             overview
                         }
                     }
                     .settingsColumn().padding(.bottom, 38)
                 }
-                .id(hub.section)
+                .id("\(hub.workspace.projectID ?? "")/\(hub.section)")
             }
         }
         .settingsControls()
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(KMTheme.canvas)
         .onAppear { hub.chinese = chinese }
         .onChange(of: chinese) { _, value in hub.chinese = value }
         .onChange(of: hub.navigation) { resetFilters() }
         .onChange(of: hub.section) { _, section in
-            search = ""
-            if section != .tasks { filter = .all }
+            if !hub.supportsProjects {
+                search = ""
+                if section != .tasks { filter = .all }
+            }
         }
-        .sheet(isPresented: $hub.composing) {
-            TeamTaskComposer(hub: hub, chinese: chinese, onSubmitted: resetFilters)
+        .sheet(item: $hub.panel) { panel in
+            ProjectPanelView(hub: hub, chinese: chinese, panel: panel)
+        }
+        .sheet(isPresented: $hub.composing, onDismiss: { hub.routeReview = nil }) {
+            if let review = hub.routeReview {
+                ReviewTeamRoute(hub: hub, chinese: chinese, review: review)
+            } else {
+                TeamTaskComposer(hub: hub, chinese: chinese, onSubmitted: resetFilters)
+            }
         }
     }
 
     private var header: some View {
-        HStack(spacing: 12) {
-            Text(l("AI 团队", "AI Teams")).settingsTitle()
-            Spacer()
+        HStack(spacing: 10) {
+            let global = hub.supportsProjects && hub.section.global
+            Text(global ? l("全局管理","Manage") : l("AI 团队", "AI Teams")).settingsTitle().fixedSize()
+            if hub.supportsProjects && !global {
+                Text("/").font(.title2.weight(.light)).foregroundStyle(.tertiary)
+                TeamProjectPicker(hub:hub, chinese:chinese)
+            }
+            Spacer(minLength: 2)
             StatusLine(title: connection, active: hub.online)
             if hub.enabled {
                 Button { hub.reconnect() } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(SettingsAction(kind: .icon))
                     .accessibilityLabel(l("刷新", "Refresh")).help(l("刷新", "Refresh"))
-                Button { hub.composing = true } label: {
-                    Label(l("新建任务", "New task"), systemImage: "plus")
+                if hub.supportsProjects {
+                    Button { hub.section = global ? .overview : .library } label: {
+                        Label(global ? l("返回项目","Back") : l("全局管理","Manage"),
+                              systemImage:global ? "chevron.left" : "gearshape")
+                    }.fixedSize()
                 }
-                .buttonStyle(SettingsAction(kind: .primary)).disabled(!hub.online)
+                if !global {
+                    let needsTeam = hub.supportsProjects && hub.activeTeam == nil
+                    Button {
+                        if needsTeam { hub.panel = .team(nil) }
+                        else { hub.composing = true }
+                    } label: {
+                        Label(needsTeam ? l("添加团队","Add team") : l("新建任务", "New task"), systemImage: "plus")
+                    }
+                    .fixedSize().buttonStyle(SettingsAction(kind: .primary))
+                    .disabled(!hub.online || hub.project?.archived == true)
+                }
             }
         }
     }
 
     private var navigation: some View {
+        ViewThatFits(in: .horizontal) {
+            navigationRow(icons:true)
+            navigationRow(icons:false)
+        }
+    }
+
+    private func navigationRow(icons:Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(sections, id: \.page) { entry in
-                SidebarItem(title: entry.name, symbol: entry.symbol, selected: entry.page == hub.section,
-                            compact: false) {
-                    hub.section = entry.page
+                if icons {
+                    SidebarItem(title: entry.name, symbol: entry.symbol, selected: entry.page == hub.section,
+                                compact: false) { hub.section = entry.page }
+                    .fixedSize()
+                } else {
+                    Button { hub.section = entry.page } label: {
+                        Text(entry.name).lineLimit(1).padding(.horizontal,10).frame(height:34)
+                    }.buttonStyle(SettingsSelectionStyle(selected: entry.page == hub.section))
                 }
-                .fixedSize()
             }
             Spacer(minLength: 8)
-            if let info = hub.info {
+            if let info = hub.info, !hub.supportsProjects {
                 let detail = info.project + " · " + info.engineTitle(chinese: chinese)
                 Text(detail).lineLimit(1).truncationMode(.middle).settingsNote().help(detail)
             }
@@ -124,6 +185,9 @@ struct TeamView: View {
     }
 
     @ViewBuilder private var overview: some View {
+        if let project = hub.project {
+            TeamProjectOverview(hub:hub, project:project, chinese:chinese)
+        }
         SettingsSection(title: l("任务概览", "Task summary"), symbol: "list.bullet") {
             SettingsLink(title: l("执行中", "Active"), value: String(hub.running.count)) {
                 filter = .active
@@ -156,6 +220,7 @@ struct TeamView: View {
                     HStack(spacing: 12) {
                         Text(task.displayTitle).fontWeight(.medium).lineLimit(1)
                         Spacer(minLength: 0)
+                        if let team = task.teamName { Text(team).settingsNote().lineLimit(1) }
                         TeamTaskStatus(task: task, chinese: chinese)
                         Text(teamTimestamp(task.updatedAt, chinese: chinese))
                             .monospacedDigit().settingsNote()
@@ -170,6 +235,10 @@ struct TeamView: View {
 
     private var workflowNote: String? {
         guard let info = hub.info else { return nil }
+        if hub.supportsProjects && hub.activeTeam?.legacy != true {
+            return info.engine == "demo" || hub.activeTeam?.model == "offline"
+              ? l("当前使用离线联调模型。","Using an offline test model.") : nil
+        }
         if info.onDevice == true && info.workflow == "plan" {
             return l("使用 Mac 本机模型生成方案，不会修改项目。", "Plans run on this Mac. Project files stay unchanged.")
         }
@@ -192,6 +261,7 @@ struct TeamView: View {
     private func resetFilters() {
         search = ""
         filter = .all
+        hub.teamFilter = ""
     }
 
     private var completed: [TeamTask] { hub.items.filter { $0.status == "succeeded" } }
@@ -207,9 +277,11 @@ struct TeamView: View {
             case .completed: completed
             }
         }
+        let scoped = hub.teamFilter.isEmpty || hub.section == .approvals
+            ? candidates : candidates.filter { $0.teamId == hub.teamFilter }
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return candidates }
-        return candidates.filter {
+        guard !query.isEmpty else { return scoped }
+        return scoped.filter {
             $0.prompt.localizedCaseInsensitiveContains(query) || $0.id.localizedCaseInsensitiveContains(query)
                 || Self.statusTitle($0.status, chinese: chinese).localizedCaseInsensitiveContains(query)
         }
@@ -221,9 +293,9 @@ struct TeamView: View {
         let active = visible.first { $0.id == hub.selection } ?? visible.first
         let isEmpty = approvals ? hub.approvals.isEmpty : hub.items.isEmpty && hub.next == nil
         if isEmpty {
-            SettingsSection(title: approvals ? l("版本审批", "Release review") : l("全部任务", "All tasks"),
+            SettingsSection(title: approvals ? l("待审批操作", "Approvals") : l("全部任务", "All tasks"),
                             symbol: approvals ? "checkmark.seal" : "list.bullet") {
-                Text(approvals ? l("暂无待审批版本。", "No releases awaiting approval.") : noTasks)
+                Text(approvals ? l("暂无待审批操作。", "No pending approvals.") : noTasks)
                     .settingsNote()
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -233,7 +305,7 @@ struct TeamView: View {
                     HStack(spacing: 8) {
                         searchField
                         if !approvals {
-                            SettingsSelector(title: l("状态", "Status"), selection: $filter, choices: Filter.allCases) {
+                            SettingsSelector(title: l("状态", "Status"), selection: Binding(get:{filter},set:{filter=$0}), choices: Filter.allCases) {
                                 switch $0 {
                                 case .all: l("全部", "All")
                                 case .active: l("执行中", "Active")
@@ -241,6 +313,11 @@ struct TeamView: View {
                                 }
                             }
                             .fixedSize()
+                        }
+                    }
+                    if !approvals, let teams = hub.project?.teams, teams.count > 1 {
+                        SettingsSelector(title:l("团队","Team"),selection:$hub.teamFilter,choices:[""]+teams.map(\.id)) { id in
+                            teams.first { $0.id == id }?.name ?? l("全部团队","All teams")
                         }
                     }
                     ScrollView {
@@ -272,7 +349,7 @@ struct TeamView: View {
     private var searchField: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(l("搜索任务", "Search tasks"), text: $search)
+            TextField(l("搜索任务", "Search tasks"), text: $hub.taskSearch)
                 .textFieldStyle(.plain).focused($searching)
                 .help(l("在已加载的任务中搜索", "Search loaded tasks"))
             if !search.isEmpty {
@@ -290,6 +367,7 @@ struct TeamView: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(task.displayTitle).fontWeight(selected ? .semibold : .medium)
                     .lineLimit(2).multilineTextAlignment(.leading)
+                if let team = task.teamName { Text(team).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 HStack(spacing: 5) {
                     TeamTaskStatus(task: task, chinese: chinese)
                     Spacer(minLength: 0)
@@ -327,7 +405,7 @@ extension TeamTask {
         if awaiting || status == "needs_attention" { return .orange }
         if status == "succeeded" { return .green }
         if status == "failed" { return .red }
-        return finished ? .secondary : .blue
+        return finished ? .secondary : KMTheme.blue
     }
 }
 
@@ -352,15 +430,20 @@ struct TeamTaskComposer: View {
             HStack {
                 Text(l("新建任务", "New task")).font(.title2.weight(.semibold)).fixedSize()
                 Spacer()
-                if let info = hub.info {
+                if let project = hub.project {
+                    Text(project.name).lineLimit(1).truncationMode(.middle).settingsNote()
+                } else if let info = hub.info {
                     Text(info.project + " · " + info.engineTitle(chinese: chinese))
                         .lineLimit(1).truncationMode(.middle).settingsNote()
                 }
             }
-            if hub.info?.workflow == "rehearsal" {
+            if hub.supportsProjects {
+                ProjectTaskScope(hub:hub,chinese:chinese)
+            }
+            if hub.info?.workflow == "rehearsal" && (!hub.supportsProjects || hub.activeTeam?.legacy == true) {
                 Text(l("本次只演练示例版本页，不会修改实际项目。", "This rehearses the example version page only."))
                     .settingsNote()
-            } else if hub.info?.workflow == "coding" {
+            } else if hub.info?.workflow == "coding" && (!hub.supportsProjects || hub.activeTeam?.legacy == true) {
                 Text(l("将调用编码工具并在独立分支提交改动，可能产生模型费用。",
                        "Coding tools will commit to a separate branch. Model fees may apply.")).settingsNote()
             }
@@ -384,12 +467,18 @@ struct TeamTaskComposer: View {
                     .foregroundStyle(hub.draft.count > 8000 ? Color.red : .secondary)
                 Spacer()
                 if hub.sending { ProgressView().controlSize(.small) }
-                Button(l("取消", "Cancel")) { hub.composing = false }
+                Button(l("取消", "Cancel")) { hub.taskAssets = []; hub.composing = false }
                     .keyboardShortcut(.cancelAction).disabled(hub.sending)
                 Button(l("提交任务", "Submit")) {
+                    let pid = hub.workspace.projectID
+                    let tid = hub.workspace.teamID
+                    let text = hub.draft
+                    let assets = hub.taskAssets
                     Task {
                         do {
-                            _ = try await hub.submit(hub.draft)
+                            guard pid == hub.workspace.projectID && tid == hub.workspace.teamID else { return }
+                            _ = try await hub.submit(text, assets: assets)
+                            guard pid == hub.workspace.projectID && tid == hub.workspace.teamID else { return }
                             hub.draft = ""
                             hub.composing = false
                             onSubmitted()
@@ -398,10 +487,12 @@ struct TeamTaskComposer: View {
                 }
                 .buttonStyle(SettingsAction(kind: .primary))
                 .disabled(!hub.online || hub.sending || hub.draft.count > 8000
+                            || (hub.supportsProjects && (hub.activeTeam == nil || hub.project?.archived == true))
+                            || hub.taskAssets.contains { $0.candidate?.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty == true }
                             || hub.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .frame(width: 460).padding(24)
+        .frame(width: hub.supportsProjects ? 540 : 460).padding(24)
         .settingsControls().interactiveDismissDisabled(hub.sending)
         .onAppear { editing = true }
     }

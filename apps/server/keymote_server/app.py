@@ -13,7 +13,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Settings
+from .project_routes import management
+from .registry import Registry
 from .store import TERMINAL, Conflict, Store, encode
+from .task_policy import allowed, mac_view
+from .task_routes import execution_routes
 from .worker import Worker, demo_plan
 
 
@@ -60,10 +64,11 @@ def create_app(config: Settings | None = None, planner=None):
         config.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with (config.root / "server.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            store = Store(config.root / "tasks.sqlite3")
+            store = Store(config.root / "tasks.sqlite3", config.project, config.workflow)
             app.state.store = store
+            app.state.registry = Registry(store, config)
             store.recover()
-            worker = Worker(store, config, planner or demo_plan)
+            worker = Worker(store, config, planner or demo_plan, app.state.registry)
             app.state.worker = worker
             runners = [asyncio.create_task(worker.run()), asyncio.create_task(worker.expirations())]
             app.state.runners = runners
@@ -95,6 +100,8 @@ def create_app(config: Settings | None = None, planner=None):
 
     @app.exception_handler(sqlite3.Error)
     async def unavailable(request, exc):
+        if isinstance(exc, sqlite3.IntegrityError):
+            return JSONResponse({"detail": "Duplicate or invalid reference"}, status_code=409)
         full = getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
         return JSONResponse({"detail": "Storage unavailable"}, status_code=507 if full else 503)
 
@@ -103,8 +110,14 @@ def create_app(config: Settings | None = None, planner=None):
             raise HTTPException(503, "Worker unavailable")
 
     def identity(request: Request):
-        if request.method == "POST":
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
             check_worker()
+        if (
+            request.url.path.startswith("/v1/")
+            and request.url.path != "/v1/info"
+            and not app.state.store.legacy(config.project)
+        ):
+            raise HTTPException(403, "Legacy project unavailable")
         authorization = request.headers.get("authorization", "").encode()
         if compare_digest(authorization, f"Bearer {config.token}".encode()):
             return "mac"
@@ -122,6 +135,8 @@ def create_app(config: Settings | None = None, planner=None):
     def mac_only(request: Request):
         if identity(request) != "mac":
             raise HTTPException(403, "Mac only")
+
+    management(app, mac_only)
 
     if config.diagnostics:
         from .crew import register_diagnostics
@@ -148,9 +163,16 @@ def create_app(config: Settings | None = None, planner=None):
                 item["validationPassed"] = task["validation"]["exitCode"] == 0
         return item
 
+    execution_routes(app, identity, visible)
+
     def require_task(task_id):
         task = app.state.store.get(task_id)
-        if not task or task["project"] != config.project:
+        if (
+            not task
+            or not task.get("legacy")
+            or task["project"] != config.project
+            or not app.state.store.legacy(config.project)
+        ):
             raise HTTPException(404, "Unknown task")
         return task
 
@@ -169,6 +191,8 @@ def create_app(config: Settings | None = None, planner=None):
         identity(request)
         return {
             "version": 1,
+            "serverId": app.state.store.server_id,
+            "capabilities": ["projects.v2"],
             "project": config.project,
             "engine": config.engine,
             "offline": config.workflow != "coding"
@@ -283,6 +307,22 @@ def create_app(config: Settings | None = None, planner=None):
     async def tool_result(request: Request, task_id: str, body: ToolResult):
         mac_only(request)
         task = require_task(task_id)
+        return record_tool(task, body)
+
+    @app.post("/v2/projects/{pid}/tasks/{task_id}/tool-results")
+    async def project_tool(request: Request, pid: str, task_id: str, body: ToolResult):
+        mac_only(request)
+        task = app.state.store.get(task_id)
+        if (
+            not task
+            or task["projectId"] != pid
+            or not allowed(app.state.registry, task, running=True)
+        ):
+            raise HTTPException(404, "Unknown task")
+        return mac_view(app.state.registry, record_tool(task, body))
+
+    def record_tool(task, body):
+        task_id = task["id"]
         call = task.get("tool")
         if (
             not call
@@ -330,6 +370,8 @@ def create_app(config: Settings | None = None, planner=None):
         async def stream():
             cursor = start
             while True:
+                if not store.legacy(config.project):
+                    return
                 signal = store.changed
                 page = store.events(config.project, task_id, cursor)
                 if page:

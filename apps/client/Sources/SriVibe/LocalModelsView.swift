@@ -1,0 +1,140 @@
+import SwiftUI
+import KeymoteASR
+import SriVibeCore
+
+struct LocalModelsView: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var manager = LocalModelManager.shared
+    @State private var deletion: ASRModel?
+    @State private var selection = Set<ASRModel>()
+    @State private var testing = false
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+    private var current: ASRModel? {
+        let config = model.configuration.recognition
+        return config.local ? config.model : nil
+    }
+
+    var body: some View {
+        SettingsSection(title:l("本地语音模型","Local speech models"),symbol:"waveform") {
+            HStack {
+                let size = manager.installed.reduce(Int64(0)) { $0 + $1.size }
+                Text("\(manager.installed.count) / 4  ·  " + ByteCountFormatter.string(fromByteCount:size,countStyle:.file))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(l("打开目录","Show folder")) {
+                    do {
+                        let url = ModelStore.shared.root
+                        try FileManager.default.createDirectory(at:url,withIntermediateDirectories:true)
+                        NSWorkspace.shared.open(url)
+                    } catch { manager.error = error.localizedDescription }
+                }
+                Button(l("对比测试","Compare")) {
+                    selection = manager.installed
+                    testing = true
+                }.disabled(manager.installed.isEmpty)
+            }
+            Text(l("模型按需下载，试用不会切换日常识别服务。选择「使用」后录音留在本机，AI 整理仍会向文本服务发送内容。",
+                   "Download models on demand. Testing leaves your provider unchanged. Use keeps audio local. AI polishing still sends text.")).settingsNote()
+            ForEach(ASRModel.allCases) { item in
+                Divider()
+                row(item)
+            }
+            if let error = manager.error {
+                Text(error).foregroundStyle(.red).textSelection(.enabled)
+            }
+        }
+        .sheet(isPresented:$testing) {
+            ModelTestView(model:model,selection:selection)
+        }
+        .alert(l("移除本地模型？","Remove local model?"), isPresented: Binding(
+            get:{ deletion != nil },set:{ if !$0 { deletion = nil } }), presenting: deletion) { item in
+            Button(l("移除","Remove"),role:.destructive) { manager.remove(item) }
+            Button(l("取消","Cancel"),role:.cancel) {}
+        } message: { Text($0.title) }
+    }
+
+    private func note(_ item: ASRModel) -> String {
+        switch item {
+        case .q5: l("推荐 · 高精度 · 多语言","Recommended · Accuracy · Multilingual")
+        case .q4: l("均衡 · 多语言","Balanced · Multilingual")
+        case .sense: l("极速 · 中英粤日韩","Fast · ZH / EN / YUE / JA / KO")
+        case .tiny: l("轻量 · 中文简体输出","Compact · Chinese, simplified output")
+        }
+    }
+
+    private func row(_ item: ASRModel) -> some View {
+        let installed = manager.installed.contains(item)
+        let available = RuntimeManager.available(item)
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Text(item.title).font(.headline)
+                if current == item && installed {
+                    Label(model.localDevice ?? l("已选用","Selected"),systemImage:"checkmark.circle.fill")
+                        .foregroundStyle(.green).lineLimit(1)
+                }
+                Spacer()
+                Text(ByteCountFormatter.string(fromByteCount:item.size,countStyle:.file)).monospacedDigit()
+            }
+            Text(note(item) + (item.supportsMetal ? " · Metal / CPU" : " · CPU")).settingsNote()
+            if !available {
+                Text(l("本地引擎需要 Apple Silicon 版完整应用。","Requires the packaged Apple Silicon app.")).foregroundStyle(.orange)
+            } else if manager.active == item {
+                HStack {
+                    if manager.verifying {
+                        ProgressView().controlSize(.small)
+                        Text(l("正在校验…","Verifying…"))
+                    } else {
+                        ProgressView(value:manager.progress)
+                        Text(manager.progress.formatted(.percent)).monospacedDigit()
+                        Button(manager.paused ? l("继续","Resume") : l("暂停","Pause")) { manager.togglePause() }
+                    }
+                    Button(l("取消","Cancel")) { manager.cancel() }
+                }
+            } else {
+                HStack {
+                    if installed {
+                        Button(l("试用","Test")) { selection = [item]; testing = true }
+                        if current != item {
+                            Button(l("使用","Use")) { model.useLocalModel(item) }
+                        }
+                    } else {
+                        Button(l("下载","Download")) { manager.install(item,app:model) }
+                            .disabled(manager.active != nil)
+                    }
+                    Spacer()
+                    Menu(l("管理","Manage")) {
+                        Button(l("导入…","Import…")) { importModel(item) }
+                        if installed {
+                            Button(l("重新下载","Reinstall")) { manager.install(item,app:model) }
+                            Button(l("移除","Remove"),role:.destructive) { deletion = item }
+                                .disabled(current == item)
+                        }
+                        Link(l("模型来源","Source"),destination: source(item))
+                    }.fixedSize().disabled(manager.active != nil)
+                }
+            }
+        }.padding(.vertical,4)
+    }
+
+    private func source(_ item: ASRModel) -> URL {
+        if item == .tiny { return URL(string:"https://github.com/dkaraush/tinyasr")! }
+        return item.files[0].url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    private func importModel(_ item: ASRModel) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = item.files.count == 1
+        panel.message = item.files.map(\.name).joined(separator:" + ")
+        if panel.runModal() == .OK, let url = panel.url { manager.install(item,source:url,app:model) }
+    }
+}
+
+extension AppModel {
+    func useLocalModel(_ item: ASRModel) {
+        var options = configuration.recognition
+        options.model = item
+        options.local = true
+        setRecognition(options)
+    }
+}

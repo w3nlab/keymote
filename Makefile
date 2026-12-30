@@ -1,6 +1,7 @@
 .PHONY: client build-client test test-client
 
 client:
+	./apps/client/scripts/build-asr.sh "$(CURDIR)/apps/client/.build/asr"
 	swift run --package-path apps/client Keymote
 
 build-client:
@@ -86,3 +87,29 @@ smoke-cross:
 
 smoke-reverse:
 	apps/server/.venv/bin/python apps/server/scripts/smoke.py --reverse
+
+.PHONY: smoke-multiproject smoke-asset-policy smoke-migration smoke-project-telegram smoke-project-crew
+
+smoke-multiproject:
+	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py
+
+smoke-project-telegram:
+	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py --telegram
+
+smoke-project-crew:
+	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py --crew
+
+smoke-asset-policy:
+	cd apps/server && .venv/bin/python -m pytest -q tests/test_projects.py
+
+smoke-migration:
+	cd apps/server && .venv/bin/python -m pytest -q tests/test_projects.py -k migration
+
+.PHONY: preview-projects smoke-project-preview build-project-client
+
+preview-projects smoke-project-preview:
+	swift build --package-path apps/client --product Keymote
+	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py --preview --crew $(if $(filter smoke-project-preview,$@),--check)
+
+build-project-client:
+	KEYMOTE_BUILD_P6=1 KEYMOTE_SIGNING_IDENTITY=- apps/client/scripts/build-app.sh

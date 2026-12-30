@@ -138,6 +138,7 @@ struct CloudTextProcessor: VoiceTextProcessor {
 
 struct VoiceTranscript: Sendable {
     let text: String
+    var runtime: String? = nil
     var audio: Data? = nil
 }
 

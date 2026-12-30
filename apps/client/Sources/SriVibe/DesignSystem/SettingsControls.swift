@@ -5,9 +5,9 @@ struct SettingsPage<Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 28, content: content)
+            VStack(alignment: .leading, spacing: KMTheme.pageGap, content: content)
                 .settingsColumn()
-                .padding(.vertical, 38)
+                .padding(.vertical, KMTheme.inset)
         }
         .settingsControls()
     }
@@ -16,8 +16,8 @@ struct SettingsPage<Content: View>: View {
 extension View {
     // Keep pinned headers and split views aligned with scrolling settings pages.
     func settingsColumn() -> some View {
-        frame(maxWidth: 760, alignment: .leading)
-            .padding(.horizontal, 44)
+        frame(maxWidth: KMTheme.column, alignment: .leading)
+            .padding(.horizontal, KMTheme.inset)
             .frame(maxWidth: .infinity)
     }
 
@@ -26,29 +26,30 @@ extension View {
             .buttonStyle(SettingsAction())
             .toggleStyle(.switch)
             .controlSize(.small)
-            .tint(.blue)
+            .tint(KMTheme.blue)
+            .background(KMTheme.canvas)
     }
 
     func fieldBorder(focused: Bool = false) -> some View {
         overlay {
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder(focused ? Color.blue : Color.primary.opacity(0.16))
+            Rectangle()
+                .strokeBorder(focused ? KMTheme.blue : KMTheme.outline, lineWidth: focused ? 2 : 1)
                 .allowsHitTesting(false)
         }
     }
 
     func settingsTitle() -> some View {
-        font(.system(size: 24, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        font(KMTheme.title).textCase(.uppercase).foregroundStyle(KMTheme.ink).accessibilityAddTraits(.isHeader)
     }
 
     func settingsNote() -> some View {
-        font(.system(size: 12)).foregroundStyle(.secondary)
+        font(KMTheme.note).foregroundStyle(KMTheme.body)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     func notice() -> some View {
         padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
+            .background(KMTheme.card)
     }
 }
 
@@ -58,16 +59,14 @@ struct SettingsSection<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: symbol).frame(width: 16)
                     Text(title)
                 }
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-                .accessibilityAddTraits(.isHeader)
-                Divider()
+                .sectionHeading()
+                KMTheme.line.frame(height: 1)
             }
             content()
         }
@@ -80,9 +79,9 @@ struct SettingsRow<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.system(size: 13, weight: .medium))
+                Text(title).font(KMTheme.control)
                 if let detail { Text(detail).settingsNote() }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -108,21 +107,25 @@ struct SettingsAction: ButtonStyle {
     enum Kind { case primary, secondary, text, icon, row }
     var kind: Kind = .secondary
     @Environment(\.isEnabled) private var enabled
-    @Environment(\.colorScheme) private var theme
     @State private var hover = false
 
     func makeBody(configuration: Configuration) -> some View {
         let primary = kind == .primary
-        let ink: Color = theme == .dark ? .white : .black
+        let destructive = configuration.role == .destructive
+        let fill = primary ? KMTheme.ink : hover && enabled ? KMTheme.raised : Color.clear
         return configuration.label
-            .font(.system(size: 13, weight: primary ? .medium : .regular))
-            .foregroundStyle(configuration.role == .destructive ? Color.red :
-                                primary ? (theme == .dark ? Color.black : .white) :
-                                kind == .text ? Color.blue : Color.primary)
-            .padding(.horizontal, kind == .row ? 0 : kind == .icon ? 7 : 12)
-            .frame(minHeight: 29)
-            .background(primary ? ink : ink.opacity(hover && enabled ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 7))
-            .overlay { if kind == .secondary { RoundedRectangle(cornerRadius: 7).strokeBorder(ink.opacity(0.15)) } }
+            .font(KMTheme.control)
+            .foregroundStyle(destructive ? KMTheme.danger : primary ? KMTheme.canvas : KMTheme.ink)
+            .underline(kind == .text && hover && enabled)
+            .padding(.horizontal, kind == .row ? 0 : kind == .icon ? 8 : 12)
+            .frame(minHeight: KMTheme.controlHeight)
+            .background(fill)
+            .overlay {
+                if kind == .secondary {
+                    Rectangle().strokeBorder(hover && enabled ? KMTheme.ink : KMTheme.outline)
+                        .allowsHitTesting(false)
+                }
+            }
             .contentShape(Rectangle())
             .opacity(!enabled ? 0.38 : configuration.isPressed ? 0.6 : primary && hover ? 0.85 : 1)
             .onHover { hover = $0 }
@@ -141,12 +144,12 @@ struct SettingsSelector<Value: Hashable>: View {
 
     var body: some View {
         Button { highlighted = selection; showing = true } label: {
-            HStack(spacing: 15) {
+            HStack(spacing: 16) {
                 Text(verbatim: name(selection)).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium)).accessibilityHidden(true)
             }
-            .padding(.horizontal, 11).frame(height: 30)
-            .background(Color.primary.opacity(hovered || showing ? 0.05 : 0.001), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 12).frame(height: KMTheme.controlHeight)
+            .background(hovered || showing ? KMTheme.raised : KMTheme.rail)
             .fieldBorder(focused: showing)
             .contentShape(Rectangle())
         }
@@ -157,14 +160,14 @@ struct SettingsSelector<Value: Hashable>: View {
             VStack(spacing: 2) {
                 ForEach(choices, id: \.self) { value in
                     Button { choose(value) } label: {
-                        HStack(spacing: 15) {
+                        HStack(spacing: 16) {
                             Text(verbatim: name(value)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
                             Image(systemName: "checkmark").font(.caption.bold())
                                 .opacity(selection == value ? 1 : 0).accessibilityHidden(true)
                         }
                         .padding(.horizontal, 9).frame(height: 28)
-                        .background(Color.primary.opacity(highlighted == value ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 5))
+                        .background(highlighted == value ? KMTheme.raised : Color.clear)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).focusable().focusEffectDisabled()
@@ -173,7 +176,7 @@ struct SettingsSelector<Value: Hashable>: View {
                 }
             }
             .font(.system(size: 13))
-            .frame(minWidth: 132, maxWidth: 420).fixedSize().padding(6)
+            .frame(minWidth: 132, maxWidth: 420).fixedSize().padding(4).background(KMTheme.rail)
             .onExitCommand { showing = false }
             .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { key in
                 guard !choices.isEmpty else { return .ignored }
@@ -227,7 +230,7 @@ struct StatusLine: View {
     let color: Color
 
     init(title: String, active: Bool) {
-        self.init(title: title, color: active ? .green : .secondary)
+        self.init(title: title, color: active ? KMTheme.success : KMTheme.outline)
     }
 
     init(title: String, color: Color) {
