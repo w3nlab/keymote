@@ -76,6 +76,33 @@ private func chord(_ i: Int, rate: Int) -> Float {
     let mixed = try recording(rate: rate, count: Int(buffer.frameLength)) { samples[$0] + chord($0, rate: rate) }
     #expect(try await VoiceActivity.detect(quiet) == .speech)
     #expect(try await VoiceActivity.detect(mixed) == .speech)
+    #expect(try await VoiceActivity.verifiedLocalText("嗯。", audio: quiet) == "嗯。")
+    let lateSpeech = try recording(rate: rate, count: Int(buffer.frameLength) + rate) { i in
+        i < rate ? (i == rate / 10 ? 0.08 : 0) : samples[i - rate]
+    }
+    #expect(try await VoiceActivity.detect(lateSpeech) == .speech)
+    #expect(try await VoiceActivity.verifiedLocalText("嗯。OK，再试一下。", audio: lateSpeech) == "OK，再试一下。")
+    #expect(try await VoiceActivity.verifiedLocalText("嗯。", audio: lateSpeech) == "嗯。")
+}
+
+@Test func startupClickCannotSupplyAnUnspokenFiller() async throws {
+    for rate in [16000, 24000, 48000] {
+        let clip = try recording(rate: rate, count: rate / 3) { $0 == rate / 10 ? 0.1 : 0 }
+        #expect(try await VoiceActivity.detect(clip) == .uncertain)
+        for text in ["嗯", " 嗯。\n", "嗯，嗯。", "。"] {
+            #expect(try await VoiceActivity.verifiedLocalText(text, audio: clip) == nil)
+        }
+        #expect(try await VoiceActivity.verifiedLocalText("嗯，开始", audio: clip) == "开始")
+        #expect(try await VoiceActivity.verifiedLocalText("嗯，开始", audio: clip, includesStart: false) == "嗯，开始")
+    }
+}
+
+@Test func startupCheckLeavesOtherShortAnswersQuotesAndInteriorWordsAlone() async throws {
+    let clip = try recording(rate: 24000, count: 7200) { $0 == 120 ? 0.05 : 0 }
+    for text in ["好。", "是", "OK", "嗯哼", "嗯这个字怎么写？", "“嗯。”", "他说了一声嗯。", "代码里写 `嗯`。"] {
+        #expect(try await VoiceActivity.verifiedLocalText(text, audio: clip) == text)
+    }
+    #expect(try await VoiceActivity.verifiedLocalText("嗯。", audio: Data()) == "嗯。")
 }
 
 @Test @MainActor func localBackgroundIsDiscardedBeforeGatewayOrRetry() async throws {
@@ -183,12 +210,18 @@ func compressOnlyStrictlyOverFiveSeconds(rate: Int) async throws {
     for second in 1...8 {
         for index in 0..<16000 { channel[index] = Float(second) / 10 }
         sink.append(buffer)
+        if second == 1 || second == 6 {
+            let clip = try #require(sink.previewAudio())
+            #expect(clip.includesStart)
+            #expect(clip.wav.count == 44 + second * 32000)
+        }
     }
     let draft = try #require(sink.previewAudio())
-    #expect(draft.count == 44 + 6 * 32000)
+    #expect(!draft.includesStart)
+    #expect(draft.wav.count == 44 + 6 * 32000)
     #expect(sink.previewAudio() == nil)
     let final = try sink.close()
     #expect(final.count == 44 + 8 * 32000)
-    #expect(draft.dropFirst(44) == final.suffix(6 * 32000))
+    #expect(draft.wav.dropFirst(44) == final.suffix(6 * 32000))
     #expect(sink.previewAudio() == nil)
 }

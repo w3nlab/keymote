@@ -156,13 +156,15 @@ struct ModelTestView: View {
             }
             do {
                 let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
+                let beforeInput = model.voiceOptions.preferences.pausesPlayback ? SystemPlayback.OutputSnapshot() : nil
                 let r = try AVAudioRecorder(url:url,settings:[
                     AVFormatIDKey:kAudioFormatLinearPCM, AVSampleRateKey:16000,
                     AVNumberOfChannelsKey:1, AVLinearPCMBitDepthKey:16
                 ])
                 guard r.record() else { r.deleteRecording(); throw ASRError.audio }
-                if model.voiceOptions.preferences.pausesPlayback {
-                    playback = RecordingPlayback.Lease()
+                if let beforeInput {
+                    playback = RecordingPlayback.Lease(beforeInput: beforeInput)
+                    playback?.inputReady()
                 }
                 recorder = r
                 recording = true

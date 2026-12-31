@@ -9,18 +9,37 @@ struct VoiceEngineKey: Equatable, Sendable {
     let input: AudioDeviceID
     let output: AudioDeviceID
     let sampleRate: Double
+    let bluetoothInput: Bool
 
-    static func current(_ options: AdvancedVoice, enhanced: Bool) -> Self {
+    init(microphone: String, processing: Bool, duck: Bool, input: AudioDeviceID,
+         output: AudioDeviceID, sampleRate: Double, inputTransport: UInt32? = nil) {
+        self.microphone = microphone
+        self.input = input
+        self.output = output
+        self.sampleRate = sampleRate
+        self.duck = duck
+        bluetoothInput = inputTransport == kAudioDeviceTransportTypeBluetooth ||
+            inputTransport == kAudioDeviceTransportTypeBluetoothLE
+        // Voice Processing creates a duplex aggregate device. On a Bluetooth
+        // microphone this can renegotiate the headset mode during Fn warmup.
+        self.processing = processing && !bluetoothInput
+    }
+
+    static func current(_ options: AdvancedVoice, enhanced: Bool? = nil) -> Self {
         let system = AudioObjectID(kAudioObjectSystemObject)
         let preferred = options.microphone.isEmpty ? nil : VoiceAudio.inputs.first { $0.id == options.microphone }
         let input = preferred?.device ?? VoiceAudio.read(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
         let output = VoiceAudio.read(system, kAudioHardwarePropertyDefaultOutputDevice, AudioDeviceID(0))
         let rate = input.flatMap { VoiceAudio.read($0, kAudioDevicePropertyNominalSampleRate, 0.0) }
-        return Self(microphone: preferred?.id ?? "", processing: enhanced, duck: options.ducksOutput,
-                    input: input ?? 0, output: output ?? 0, sampleRate: rate ?? 0)
+        let transport = input.flatMap { VoiceAudio.read($0, kAudioDevicePropertyTransportType, UInt32(0)) }
+        return Self(microphone: preferred?.id ?? "", processing: enhanced ?? options.usesLocalVoiceProcessing,
+                    duck: options.ducksOutput, input: input ?? 0, output: output ?? 0, sampleRate: rate ?? 0,
+                    inputTransport: transport)
     }
 
-    var reusable: Bool { !processing && input != 0 && output != 0 && sampleRate > 0 }
+    // A stopped Bluetooth device can change profiles without changing its
+    // device ID or nominal rate. Its previous tap may never deliver frames.
+    var reusable: Bool { !processing && !bluetoothInput && input != 0 && output != 0 && sampleRate > 0 }
 }
 
 // Serializes cold configuration with Fn-down. The main actor only enqueues
@@ -71,19 +90,19 @@ final class VoiceEngine: @unchecked Sendable {
     let fallback: Bool
     let processingMS: Int
 
-    init(options: AdvancedVoice, enhanced: Bool) throws {
+    init(route: VoiceEngineKey) throws {
         let input = engine.inputNode
         let began = ContinuousClock.now
-        if enhanced {
+        if route.processing {
             try input.setVoiceProcessingEnabled(true)
             guard input.isVoiceProcessingEnabled else { throw VoiceTranscriptionError.noInput }
             input.isVoiceProcessingBypassed = false
             input.isVoiceProcessingAGCEnabled = true
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(
-                enableAdvancedDucking: false, duckingLevel: options.ducksOutput ? .mid : .min)
+                enableAdvancedDucking: false, duckingLevel: route.duck ? .mid : .min)
         }
         processingMS = Int((ContinuousClock.now - began) / .milliseconds(1))
-        fallback = !VoiceAudio.select(options.microphone, input: input)
-        if enhanced && fallback { throw VoiceTranscriptionError.noInput }
+        fallback = !VoiceAudio.select(route.microphone, input: input)
+        if route.processing && fallback { throw VoiceTranscriptionError.noInput }
     }
 }

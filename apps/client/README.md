@@ -77,13 +77,25 @@ Enable smart voice input in **Voice**. Allow microphone, input monitoring and ac
 
 Model preloading leaves audio hardware idle. Each recording installs a fresh input tap
 and buffer. Stopping removes the tap, stops the engine and disables voice processing.
-Only a standard engine with a matching audio route can be reused.
+Only a standard engine with a matching, non-Bluetooth input route can be reused.
+Each Bluetooth recording creates a fresh engine. The listening indicator waits for the
+first microphone buffer, including silence. A stream that starts without delivering
+audio within 1.2 seconds goes through the existing device retry process.
 
 **Pause playback while recording** is on by default for voice input and model test recordings.
-Keymote checks active audio processes and tries explicit player menu actions using Accessibility,
-then the system Now Playing transport when macOS permits it. If a source cannot be paused,
-Keymote tries to temporarily mute the default output device. Such sources continue advancing.
-Stopping or cancelling releases the pause before transcription. Microphone level tests do not
+Keymote pauses the system Now Playing session when macOS permits it, including browser audio
+rendered by helper processes. If macOS withholds the player ID, Keymote can still send
+explicit Pause and Play commands when a single supported Chromium browser owns every
+active audio output. An idle browser can briefly retain an audio stream after pausing,
+so this fallback cannot always distinguish a recent manual pause from active playback.
+Keymote checks for a different player or output before resuming. Before microphone
+preparation it remembers the active output process IDs for up to two seconds. This
+allows browser playback to be paused after shortcut confirmation even if Bluetooth
+temporarily hides the audio stream. An empty result is checked again after 240 ms,
+at input readiness and 400 ms later, only while recording and until an action succeeds.
+For other sources Keymote tries explicit player menu actions, then temporary default
+output mute. Muted streams continue advancing.
+Stopping or cancelling schedules playback to resume after 350 ms so Bluetooth audio can settle. A new recording during that interval keeps playback paused. Microphone level tests do not
 pause media. Turn off playback pausing in audio settings to use optional volume reduction instead.
 
 Pressing Fn prepares the device without starting a recording. For dictation, releasing Fn confirms the shortcut. Once the secure
@@ -206,10 +218,19 @@ seconds. Suggestions require review. No terminal observation or sync is used.
 
 **Local noise suppression and voice detection** is on by default under Voice → Input, learning and statistics.
 Apple Voice Processing handles echo cancellation, noise suppression and automatic gain during capture.
+For Bluetooth and Bluetooth LE microphones, Keymote uses standard input from the start of
+shortcut preparation to avoid extra headset mode changes. This keeps the selected microphone
+and local speech detection. Using Bluetooth headphones for playback alone does not change
+processing on a built-in or USB microphone.
 Unsupported setups fall back to standard capture. The level test reports which path was used.
 Before upload, Sound Analysis checks the recording locally for speech and whispers. Background-only
 detections skip the cloud request. Short recordings under 0.5 seconds, uncertain results and unavailable
-classifiers pass through. This is not speaker separation. Music with vocals or nearby conversations may
+classifiers pass through the initial check. In local recognition, both live preview and final
+dictation also check isolated “嗯” sounds and punctuation-only results for stronger speech evidence.
+For a separate “嗯。” before a sentence, the check covers only the opening half second.
+It never trims the recording. A spoken reply can still appear, and a silent result produces
+no insertion. Disabling local voice detection disables this extra check.
+Music with vocals or nearby conversations may
 still be transcribed. Saved audio uses the same signal as the upload.
 
 **Input, learning and statistics** includes microphone selection, an offline

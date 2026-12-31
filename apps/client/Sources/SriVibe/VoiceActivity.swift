@@ -6,12 +6,19 @@ import SoundAnalysis
 enum VoiceActivity {
     enum Decision: Equatable { case speech, background, uncertain }
 
+    private enum Check {
+        case recording, isolatedSound, opening
+    }
+
     private final class Observer: NSObject, SNResultsObserving {
+        private let check: Check
         private let lock = NSLock()
         private var voice = false
         private var uncertain = false
         private var windows = 0
         private var completed = false
+
+        init(_ check: Check) { self.check = check }
 
         func request(_ request: SNRequest, didProduce result: SNResult) {
             lock.withLock {
@@ -21,8 +28,10 @@ enum VoiceActivity {
                 else { uncertain = true; return }
                 windows += 1
                 let score = max(speech.confidence, whisper.confidence)
-                if score >= 0.32 { voice = true }
-                else if score >= 0.25 { uncertain = true }
+                // A click or quiet noise can clear the ordinary speech threshold.
+                // Require stronger evidence only for an ambiguous ASR result.
+                if score >= (check == .recording ? 0.32 : 0.5) { voice = true }
+                else if check == .recording && score >= 0.25 { uncertain = true }
             }
         }
 
@@ -98,15 +107,41 @@ enum VoiceActivity {
         return result
     }
 
+    // Qwen can decode silence and the start cue as “嗯。”. Verify the sound
+    // behind this specific hypothesis without cutting any microphone samples.
+    static func verifiedLocalText(_ text: String, audio: Data, includesStart: Bool = true) async throws -> String? {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return nil }
+        let remainder: Substring
+        if let prefix = line.prefixMatch(of: /(?:嗯+(?:[，,、。.!！?？…\s]+|$))+/) {
+            remainder = line[prefix.range.upperBound...]
+        } else if line.allSatisfy({ "。.…，,、！!？?".contains($0) }) {
+            remainder = ""
+        } else {
+            return text
+        }
+        // Later rolling preview windows can start in the middle of a sentence.
+        guard remainder.isEmpty || includesStart else { return text }
+        let check: Check = remainder.isEmpty ? .isolatedSound : .opening
+        guard try await detect(audio, check: check) == .background else { return text }
+        return remainder.isEmpty ? nil : String(remainder)
+    }
+
     // Runs off the main actor. The microphone tap only captures audio.
     static func detect(_ wav: Data) async throws -> Decision {
+        try await detect(wav, check: .recording)
+    }
+
+    private static func detect(_ wav: Data, check: Check) async throws -> Decision {
         try Task.checkCancellation()
-        let frames = (wav.count - 44) / 2
-        guard let rate = captureRate(wav), frames >= rate / 2,
+        let available = (wav.count - 44) / 2
+        guard let rate = captureRate(wav), check != .recording || available >= rate / 2,
               let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)
         else { return .uncertain }
 
-        let observer = Observer()
+        // Speech later in the recording cannot validate a spurious leading word.
+        let frames = check == .opening ? min(available, rate / 2) : available
+        let observer = Observer(check)
         let analyzer = SNAudioStreamAnalyzer(format: format)
         do {
             let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
@@ -124,7 +159,7 @@ enum VoiceActivity {
             if observer.decision == .speech { return .speech }
             guard ContinuousClock.now < deadline else { return .uncertain }
             let count = min(rate * 2, frames - position)
-            let extra = position + count == frames ? rate / 4 : 0
+            let extra = position + count == frames ? rate / 4 + max(0, rate / 2 - frames) : 0
             guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count + extra)),
                   let samples = buffer.floatChannelData?[0] else { return .uncertain }
             buffer.frameLength = AVAudioFrameCount(count + extra)
@@ -132,6 +167,16 @@ enum VoiceActivity {
                 for i in 0..<count {
                     let value = bytes.loadUnaligned(fromByteOffset: 44 + 2 * (position + i), as: Int16.self)
                     samples[i] = Float(Int16(littleEndian: value)) / 32768
+                }
+            }
+            if check != .recording {
+                // Give a quietly spoken reply a chance to pass the stricter check.
+                // Gain applies only to this temporary analysis buffer.
+                var peak: Float = 0
+                for i in 0..<count { peak = max(peak, abs(samples[i])) }
+                if peak > 0 && peak < 0.1 {
+                    let gain = min(40, 0.1 / peak)
+                    for i in 0..<count { samples[i] *= gain }
                 }
             }
             if extra > 0 { samples.advanced(by: count).update(repeating: 0, count: extra) }

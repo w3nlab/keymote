@@ -25,6 +25,7 @@ final class AudioCaptureSink: @unchecked Sendable {
     private var failure: Error?
     private var hasSound = false
     private var firstBuffer: ContinuousClock.Instant?
+    private var tapHasFrames = false
     var firstBufferTime: ContinuousClock.Instant? { lock.withLock { firstBuffer } }
     private var recent = 0.0
     var level: Double { lock.withLock { recent } }
@@ -47,12 +48,31 @@ final class AudioCaptureSink: @unchecked Sendable {
         return try lock.withLock {
             guard !closed else { throw CancellationError() }
             tapID = UUID()
+            tapHasFrames = false
             channels = format.channelCount
             sourceRate = format.sampleRate
             position = 0
             routeChanged = nil
             if failure as? VoiceTranscriptionError == .deviceChanged { failure = nil }
             return tapID
+        }
+    }
+
+    // Bluetooth can report a running engine before its input stream is live.
+    // Accept silence, but never use a buffer from a previously attached tap.
+    func waitForFrames(timeout: Duration = .milliseconds(1200), isRunning: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            try Task.checkCancellation()
+            guard isRunning() else { throw VoiceTranscriptionError.deviceChanged }
+            let ready = try lock.withLock {
+                guard !closed else { throw CancellationError() }
+                if let failure { throw failure }
+                return tapHasFrames
+            }
+            if ready { return }
+            guard ContinuousClock.now < deadline else { throw VoiceTranscriptionError.noInput }
+            try await Task.sleep(for: .milliseconds(10))
         }
     }
 
@@ -80,6 +100,7 @@ final class AudioCaptureSink: @unchecked Sendable {
             position = max(0, start + Double(count) * step - Double(frames))
             guard count > 0 else { return }
             if firstBuffer == nil { firstBuffer = .now }
+            tapHasFrames = true
             guard pcm.count + count*2 < 128*1024*1024 else { failure = CloudModelError.http(413); return }
             var sum = 0.0
             let offset = pcm.count
@@ -111,15 +132,16 @@ final class AudioCaptureSink: @unchecked Sendable {
     private var lastSound = 0
     private var lastPreview = 0
 
-    func previewAudio() -> Data? {
-        let samples: Data? = lock.withLock {
+    func previewAudio() -> (wav: Data, includesStart: Bool)? {
+        let samples: (Data, Bool)? = lock.withLock {
             guard !closed, failure == nil, lastSound > lastPreview,
                   pcm.count - lastPreview >= Int(rate) / 2 else { return nil }
             lastPreview = pcm.count
             // Six seconds of mono signed 16-bit PCM, independent of the final recording.
-            return pcm.subdata(in: max(0, pcm.count - Int(rate) * 12)..<pcm.count)
+            let start = max(0, pcm.count - Int(rate) * 12)
+            return (pcm.subdata(in: start..<pcm.count), start == 0)
         }
-        return samples.map(wav)
+        return samples.map { (wav($0.0), $0.1) }
     }
 
     func close(keepValidAudio: Bool = false) throws -> Data {
@@ -164,23 +186,20 @@ fileprivate final class PreparedInput: @unchecked Sendable {
 
     var timing: String {
         let processing = lease.hardware.processingMS
-        return "engine \(reused ? "reused" : "new") setup \(setupMS) ms checkout \(checkoutMS) ms initialVP \(processing) ms prepare \(prepareMS) ms start \(startMS) ms"
+        let transport = route.bluetoothInput ? "bluetooth" : "other"
+        return "engine \(reused ? "reused" : "new") setup \(setupMS) ms checkout \(checkoutMS) ms initialVP \(processing) ms prepare \(prepareMS) ms start \(startMS) ms input \(transport)"
     }
 
-    init(options: AdvancedVoice, enhanced: Bool, fresh: Bool = false, continuing: AudioCaptureSink? = nil) throws {
+    init(route: VoiceEngineKey, fresh: Bool = false, continuing: AudioCaptureSink? = nil) throws {
         try Task.checkCancellation()
         let began = ContinuousClock.now
-        let route = VoiceEngineKey.current(options, enhanced: enhanced)
-        let checkout = ContinuousClock.now
         lease = try VoiceEngine.cache.take(route, fresh: fresh) {
-            var resolved = options
-            resolved.microphone = route.microphone
-            return try VoiceEngine(options: resolved, enhanced: enhanced)
+            try VoiceEngine(route: route)
         }
-        checkoutMS = Int((ContinuousClock.now - checkout) / .milliseconds(1))
+        checkoutMS = Int((ContinuousClock.now - began) / .milliseconds(1))
         let engine = lease.hardware.engine
         let input = engine.inputNode
-        guard !engine.isRunning, input.isVoiceProcessingEnabled == enhanced else {
+        guard !engine.isRunning, input.isVoiceProcessingEnabled == route.processing else {
             throw VoiceTranscriptionError.deviceChanged
         }
         try Task.checkCancellation()
@@ -255,30 +274,32 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     @MainActor final class Warmup {
         let options: AdvancedVoice
         fileprivate let task: Task<PreparedInput, Error>
+        fileprivate let beforeInput: SystemPlayback.OutputSnapshot?
         fileprivate var playback: RecordingPlayback.Lease?
         fileprivate private(set) var worker: Task<PreparedInput, Error>?
         fileprivate init(_ options: AdvancedVoice) {
             self.options = options
+            beforeInput = options.pausesPlayback ? .init() : nil
             task = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
-                return try PreparedInput(options: options, enhanced: options.usesLocalVoiceProcessing)
+                return try PreparedInput(route: .current(options))
             }
         }
 
         func beginCapture() {
             guard worker == nil, VoiceTranscriptionService.recording == nil else { return }
-            if options.pausesPlayback { playback = RecordingPlayback.Lease() }
+            if options.pausesPlayback { playback = RecordingPlayback.Lease(beforeInput: beforeInput) }
             worker = VoiceTranscriptionService.launch(options, prepared: task)
         }
         deinit { task.cancel(); worker?.cancel() }
     }
 
     nonisolated static func retryInput<T>(_ options: AdvancedVoice,
-                                           attempt: (AdvancedVoice, Int) throws -> T) async throws -> T {
+                                           attempt: (AdvancedVoice, Int) async throws -> T) async throws -> T {
         var selected = options
         for index in 0...3 {
             try Task.checkCancellation()
-            do { return try attempt(selected, index) }
+            do { return try await attempt(selected, index) }
             catch is CancellationError { throw CancellationError() }
             catch {
                 guard index < 3 else { throw VoiceTranscriptionError.noInput }
@@ -298,14 +319,21 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         Task.detached(priority: .userInitiated) {
             let ready = await prepared?.result
             return try await retryInput(options) { selected, index in
+                let route = VoiceEngineKey.current(selected)
+                var warm = index == 0 ? ready : nil
+                if case .success(let input) = warm, input.route != route {
+                    input.detach(recycle: false)
+                    warm = nil
+                }
                 var started: PreparedInput?
-                _ = try Self.startWithFallback(enabled: selected.usesLocalVoiceProcessing) { enhanced in
+                _ = try Self.startWithFallback(enabled: route.processing) { enhanced in
                     let input: PreparedInput
-                    if index == 0, let ready, enhanced == selected.usesLocalVoiceProcessing {
-                        input = try ready.get()
+                    if let warm, enhanced == route.processing {
+                        input = try warm.get()
                     } else {
-                        input = try PreparedInput(options: selected, enhanced: enhanced,
-                                                  fresh: index > 0 || continuing != nil, continuing: continuing)
+                        let actual = enhanced == route.processing ? route : .current(selected, enhanced: false)
+                        input = try PreparedInput(route: actual, fresh: index > 0 || continuing != nil,
+                                                  continuing: continuing)
                     }
                     guard input.route == VoiceEngineKey.current(selected, enhanced: enhanced) else {
                         input.detach(recycle: false)
@@ -315,6 +343,14 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                     started = input
                 }
                 guard let started else { throw VoiceTranscriptionError.noInput }
+                if started.route.bluetoothInput {
+                    do {
+                        try await started.capture.waitForFrames { started.engine.isRunning }
+                    } catch {
+                        started.detach(recycle: false)
+                        throw error
+                    }
+                }
                 return started
             }
         }
@@ -346,6 +382,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var recovery: Task<Void, Never>?
     private var runningInput: PreparedInput?
     var startupTiming: String? { runningInput?.timing }
+    var bluetoothInput: Bool { runningInput?.route.bluetoothInput == true }
     private(set) var processingActive = false
     private let engine: any RecognitionEngine
     private let language: String?
@@ -388,7 +425,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         _ = Self.monitorInputs
         Self.recording = self
         if !metering && options.pausesPlayback {
-            playback = warmup?.playback ?? RecordingPlayback.Lease()
+            playback = warmup?.playback ?? RecordingPlayback.Lease(beforeInput: warmup?.beforeInput ?? .init())
             warmup?.playback = nil
         }
         defer {
@@ -407,6 +444,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
             throw CancellationError()
         }
         install(input)
+        playback?.inputReady()
         if options.sound { VoiceSound.recording.play() }
     }
 
@@ -437,7 +475,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         // attempts. Keep using the default until the next device list change.
         if input.route.microphone.isEmpty && !devicesChanged { selected.microphone = "" }
         let current = VoiceEngineKey.current(selected, enhanced: input.enhanced)
-        if !input.engine.isRunning || current.input != input.route.input ||
+        if !input.engine.isRunning || current.input != input.route.input || current.bluetoothInput != input.route.bluetoothInput ||
             current.sampleRate != input.route.sampleRate || current.microphone != input.route.microphone {
             switchInput(input)
         }
@@ -492,19 +530,22 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard !metering, let local = engine as? LocalRecognizer, let sink, previewTask == nil else { return }
         let interval = local.settings.previewIntervalMS ?? 500
         guard interval > 0 else { return }
-        previewTask = Task { [language, keywords] in
+        previewTask = Task { [language, keywords, verify = options.usesLocalVoiceProcessing] in
             do {
                 while !Task.isCancelled {
                     try await Task.sleep(for: .milliseconds(max(300, interval)))
-                    guard let audio = sink.previewAudio() else { continue }
-                    let request = RecognitionRequest(audio: audio, language: language, keywords: keywords)
+                    guard let clip = sink.previewAudio() else { continue }
+                    let request = RecognitionRequest(audio: clip.wav, language: language, keywords: keywords)
                     // Only one preview in flight. Cancelling the worker itself would
                     // unload the warm model just before the full recording arrives.
                     let text = try await Task.detached(priority: .utility) {
                         try await local.transcribe(request).text
                     }.value
                     try Task.checkCancellation()
-                    publish(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                    let draft = verify ? try await VoiceActivity.verifiedLocalText(
+                        text, audio: clip.wav, includesStart: clip.includesStart) : text
+                    try Task.checkCancellation()
+                    if let draft { publish(draft.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 }
             } catch {
                 // Preview is optional. The full pass handles recognition errors.
@@ -565,12 +606,23 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         let transcript = try await engine.transcribe(.init(audio: audio, language: language, keywords: keywords))
         try Task.checkCancellation()
         guard pendingAudio != nil else { throw CancellationError() }
-        if VoiceLanguageGuard.mismatchedTranscript(transcript.text, language: language) {
+        var text = transcript.text
+        if engine is LocalRecognizer && options.usesLocalVoiceProcessing {
+            let verified = try await VoiceActivity.verifiedLocalText(text, audio: audio)
+            try Task.checkCancellation()
+            guard pendingAudio != nil else { throw CancellationError() }
+            guard let verified else {
+                pendingAudio = nil
+                throw VoiceTranscriptionError.emptyRecording
+            }
+            text = verified
+        }
+        if VoiceLanguageGuard.mismatchedTranscript(text, language: language) {
             throw VoiceTranscriptionError.unexpectedLanguage
         }
         pendingAudio = nil
         let runtime = engine is LocalRecognizer ? "\(transcript.device) · \(Int(transcript.inference * 1000)) ms" : nil
-        return VoiceTranscript(text: transcript.text, runtime: runtime, audio: retainAudio ? audio : nil)
+        return VoiceTranscript(text: text, runtime: runtime, audio: retainAudio ? audio : nil)
     }
 
     func cancel() {

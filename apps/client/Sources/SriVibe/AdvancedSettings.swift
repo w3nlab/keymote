@@ -82,11 +82,15 @@ struct AdvancedSettings: View {
             do {
                 try await service.start()
                 try Task.checkCancellation()
-                if values.usesLocalVoiceProcessing {
-                    meterStatus = service.processingActive ? l("本地降噪已启用", "Noise suppression active")
-                        : l("设备不支持降噪，已回退到普通录音", "Standard capture · noise suppression unavailable")
-                }
                 for _ in 0..<150 {
+                    if values.usesLocalVoiceProcessing {
+                        if service.bluetoothInput {
+                            meterStatus = l("蓝牙麦克风 · 跳过系统降噪", "Bluetooth microphone · system noise suppression skipped")
+                        } else {
+                            meterStatus = service.processingActive ? l("本地降噪已启用", "Noise suppression active")
+                                : l("设备不支持降噪，已回退到普通录音", "Standard capture · noise suppression unavailable")
+                        }
+                    }
                     try await Task.sleep(for: .milliseconds(100))
                     meter = service.level
                 }
@@ -117,8 +121,8 @@ struct AdvancedSettings: View {
                 get: { values.usesLocalVoiceProcessing },
                 set: { model.voiceOptions.preferences.localVoiceProcessing = $0 }
             )).disabled(test != nil)
-            Text(l("录音时抑制回声和背景噪声，检测到整段无人声时不上传。设备不兼容时使用普通录音。",
-                   "Reduce echo and noise during capture. Skip uploads for non-speech recordings. Unsupported devices use standard capture.")).settingsNote()
+            Text(l("录音时抑制回声和背景噪声，整段无人声时不上传。蓝牙麦克风跳过系统降噪以加快启动，仍会检测人声。",
+                   "Reduce echo and noise and skip uploads without speech. Bluetooth microphones skip system noise suppression for faster startup. Speech detection still runs.")).settingsNote()
             Toggle(l("语音输入提示音", "Voice input sounds"), isOn: prefs.sound)
             Text(l("开始、结束、取消和设备中断各有不同提示音。输入完成、识别失败和未识别到内容时也会提示。终端在发出粘贴操作时提示。",
                    "Distinct sounds for start, stop, cancellation, device interruption, insertion, transcription errors and no speech. In terminals, the insertion sound plays when paste is sent.")).settingsNote()

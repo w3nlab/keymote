@@ -1,11 +1,101 @@
 import SriVibeCore
 import AVFoundation
+import CoreAudio
 import Testing
 @testable import SriVibe
 
 private let route = VoiceEngineKey(microphone: "", processing: false, duck: true,
                                    input: 10, output: 12, sampleRate: 48000)
 private final class StubEngine: Sendable {}
+
+@Test func bluetoothMicrophonesStartStandardWithoutChangingVoiceDetection() throws {
+    for transport in [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE] {
+        for microphone in ["", "pinned-headset"] {
+            var options = AdvancedVoice()
+            options.microphone = microphone
+            let key = VoiceEngineKey(microphone: options.microphone, processing: options.usesLocalVoiceProcessing,
+                                     duck: false, input: 10, output: 12, sampleRate: 24000,
+                                     inputTransport: transport)
+            #expect(key.bluetoothInput && !key.processing && !key.reusable)
+            #expect(key.microphone == microphone && key.input == 10)
+            var attempts = [Bool]()
+            _ = try VoiceTranscriptionService.startWithFallback(enabled: key.processing) { attempts.append($0) }
+            #expect(attempts == [false])
+            #expect(options.usesLocalVoiceProcessing)
+        }
+    }
+}
+
+@Test func microphoneChangesReevaluateProcessingAndInvalidateCachedHeadsets() {
+    func key(_ transport: UInt32?, enabled: Bool = true) -> VoiceEngineKey {
+        VoiceEngineKey(microphone: "", processing: enabled, duck: false, input: 10,
+                       output: 12, sampleRate: 48000, inputTransport: transport)
+    }
+    let headset = key(kAudioDeviceTransportTypeBluetooth)
+    let cache = VoiceEngineCache<StubEngine>()
+    let first = cache.take(headset) { StubEngine() }
+    cache.put(first)
+    let second = cache.take(headset) { StubEngine() }
+    #expect(!second.reused && second.hardware !== first.hardware)
+    cache.put(second)
+    for transport in [kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, nil] {
+        let normal = key(transport)
+        #expect(normal.processing && !normal.bluetoothInput)
+        let off = key(transport, enabled: false)
+        #expect(!off.processing && !off.bluetoothInput && off.reusable)
+        #expect(off != headset)
+        #expect(!cache.take(off) { StubEngine() }.reused)
+    }
+}
+
+@Test func bluetoothReadinessRequiresNewFramesButNotSpeech() async throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+    let sink = try AudioCaptureSink(format: format)
+    let old = try sink.attach(format)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240))
+    buffer.frameLength = 240
+    buffer.floatChannelData![0].update(repeating: 0, count: 240)
+    sink.append(buffer, tap: old)
+    try await sink.waitForFrames(timeout: .zero) { true }
+    let originalTime = try #require(sink.firstBufferTime)
+    let current = try sink.attach(format)
+    sink.append(buffer, tap: old)
+    buffer.frameLength = 0
+    sink.append(buffer, tap: current)
+    await #expect(throws: VoiceTranscriptionError.noInput) {
+        try await sink.waitForFrames(timeout: .zero) { true }
+    }
+    await #expect(throws: VoiceTranscriptionError.deviceChanged) {
+        try await sink.waitForFrames { false }
+    }
+    let cancelled = Task { try await sink.waitForFrames { true } }
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    buffer.frameLength = 240
+    sink.append(buffer, tap: current)
+    try await sink.waitForFrames(timeout: .zero) { true }
+    #expect(sink.firstBufferTime == originalTime)
+    #expect(throws: VoiceTranscriptionError.emptyRecording) { try sink.close() }
+}
+
+@Test func inputWithoutFramesRetriesAndKeepsTheFirstValidBuffer() async throws {
+    var options = AdvancedVoice()
+    options.microphone = "headset"
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1))
+    let sink = try AudioCaptureSink(format: format)
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240))
+    buffer.frameLength = 240
+    buffer.floatChannelData![0].update(repeating: 0.1, count: 240)
+    var attempts = [String]()
+    try await VoiceTranscriptionService.retryInput(options) { selected, index in
+        attempts.append(selected.microphone)
+        let tap = try sink.attach(format)
+        if index == 1 { sink.append(buffer, tap: tap) }
+        try await sink.waitForFrames(timeout: .milliseconds(15)) { true }
+    }
+    #expect(attempts == ["headset", "headset"])
+    #expect(try sink.close().count == 44 + 240 * 2)
+}
 
 @Test func voiceEngineReusesOnlyMatchingRoutes() {
     let cache = VoiceEngineCache<StubEngine>()

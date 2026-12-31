@@ -1,84 +1,209 @@
 import AppKit
 import CoreAudio
+import OSLog
 
 /// Serialize media commands off the audio and UI threads. A short recording can
 /// end before the pause finishes, so its restore must be queued behind it.
 final class RecordingPlayback: @unchecked Sendable {
-    static let shared = RecordingPlayback(pause: SystemPlayback.pause)
+    static let shared = RecordingPlayback(resumeDelay: .milliseconds(350), pause: SystemPlayback.pause)
     typealias Restore = () -> Void
     private let queue = DispatchQueue(label: "app.keymote.recording.playback", qos: .userInitiated)
-    private let pause: () -> Restore
+    private let pause: (SystemPlayback.OutputSnapshot?) -> Restore?
     private var owners = Set<UUID>()
     private var restore: Restore?
 
-    init(pause: @escaping () -> Restore) { self.pause = pause }
+    private let resumeDelay: DispatchTimeInterval
+    private var pendingResume: UUID?
+
+    init(resumeDelay: DispatchTimeInterval = .nanoseconds(0),
+         pause: @escaping (SystemPlayback.OutputSnapshot?) -> Restore?) {
+        self.resumeDelay = resumeDelay
+        self.pause = pause
+    }
 
     final class Lease: Sendable {
         private let controller: RecordingPlayback
         private let id: UUID
 
-        init(_ controller: RecordingPlayback = .shared) {
+        init(_ controller: RecordingPlayback = .shared, beforeInput: SystemPlayback.OutputSnapshot? = nil) {
             self.controller = controller
-            id = controller.begin()
+            id = controller.begin(beforeInput: beforeInput)
         }
+
+        func inputReady() { controller.inputReady(id) }
 
         deinit { controller.end(id) }
     }
 
-    func begin() -> UUID {
+    func begin(beforeInput: SystemPlayback.OutputSnapshot? = nil) -> UUID {
         let id = UUID()
         queue.async { [self] in
             owners.insert(id)
-            if owners.count == 1 { restore = pause() }
+            pendingResume = nil
+            guard restore == nil, owners.count == 1 else { return }
+            restore = pause(beforeInput)
+            if restore == nil { retryIfEmpty(id, after: .milliseconds(240)) }
         }
         return id
+    }
+
+    // Bluetooth can take over a second to switch from playback to capture.
+    // Recheck on the actual engine handoff, independent of the warmup duration.
+    func inputReady(_ id: UUID) {
+        queue.async { [self] in
+            guard owners.contains(id), restore == nil else { return }
+            restore = pause(nil)
+            if restore == nil { retryIfEmpty(id, after: .milliseconds(400)) }
+        }
+    }
+
+    private func retryIfEmpty(_ id: UUID, after delay: DispatchTimeInterval) {
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
+            guard owners.contains(id), restore == nil else { return }
+            restore = pause(nil)
+        }
     }
 
     func end(_ id: UUID) {
         queue.async { [self] in
             guard owners.remove(id) != nil, owners.isEmpty else { return }
-            restore?()
-            restore = nil
+            // Let Bluetooth leave capture mode before playing. A new recording
+            // during this grace period inherits the original pause.
+            if resumeDelay == .nanoseconds(0) { resume(); return }
+            pendingResume = id
+            queue.asyncAfter(deadline: .now() + resumeDelay) { [self] in
+                guard pendingResume == id, owners.isEmpty else { return }
+                resume()
+            }
         }
+    }
+
+    private func resume() {
+        pendingResume = nil
+        restore?()
+        restore = nil
     }
 
     func shutdown() {
         queue.sync {
             owners.removeAll()
-            restore?()
-            restore = nil
+            resume()
         }
     }
 }
 
-private enum SystemPlayback {
-    static func pause() -> RecordingPlayback.Restore {
+enum SystemPlayback {
+    // Chromium exposes the browser to Now Playing but runs its audio in a child
+    // process. Never mute the hardware for an output that we already paused.
+    static func belongs(_ output: pid_t, to player: pid_t, parent: (pid_t) -> pid_t?) -> Bool {
+        var pid = output
+        for _ in 0..<8 {
+            if pid == player { return true }
+            guard let next = parent(pid), next > 1, next != pid else { return false }
+            pid = next
+        }
+        return false
+    }
+
+    private static func parentPID(_ pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return pid_t(info.pbi_ppid)
+    }
+
+    private static let log = Logger(subsystem: "app.keymote.remote", category: "RecordingPlayback")
+
+    // MediaRemote can report no PID to a signed app even when Chrome is
+    // playing. Only use the global transport if one browser owns every stream.
+    static func exclusiveBrowser(outputs: Set<pid_t>, browsers: [pid_t],
+                                 parent: (pid_t) -> pid_t?) -> pid_t? {
+        guard !outputs.isEmpty else { return nil }
+        return browsers.first { browser in
+            outputs.allSatisfy { belongs($0, to: browser, parent: parent) }
+        }
+    }
+
+    private static func browser(for outputs: Set<pid_t>) -> NSRunningApplication? {
+        let apps = ["com.google.Chrome", "com.microsoft.edgemac", "com.brave.Browser", "company.thebrowser.Browser"]
+            .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+        guard let pid = exclusiveBrowser(outputs: outputs, browsers: apps.map(\.processIdentifier),
+                                         parent: parentPID) else { return nil }
+        return apps.first { $0.processIdentifier == pid }
+    }
+
+    static func mayResumeBrowser(pid: pid_t, current: (pid: pid_t, playing: Bool)?,
+                                 outputs: Set<pid_t>, parent: (pid_t) -> pid_t?) -> Bool {
+        if let current { return current.pid == pid && !current.playing }
+        return outputs.allSatisfy { belongs($0, to: pid, parent: parent) }
+    }
+
+    // Read only process IDs on Fn-down. No player command is issued until the
+    // shortcut is confirmed and the destination passes the secure-field check.
+    struct OutputSnapshot: Sendable {
+        let outputs: Set<pid_t>
+        let time: ContinuousClock.Instant
+
+        init(outputs: Set<pid_t> = activeOutputs(), time: ContinuousClock.Instant = .now) {
+            self.outputs = outputs
+            self.time = time
+        }
+
+        func candidates(live: Set<pid_t>, now: ContinuousClock.Instant = .now) -> Set<pid_t> {
+            guard live.isEmpty, now - time < .seconds(2) else { return live }
+            return outputs
+        }
+    }
+
+    static func pause(beforeInput: OutputSnapshot?) -> RecordingPlayback.Restore? {
         var players: [RecordingPlayback.Restore] = []
         var unhandled = activeOutputs()
-        guard !unhandled.isEmpty else { return {} }
-        for pid in unhandled {
-            guard let player = PlayerMenu(pid: pid), player.press(pausing: true) else { continue }
-            unhandled.remove(pid)
-            players.append { _ = player.press(pausing: false) }
-        }
-        if !unhandled.isEmpty, let media = NowPlaying.current(), media.playing,
-           unhandled.contains(media.pid), media.send(pause: true) {
-            unhandled.remove(media.pid)
+        let candidates = beforeInput?.candidates(live: unhandled) ?? unhandled
+        let session = NowPlaying.current()
+        if let media = session, media.playing, media.send(pause: true) {
+            log.info("Pause accepted via system player")
+            unhandled = unhandled.filter { !belongs($0, to: media.pid, parent: parentPID) }
             players.append {
                 guard let current = NowPlaying.current(), !current.playing,
                       current.pid == media.pid, !media.app.isTerminated else { return }
                 _ = current.send(pause: false)
             }
+        } else if session == nil, let app = browser(for: candidates),
+                  NowPlaying.sendToSystem(pause: true) {
+            // Explicit Pause/Play only. A paused browser may hold its output
+            // stream open for seconds, so polling it and toggling would oscillate.
+            log.notice("Browser pause sent; pre-capture snapshot: \(unhandled.isEmpty)")
+            return {
+                guard !app.isTerminated else { return }
+                let current = NowPlaying.current().map { (pid: $0.pid, playing: $0.playing) }
+                guard mayResumeBrowser(pid: app.processIdentifier, current: current,
+                                       outputs: activeOutputs(), parent: parentPID) else {
+                    log.info("Skipped browser resume after player change")
+                    return
+                }
+                let accepted = NowPlaying.sendToSystem(pause: false)
+                log.info("Browser resume accepted: \(accepted)")
+            }
         }
-        // A stream without a transport (e.g. a live webcast) can only be silenced.
+        for pid in unhandled {
+            guard let player = PlayerMenu(pid: pid), player.press(pausing: true) else { continue }
+            unhandled.remove(pid)
+            players.append { _ = player.press(pausing: false) }
+        }
+        guard !players.isEmpty || !unhandled.isEmpty else {
+            log.notice("No active audio output at pause check")
+            return nil
+        }
         let mute = unhandled.isEmpty ? nil : OutputMute.acquire()
+        if !unhandled.isEmpty { log.info("Fallback output mute acquired: \(mute != nil)") }
+        guard !players.isEmpty || mute != nil else { return nil }
         return {
             mute?.restore()
             for resume in players { resume() }
         }
     }
 
-    private static func activeOutputs() -> Set<pid_t> {
+    fileprivate static func activeOutputs() -> Set<pid_t> {
         var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         let system = AudioObjectID(kAudioObjectSystemObject)
@@ -174,7 +299,11 @@ private struct NowPlaying {
     }
 
     func send(pause: Bool) -> Bool {
-        guard !app.isTerminated, let command = Self.symbol("MRMediaRemoteSendCommand", as: Command.self) else { return false }
+        !app.isTerminated && Self.sendToSystem(pause: pause)
+    }
+
+    static func sendToSystem(pause: Bool) -> Bool {
+        guard let command = Self.symbol("MRMediaRemoteSendCommand", as: Command.self) else { return false }
         return command(pause ? 1 : 0, nil)
     }
 }
