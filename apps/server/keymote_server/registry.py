@@ -226,11 +226,13 @@ class Registry:
             self.changed(pid, "project.archived" if body.archived else "project.updated")
         return self.summary(pid)
 
-    def instantiate(self, pid, body):
+    def instantiate(self, pid, body, *, model=None):
         self.project(pid, active=True)
         source = self.template(body.templateId, body.templateVersion)
         tid = uid()
         doc = instantiate_definition(source)
+        if model is not None:
+            doc["model"] = model
         with self.store.atomic():
             self.db.execute(
                 """INSERT INTO teams(id,project_id,name,template_id,template_version,enabled,version,definition)

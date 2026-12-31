@@ -15,6 +15,57 @@ private func eventually(_ label: String, _ ready: () -> Bool) async throws {
 }
 
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYMOTE_PROJECT_TEST_URL"] != nil))
+func teamDemoLoopback() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let address = try #require(env["KEYMOTE_PROJECT_TEST_URL"])
+    let token = try #require(env["KEYMOTE_PROJECT_TEST_TOKEN"])
+    let suite = "team-demo-" + UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let hub = TeamHub(defaults: defaults, keys: TemporarySecrets())
+    defer { hub.stop() }
+    try #require(await hub.configure(address: address, token: token))
+    try await eventually("demo") { hub.online && hub.workspace.details?.bindings.count == 4 }
+    let project = try #require(hub.project)
+    #expect(project.name == "demo" && !project.legacy && project.total == 0)
+    #expect(project.enabledTeams.map(\.name) == ["开发团队", "运营团队", "运维团队"])
+    #expect(project.teams.allSatisfy { !$0.legacy && $0.model == "offline" })
+    let dev = try #require(hub.activeTeam)
+    #expect(dev.name == "开发团队" && dev.workflow == "rehearsal")
+    let assets = try await hub.permitted(dev)
+    let repo = try #require(assets.first { $0.kind == "repository" })
+    #expect(repo.adapter == "sample" && repo.scope == "index.html" && repo.actions == ["code.read", "code.write"])
+    #expect(repo.permission(for: "code.write", writingCode: true)?.roleName == "开发工程师")
+    let editor = try #require(project.teams.first { $0.name == "运营团队" })
+    let editorial = try await hub.permitted(editor)
+    #expect(Set(editorial.map(\.kind)) == Set(["document", "report"]))
+    let report = try #require(editorial.first { $0.kind == "report" })
+    #expect(!report.permissions.isEmpty && report.permissions.allSatisfy { $0.approval })
+    if let output = env["KEYMOTE_PROJECT_RENDER"] {
+        hub.section = .assets
+        try await renderTeam(hub, path: output + "-assets.png", dark: false)
+        try await renderSheet(
+            TeamTaskComposer(hub: hub, chinese: true, onSubmitted: {}), path: output + "-composer.png")
+    }
+    let id = try await hub.submit(
+        "在版本页显示构建版本 1.0", assets: [TeamTaskAsset(bindingId: repo.id, actions: repo.actions)])
+    try await eventually("candidate approval") { hub.approvals.contains { $0.id == id && $0.artifact != nil } }
+    let job = try #require(hub.taskAnywhere(id))
+    #expect(job.mode == "rehearsal" && job.diff?.contains("Build version: 1.0") == true)
+    await hub.projectAction(job, pid: project.id, approve: true)
+    try await eventually("isolated deployment") { hub.taskAnywhere(id)?.status == "succeeded" }
+    hub.selectTeam(editor.id)
+    let review = try await hub.submit(
+        "汇总本周数据", assets: [TeamTaskAsset(bindingId: report.id, actions: ["report.read"])])
+    try await eventually("report approval") { hub.approvals.contains { $0.id == review } }
+    let pending = try #require(hub.taskAnywhere(review))
+    let operation = try #require(pending.operations?.first)
+    await hub.projectAction(pending, pid: project.id, approve: true, operation: operation)
+    try await eventually("report read") { hub.taskAnywhere(review)?.status == "succeeded" }
+    #expect(hub.taskAnywhere(review)?.operations?.first?.state == "consumed")
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYMOTE_PROJECT_TEST_URL"] != nil))
 func teamProjectLoopback() async throws {
     let env = ProcessInfo.processInfo.environment
     let address = try #require(env["KEYMOTE_PROJECT_TEST_URL"])

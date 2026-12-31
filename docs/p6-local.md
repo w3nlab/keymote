@@ -2,9 +2,30 @@
 
 2026-12-29 · macOS arm64 · SwiftUI、FastAPI、SQLite、开源 CrewAI、Go 网关
 
-同一位管理者可以通过一个服务地址和一条实时订阅，维护多个项目。每个项目有独立团队、任务、资料和资产授权。代码仓库是可选资产。P6 的试用范围限本机，现用 App、服务、数据目录和 VPS 均未切换。
+同一位管理者可以通过一个服务地址和一条实时订阅，维护多个项目。每个项目有独立团队、任务、资料和资产授权。代码仓库是可选资产。以下演练在本机进行。
 
-## 立即试用
+## 在常规 App 试用 demo
+
+首次使用可运行 `make server-rehearsal`，将 App 连接到本机服务。已有连接直接打开「AI 团队 → demo → 资产权限」。点矩阵中的单元格调整团队及角色权限，点「全局管理 → 全局资产库」查看资产来源。
+
+| 执行团队 | 新建任务时可选择的资产 | 试用方式 |
+|---|---|---|
+| 开发团队 | 版本页源码、产品说明 | 点「版本页源码」右侧的「不使用」，选择「创建候选提交」。系统自动勾选读取。输入“在版本页显示构建版本 1.0”，提交后到「审批」核对差异和预览 |
+| 运营团队 | 产品说明、运营报表 | 选择「运营报表 → 读取脱敏报表」，提交“汇总本周访问量”，批准后查看读取回执。可另选「产品说明 → 生成独立草稿」 |
+| 运维团队 | 模拟服务器 | 选择「检查服务状态」，获批后仅生成模拟回执，不访问实际服务器 |
+
+任务默认不使用资产。只提交文字或语音会得到协作方案。开发团队的示例仓库只包含 `index.html`，每次在独立 Git 工作树演练固定的 `Build version: 1.0`。这项演练不会改动 Keymote 或其他业务代码。需要自行指定文件内容时，在受控测试仓库上使用「代码候选版本」工作流和 Git 资产。
+
+首次初始化后，团队、绑定和授权由你管理。修改、撤销、改名或归档后，重启不会重置。运行 `make smoke-demo` 可用临时服务和 Swift 客户端验证版本页审批和报表审批。
+
+如需查看实际界面，在仓库根目录运行以下命令。临时服务会生成两张本地预览，`.build/demo-assets.png` 展示三支团队的权限，`.build/demo-composer.png` 展示开发团队可选的版本页源码。
+
+```sh
+mkdir -p .build
+KEYMOTE_PROJECT_RENDER="$PWD/.build/demo" make smoke-demo
+```
+
+## 在独立窗口试用多项目
 
 在仓库根目录运行以下命令。本机已有服务端依赖时可跳过第一行。
 
@@ -32,7 +53,7 @@ make preview-projects
 常规 App 在设置中按 ⌘7 进入「AI 团队」。未配置时进入「服务端」测试连接。服务返回 `projects.v2` 后显示项目选择器，「全局管理」包含全局资产库、团队模板和服务端。连接仅支持 v1 的旧服务时保留原界面。**已连接旧服务的用户需要同时升级两端才会看到这些入口。** 试用命令可独立体验。
 
 - `make build-project-client` 将本地临时签名的发布构建写入 `.build/p6-client/Keymote.app`，不替换 `apps/client/dist/Keymote.app`。该构建使用常规 App 的标识和偏好设置，隔离体验请用上面的预览命令。
-- 新版服务保留 `/v1`。原项目映射到兼容项目的「默认团队」，原生 CLI 只保留在明确配置过的兼容流程。新团队通过项目实例选择工作流，不需要再开服务或切换全局环境变量。
+- `demo` 使用普通项目工作流，`/v1/info` 负责能力协商。其他显式配置的旧项目仍可使用 v1 默认团队，原生 CLI 只在明确配置的兼容流程中运行。新团队通过项目实例选择工作流。
 - 迁移前先在旧库副本演练。[备份、升级和回退](operations.md#升级)说明如何保存任务、回执与游标。自动生成的数据库备份不含工作目录。升级后如有新任务，应保留新库并做并列恢复。
 - [v2 接口与样例](contracts/v2/README.md) · [服务端配置](../apps/server/README.md) · [Telegram 网关](../apps/im-gateway/README.md) · [设计基线](../Keymote%20+%20CrewAI%20多项目与团队资产管理开发方案.md)
 
@@ -53,7 +74,7 @@ make preview-projects
 | 语音与 Telegram | 明确、低风险的纯文字指令可直接派发。目标缺失、识别期间切换或受控动作进入确认。群与话题映射到项目团队，资产审批只在 Mac 完成。测试替换了录音、识别和 Telegram 对外传输 |
 | 身份和存储 | 以同一管理者为边界。团队视角用于核对 AI 的权限。没有提供多客户账户或操作系统级租户隔离。Mac 本地加密保存选择、草稿和待重试请求。v2 任务正文重新在线核验后加载。服务端数据库、备份与工作目录含业务内容，需限制读取 |
 
-## 验收记录
+## 2026-12-29 多项目验收记录
 
 本次验证覆盖 209 项 Swift 测试、70 项 Python 测试和 12 项 Go 测试。`make test-all` 通过后，另行运行了需要图形窗口或临时服务的 4 项 Swift 测试和 2 项 Go 测试，以上总数已含这些用例。Python 的 26 项项目测试包括 2 项迁移测试。独立运行某一项时从仓库根目录开始。
 
@@ -95,6 +116,7 @@ make smoke-proxy
 
 ```sh
 mkdir -p .build
+KEYMOTE_PROJECT_RENDER="$PWD/.build/demo-ui" make smoke-demo
 KEYMOTE_PROJECT_RENDER="$PWD/.build/p6-ui" make smoke-multiproject
 KEYMOTE_TEST_RENDER="$PWD/.build/p6-shell" swift test --package-path apps/client --filter teamSettingsAppearance
 GOFLAGS=-race make smoke-project-telegram

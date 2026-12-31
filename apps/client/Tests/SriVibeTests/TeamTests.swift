@@ -315,7 +315,10 @@ func teamRetryIntegration() async throws {
     request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")
     request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
-    request.httpBody = Data(#"{"project":"demo","prompt":"弹出任务","presentOnMac":true}"#.utf8)
+    let projectName = try #require(second.info?.project)
+    request.httpBody = try JSONSerialization.data(withJSONObject: [
+        "project": projectName, "prompt": "弹出任务", "presentOnMac": true,
+    ])
     let (data, _) = try await URLSession.shared.data(for: request)
     let id = try JSONDecoder().decode(TeamTask.self, from: data).id
     for _ in 0..<180 where !second.items.contains(where: { $0.id == id && $0.finished }) {

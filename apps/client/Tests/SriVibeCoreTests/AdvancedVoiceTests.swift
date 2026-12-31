@@ -47,7 +47,7 @@ import Testing
     var loaded = store.load()
     let upgraded = try #require(loaded.smartVoice?.advanced)
     #expect(upgraded.learn && upgraded.suggest && upgraded.assistant && upgraded.search)
-    #expect(upgraded.statistics && upgraded.audio && upgraded.original && upgraded.sound && upgraded.duck)
+    #expect(upgraded.statistics && upgraded.audio && upgraded.original && upgraded.sound && !upgraded.duck)
     #expect(upgraded.bindings == old.bindings && upgraded.apps == old.apps && upgraded.quality == "auto")
     loaded.smartVoice?.preferences.audio = false
     loaded.smartVoice?.preferences.assistant = false
@@ -123,4 +123,26 @@ import Testing
     options.styles[rex] = nil
     #expect(options.writingStyle(for: rex) == .coding)
     #expect(options.tones?[rex] == .concise)
+}
+
+@Test func outputDuckingIsOptInAfterUpgrade() throws {
+    #expect(!AdvancedVoice().duck)
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = ConfigurationStore(defaults: defaults)
+    var app = AppConfiguration()
+    var voice = VoiceConfiguration()
+    voice.preferences.defaultsVersion = 1
+    voice.preferences.duck = true
+    voice.preferences.sound = false
+    voice.preferences.localVoiceProcessing = true
+    app.smartVoice = voice
+    store.save(app)
+    var upgraded = store.load()
+    let prefs = try #require(upgraded.smartVoice?.preferences)
+    #expect(!prefs.duck && !prefs.sound && prefs.usesLocalVoiceProcessing)
+    upgraded.smartVoice?.preferences.duck = true
+    store.save(upgraded)
+    #expect(store.load().smartVoice?.preferences.duck == true)
 }

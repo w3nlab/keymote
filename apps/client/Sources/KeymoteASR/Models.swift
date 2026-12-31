@@ -6,6 +6,7 @@ public struct RecognitionSettings: Codable, Hashable, Sendable {
     public var model = ASRModel.q5
     public var metal = true
     public var preload = true
+    public var previewIntervalMS: Int?
     public var beam = 4
     public init() {}
 }
@@ -42,17 +43,28 @@ public struct ModelFile: Sendable {
 }
 
 public enum ASRModel: String, Codable, Hashable, CaseIterable, Identifiable, Sendable {
-    case q5, q4, sense, tiny
+    case q5, sense, tiny
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let id = try container.decode(String.self)
+        // Preserve the rest of the user's settings when upgrading from Q4_K.
+        if id == "q4" { self = .q5; return }
+        guard let model = Self(rawValue: id) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown speech model")
+        }
+        self = model
+    }
+
     public var id: String { rawValue }
     public var title: String {
         switch self {
         case .q5: "Qwen3-ASR 0.6B Q5_K"
-        case .q4: "Qwen3-ASR 0.6B Q4_K"
         case .sense: "SenseVoice Small INT8"
         case .tiny: "TinyASR 中文 INT4"
         }
     }
-    public var supportsMetal: Bool { self == .q5 || self == .q4 }
+    public var supportsMetal: Bool { self == .q5 }
     public var helper: String { supportsMetal ? "qwen" : rawValue }
     public var files: [ModelFile] {
         let q = "https://huggingface.co/sakasegawa/Qwen3-ASR-0.6B-GGUF/resolve/main/Qwen3-ASR-0.6B-"
@@ -60,7 +72,6 @@ public enum ASRModel: String, Codable, Hashable, CaseIterable, Identifiable, Sen
         let t = "https://dkaraush.github.io/tinyasr/models/"
         switch self {
         case .q5: return [.init("Q5_K.gguf",593751680,"bb75c2612468e1940753a605ab81655d2a139e1a926a9ca721e7f3079787ca90",q+"Q5_K.gguf")]
-        case .q4: return [.init("Q4_K.gguf",511168128,"981c7842de271f53684ff83362c4c9a2d84394d4d7acadabddaa1d3a7b51c0fa",q+"Q4_K.gguf")]
         case .sense: return [
             .init("model.int8.onnx",239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",s+"model.int8.onnx"),
             .init("tokens.txt",315894,"f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",s+"tokens.txt")]

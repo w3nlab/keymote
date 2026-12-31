@@ -122,7 +122,16 @@ struct AdvancedSettings: View {
             Toggle(l("语音输入提示音", "Voice input sounds"), isOn: prefs.sound)
             Text(l("开始、结束、取消和设备中断各有不同提示音。输入完成、识别失败和未识别到内容时也会提示。终端在发出粘贴操作时提示。",
                    "Distinct sounds for start, stop, cancellation, device interruption, insertion, transcription errors and no speech. In terminals, the insertion sound plays when paste is sent.")).settingsNote()
-            Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
+            Toggle(l("录音时暂停播放", "Pause playback while recording"), isOn: Binding(
+                get: { values.pausesPlayback },
+                set: { model.voiceOptions.preferences.pausePlayback = $0 }
+            ))
+            if values.pausesPlayback {
+                Text(l("停止或取消后恢复播放。无法暂停的音源会尝试临时静音默认输出设备，播放进度仍会继续。",
+                       "Resume when recording stops or is cancelled. If playback cannot be paused, Keymote tries to mute the default output temporarily. Playback continues while muted.")).settingsNote()
+            } else {
+                Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
+            }
         }.onDisappear { stopTest() }
     }
     private var quality: some View {

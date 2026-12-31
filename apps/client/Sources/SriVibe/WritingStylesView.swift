@@ -114,8 +114,7 @@ struct WritingStylesView: View {
             Text(l("已安装的常用应用自动生效。可调整场景和语气，或恢复默认设置。浏览器默认按网站识别。",
                    "Installed apps use presets automatically. Customize or reset each app. Browsers detect sites by default."))
                 .settingsNote()
-            HStack {
-                SettingsSearch(title: l("搜索应用", "Search apps"), query: $query, clearLabel: l("清空搜索", "Clear search"))
+            SettingsFilterBar(title: l("搜索应用", "Search apps"), query: $query, clearLabel: l("清空搜索", "Clear search")) {
                 Button(l("添加其他应用…", "Add another app…")) {
                     guard let app = model.chooseProfileApplication() else { return }
                     if WritingPreset.style(for: app.identifier) == nil && model.voiceOptions.styles[app.identifier] == nil {
@@ -126,8 +125,12 @@ struct WritingStylesView: View {
                 }
             }
             KMTheme.line.frame(height: 1)
-            ForEach(apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-                || $0.id.localizedCaseInsensitiveContains(query) }) { app in
+            let matches = apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+                || $0.id.localizedCaseInsensitiveContains(query) }
+            if matches.isEmpty {
+                SettingsEmptyState(l("没有匹配的应用", "No matching apps"), symbol: "magnifyingglass")
+            }
+            ForEach(matches) { app in
                 row(app)
             }
         }

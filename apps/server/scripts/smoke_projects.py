@@ -197,6 +197,10 @@ def main(root):
     )
     service = "scripts.project_fixture:fixture"
     env["CREWAI_STORAGE_DIR"] = str(root / "crew")
+    demo = "--demo" in sys.argv
+    if demo:
+        service = "keymote_server.app:create_app"
+        env.update(KEYMOTE_PROJECT="demo", KEYMOTE_WORKFLOW="rehearsal")
     if "--preview" in sys.argv:
         service = "keymote_server.app:create_app"
     gateway = secrets.token_urlsafe(32)
@@ -243,7 +247,14 @@ def main(root):
                 c.headers["Authorization"] = "Bearer " + token
                 return telegram(c, gateway)
             subprocess.run(
-                ["swift", "test", "--package-path", "../client", "--filter", "teamProjectLoopback"],
+                [
+                    "swift",
+                    "test",
+                    "--package-path",
+                    "../client",
+                    "--filter",
+                    "teamDemoLoopback" if demo else "teamProjectLoopback",
+                ],
                 env=dict(
                     os.environ, KEYMOTE_PROJECT_TEST_URL=base, KEYMOTE_PROJECT_TEST_TOKEN=token
                 ),
@@ -251,6 +262,12 @@ def main(root):
                 check=True,
                 timeout=300,
             )
+            if demo:
+                c.headers["Authorization"] = "Bearer " + token
+                (project,) = c.get("/v2/bootstrap").raise_for_status().json()["projects"]
+                assert project["total"] == 2 and project["active"] == project["pending"] == 0
+                assert not (root / "state" / "rehearsal").exists()
+                return
             counters = c.get("/fixture").raise_for_status().json()
             print("Isolated project stream counts", counters)
             assert counters["lostAcknowledgements"] == 1 and counters["maxStreams"] == 1

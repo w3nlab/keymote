@@ -29,6 +29,7 @@ def smoke(root):
     env = dict(
         PATH=os.environ["PATH"],
         HOME=root,
+        KEYMOTE_PROJECT="v1-test",
         KEYMOTE_STATE=root,
         KEYMOTE_PORT=port,
         KEYMOTE_TOKEN=token,
@@ -111,7 +112,7 @@ def smoke(root):
                 task = (
                     client.post(
                         "/v1/tasks",
-                        json={"project": "demo", "prompt": "显示构建版本"},
+                        json={"project": env["KEYMOTE_PROJECT"], "prompt": "显示构建版本"},
                         headers={"Idempotency-Key": "baseline"},
                     )
                     .raise_for_status()
@@ -153,6 +154,7 @@ def smoke(root):
                     env=dict(
                         os.environ,
                         KEYMOTE_TEST_URL=base,
+                        KEYMOTE_TEST_PROJECT=env["KEYMOTE_PROJECT"],
                         KEYMOTE_TEST_GATEWAY_TOKEN=env["KEYMOTE_GATEWAY_TOKEN"],
                         KEYMOTE_TEST_CROSS="1" if cross else "0",
                         KEYMOTE_TEST_RELAY_PHASE=phase,
@@ -298,7 +300,10 @@ def smoke(root):
             if not local_model:
                 assert "离线联调" in "".join(deltas)
             req = {
-                "json": {"project": "demo", "prompt": payload["messages"][0]["content"]},
+                "json": {
+                    "project": env["KEYMOTE_PROJECT"],
+                    "prompt": payload["messages"][0]["content"],
+                },
                 "headers": {"Idempotency-Key": "first"},
             }
             task = client.post("/v1/tasks", **req).raise_for_status().json()

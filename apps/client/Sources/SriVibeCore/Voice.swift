@@ -184,12 +184,14 @@ public struct AdvancedVoice: Codable, Hashable, Sendable {
         return learnAllApps != false || apps.contains(bundle)
     }
 
-    public var defaultsVersion: Int? = 1
+    public var defaultsVersion: Int? = 2
 
     mutating func upgradeDefaults(previouslyMigrated: Bool) {
-        guard defaultsVersion == nil else { return }
-        defaultsVersion = 1
-        guard !previouslyMigrated else { return }
+        guard (defaultsVersion ?? 0) < 2 else { return }
+        let needsOriginalDefaults = defaultsVersion == nil && !previouslyMigrated
+        defaultsVersion = 2
+        duck = false
+        guard needsOriginalDefaults else { return }
         original = true
         audio = true
         statistics = true
@@ -198,7 +200,6 @@ public struct AdvancedVoice: Codable, Hashable, Sendable {
         assistant = true
         search = true
         sound = true
-        duck = true
         if quality == "standard" { quality = "auto" }
     }
     public var suggest = true
@@ -210,7 +211,10 @@ public struct AdvancedVoice: Codable, Hashable, Sendable {
     public var enhanced = [CloudProvider: String]()
     public var microphone = ""
     public var sound = true
-    public var duck = true
+    public var pausePlayback: Bool?
+    public var pausesPlayback: Bool { pausePlayback ?? true }
+    public var duck = false
+    public var ducksOutput: Bool { duck && !pausesPlayback }
     public var localVoiceProcessing: Bool?
     public var usesLocalVoiceProcessing: Bool { localVoiceProcessing ?? true }
     public var bindings = [String: VoiceMode]()

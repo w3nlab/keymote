@@ -42,7 +42,7 @@ struct LocalModelsView: View {
                 row(item)
             }
             if let error = manager.error {
-                Text(error).foregroundStyle(KMTheme.danger).textSelection(.enabled)
+                SettingsNotice(text: error, tone: .error)
             }
         }
         .sheet(isPresented:$testing) {
@@ -77,7 +77,6 @@ struct LocalModelsView: View {
     private func note(_ item: ASRModel) -> String {
         switch item {
         case .q5: l("推荐 · 高精度 · 多语言","Recommended · Accuracy · Multilingual")
-        case .q4: l("均衡 · 多语言","Balanced · Multilingual")
         case .sense: l("极速 · 中英粤日韩","Fast · ZH / EN / YUE / JA / KO")
         case .tiny: l("轻量 · 中文简体输出","Compact · Chinese, simplified output")
         }
@@ -90,8 +89,8 @@ struct LocalModelsView: View {
             HStack {
                 Text(item.title).font(KMTheme.heading)
                 if current == item && installed {
-                    Label(model.localDevice ?? l("已选用","Selected"),systemImage:"checkmark.circle.fill")
-                        .foregroundStyle(KMTheme.positiveText).lineLimit(1)
+                    SettingsBadge(title: model.localDevice ?? l("已选用", "Selected"),
+                                  tone: .success, symbol: "checkmark.circle.fill")
                 }
                 Spacer()
                 Text(ByteCountFormatter.string(fromByteCount:item.size,countStyle:.file)).monospacedDigit()

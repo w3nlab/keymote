@@ -11,6 +11,7 @@ from .deployer import run_directory
 from .store import now
 from .tools import ToolFailure, command, git, invoke
 
+SAMPLE_SOURCE = "<!doctype html><title>Keymote</title>\n"
 SAMPLE = (
     '<!doctype html><html lang="en"><title>Keymote</title><body>Build version: 1.0</body></html>\n'
 )
@@ -48,7 +49,7 @@ class Development:
             repo = self.root / "sample"
             repo.mkdir()
             await git(repo, "init", "-q")
-            (repo / "index.html").write_text("<!doctype html><title>Keymote</title>\n")
+            (repo / "index.html").write_text(SAMPLE_SOURCE)
             await git(repo, "add", "index.html")
             await git(repo, "commit", "-qm", "Initial example")
         else:

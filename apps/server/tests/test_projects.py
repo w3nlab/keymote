@@ -353,6 +353,7 @@ async def echo(prompt, model):
 
 
 def test_submission_privileges_notes_and_backwards_compatibility(cfg):
+    cfg = replace(cfg, project="v1-test")
     seen = []
 
     async def spy(prompt, model):
@@ -561,6 +562,163 @@ def op_decision(c, p, task, op, choice="approve", code=200, **kw):
     return r.json()
 
 
+def test_demo_uses_explicit_grants_and_requires_asset_selection(cfg):
+    cfg = replace(cfg, workflow="rehearsal")
+    with client(cfg, echo) as c:
+        (summary,) = get(c, "/bootstrap")["projects"]
+        assert summary["name"] == "demo" and not summary["legacy"]
+        dev, editor, ops = summary["teams"]
+        assert [t["name"] for t in summary["teams"]] == ["开发团队", "运营团队", "运维团队"]
+        assert all(not t["legacy"] and t["model"] == "offline" for t in summary["teams"])
+        p = "/projects/" + summary["id"]
+        bindings = {b["kind"]: b for b in get(c, p)["bindings"]}
+        assert len(bindings) == len(get(c, "/assets")) == 4
+        code, report, server = (bindings[k] for k in ("repository", "report", "server"))
+        assert code["adapter"] == "sample" and code["scope"] == "index.html"
+        assert c.get("/v1/info").is_success
+        assert (
+            c.post(
+                "/v1/tasks",
+                headers={"Idempotency-Key": "old"},
+                json={"project": "demo", "prompt": "old"},
+            ).status_code
+            == 403
+        )
+
+        def permissions(t):
+            return {
+                (b["kind"], r["action"], r["approval"])
+                for b in rights(c, p, t)
+                for r in b["permissions"]
+            }
+
+        assert permissions(dev) == {
+            ("repository", "code.read", False),
+            ("repository", "code.write", False),
+            ("document", "document.read", False),
+        }
+        assert permissions(editor) == {
+            ("document", "document.read", False),
+            ("document", "document.write", False),
+            ("report", "report.read", True),
+        }
+        assert permissions(ops) == {("server", "server.check", True)}
+        repo = next(a for a in rights(c, p, dev) if a["kind"] == "repository")
+        assert {r["roleName"] for r in repo["permissions"] if r["action"] == "code.write"} == {
+            "开发工程师"
+        }
+        submit(c, p, editor, assets=[select(code, "code.read")], code=403)
+        submit(c, p, dev, assets=[select(server)], code=403)
+        submit(c, p, dev, assets=[select(code, "code.write")], code=403)
+        plain = wait(c, p, submit(c, p, dev, prompt="修改版本"))
+        assert plain["mode"] == "plan" and not plain["assets"] and not list(cfg.root.rglob(".git"))
+        read = wait(c, p, submit(c, p, dev, assets=[select(code, "code.read")]))
+        assert "<title>Keymote</title>" in read["output"] and "commit" not in read
+        for t, b in [(editor, report), (ops, server)]:
+            job = submit(c, p, t, assets=[select(b)])
+            assert job["status"] == "awaiting_approval" and not job["output"]
+            op_decision(c, p, job, job["operations"][0])
+            result = wait(c, p, job)
+            if t == editor:
+                assert "120 次" in result["output"]
+            else:
+                assert result["toolReceipts"][0]["result"] == "simulated"
+        job = submit(c, p, dev, assets=[select(code)])
+        review = wait(c, p, job, "awaiting_approval")
+        assert "Build version: 1.0" in review["diff"] and review["artifact"]["commit"]
+        root = deployer.run_directory(cfg.root, review)
+        assert (root / "sample/index.html").read_text() in read["output"]
+        assert not (cfg.root / "rehearsal").exists()
+        grant(c, p, code, dev, [])
+        assert get(c, p + "/tasks/" + job["id"])["status"] == "revoked"
+        version = get(c, p)["version"]
+        c.patch("/v2" + p, json={"expectedVersion": version, "name": "我的项目"}).raise_for_status()
+        cursor = get(c, "/bootstrap")["cursor"]
+    with client(cfg, echo) as c:
+        assert get(c, "/bootstrap")["cursor"] == cursor
+        assert [item["name"] for item in get(c, "/bootstrap")["projects"]] == ["我的项目"]
+        assert permissions(dev) == {("document", "document.read", False)}
+        assert len(get(c, "/assets")) == 4
+        submit(c, p, dev, assets=[select(code)], code=403)
+
+
+def test_demo_migration_preserves_identity_history_and_unrelated_assets(cfg):
+    from keymote_server.project_models import AssetCreate, TeamCreate
+    from keymote_server.registry import Registry
+    from keymote_server.schema import create_legacy
+
+    db = Store(cfg.root / "tasks.sqlite3")
+    with closing(db.db), db.atomic():
+        pid, tid = create_legacy(db.db, "demo", "rehearsal")
+        server = db.server_id
+        task = db.create("mac", "stable", "demo", "historical", "mac", "rehearsal")
+        old = db.update(task["id"], status="succeeded", output="历史输出")
+        registry = Registry(db, cfg)
+        extra = registry.instantiate(
+            pid, TeamCreate(name="运营团队", templateId=registry.templates()[0]["id"])
+        )
+        private = registry.add_asset(
+            AssetCreate(name="版本页源码", kind="document", adapter="inline", content="private")
+        )
+        cursor = db.cursor()
+
+    with client(cfg) as c:
+        boot = get(c, "/bootstrap")
+        assert boot["serverId"] == server and boot["cursor"] > cursor
+        (project,) = boot["projects"]
+        assert project["id"] == pid and not project["legacy"] and project["total"] == 1
+        dev, original, editor, ops = project["teams"]
+        assert dev["id"] == tid and dev["name"] == "开发团队" and not dev["legacy"]
+        assert original == extra and editor["name"] == "运营团队 (2)"
+        p = "/projects/" + pid
+        assert not rights(c, p, extra)
+        assert private["id"] not in {b["assetId"] for b in get(c, p)["bindings"]}
+        assert len(get(c, "/assets")) == 5
+        history = get(c, p + "/tasks/" + old["id"])
+        assert history["output"] == "历史输出" and history["seq"] == old["seq"]
+    store = Store(cfg.root / "tasks.sqlite3")
+    with closing(store.db):
+        assert store.get(old["id"]) == old
+        assert store.legacy("demo") is None
+    with client(cfg) as c:
+        assert get(c, "/bootstrap") == boot
+
+
+def test_demo_initialization_defers_pending_work_and_rolls_back_on_failure(cfg, monkeypatch):
+    from keymote_server.registry import Registry
+    from keymote_server.schema import create_legacy
+
+    path = cfg.root / "tasks.sqlite3"
+    store = Store(path)
+    with closing(store.db), store.atomic():
+        pid, tid = create_legacy(store.db, "demo", "plan")
+        task = store.create("mac", "pending", "demo", "original task", "mac", "plan")
+        store.update(task["id"], status="awaiting_device")
+    with client(cfg) as c:
+        assert get(c, "/bootstrap")["projects"][0]["legacy"]
+        assert not get(c, "/assets")
+    store = Store(path)
+    with closing(store.db):
+        assert store.legacy("demo") == (pid, tid)
+        store.update(task["id"], status="cancelled")
+        cursor = store.cursor()
+
+    def stop(*args, **kw):
+        raise RuntimeError("simulate interrupted provisioning")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Registry, "change_grants", stop)
+        with pytest.raises(RuntimeError, match="interrupted provisioning"), client(cfg):
+            pytest.fail("startup should stop")
+    store = Store(path)
+    with closing(store.db):
+        assert store.legacy("demo") == (pid, tid) and store.cursor() == cursor
+        assert not Registry(store, cfg).assets()
+    with client(cfg) as c:
+        assert not get(c, "/bootstrap")["projects"][0]["legacy"]
+        assert len(get(c, "/assets")) == 4
+
+
 def test_single_use_approval_revocation_and_restart(cfg):
     with client(cfg, echo) as c:
         p = project(c)
@@ -699,6 +857,7 @@ def test_real_git_candidate_has_one_file_only(cfg):
 
 
 def test_rehearsal_targets_and_rollback_are_project_scoped(cfg):
+    cfg = replace(cfg, project="v1-test")
     with client(cfg, echo) as c:
         a, b = project(c, "A"), project(c, "B")
         jobs = []
@@ -1104,6 +1263,7 @@ def test_template_upgrade_retains_only_stable_roles(cfg):
 
 
 def test_migration_side_by_side_recovery_keeps_new_records(cfg):
+    cfg = replace(cfg, project="v1-test")
     # Seed a real v1-compatible snapshot and event using the original wire fields.
     old = cfg.root / "tasks.sqlite3"
     cfg.root.mkdir()
@@ -1116,7 +1276,7 @@ def test_migration_side_by_side_recovery_keeps_new_records(cfg):
         ident = uuid4().hex
         task = {
             "id": ident,
-            "project": "demo",
+            "project": cfg.project,
             "owner": "mac",
             "seq": 1,
             "status": "succeeded",
@@ -1126,16 +1286,16 @@ def test_migration_side_by_side_recovery_keeps_new_records(cfg):
         }
         event = {
             "taskId": ident,
-            "project": "demo",
+            "project": cfg.project,
             "seq": 1,
             "version": 1,
             "event": {"type": "RUN_FINISHED"},
         }
         db.execute(
-            "INSERT INTO tasks VALUES(1,?,'mac','stable','demo','succeeded',?)",
+            "INSERT INTO tasks VALUES(1,?,'mac','stable','v1-test','succeeded',?)",
             (ident, json.dumps(task)),
         )
-        db.execute("INSERT INTO events VALUES(72,?,1,'demo',?)", (ident, json.dumps(event)))
+        db.execute("INSERT INTO events VALUES(72,?,1,'v1-test',?)", (ident, json.dumps(event)))
         db.commit()
     with client(cfg, echo) as c:
         assert get(c, "/bootstrap")["cursor"] == 72

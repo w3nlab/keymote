@@ -56,15 +56,15 @@ struct AssetEditor: View {
                 if item == nil { hub.section = .library }
             }
         ) {
-            ProjectField(
+            SettingsFormField(
                 title: l("资产名称", "Asset name"), text: $name, placeholder: l("例如，品牌手册", "e.g. Brand guide"))
             if item != nil {
                 SettingsRow(title: l.title(kind), detail: l.title(adapter)) {
                     Toggle(l("启用", "Enabled"), isOn: $enabled).toggleStyle(.switch)
                 }
                 if !enabled {
-                    Text(l("停用将清除各项目中此资产的团队授权。", "Disabling clears team grants in every project.")).settingsNote()
-                        .notice()
+                    SettingsNotice(text: l("停用将清除各项目中此资产的团队授权。",
+                                           "Disabling clears team grants in every project."), tone: .warning)
                 }
                 if usesPath || adapter == "inline" {
                     SettingsSwitch(
@@ -87,7 +87,7 @@ struct AssetEditor: View {
                 }
             }
             if provide && usesPath {
-                ProjectField(
+                SettingsFormField(
                     title: l("服务端资产目录内的相对路径", "Path relative to the server asset directory"),
                     text: $reference,
                     placeholder: kind == "repository"
@@ -98,7 +98,7 @@ struct AssetEditor: View {
                         "Use pre-approved local files. Do not enter absolute paths, URLs or credentials.")
                 ).settingsNote()
             } else if provide && adapter == "inline" {
-                ProjectField(title: l("脱敏文本", "Sanitized text"), text: $content, multiline: true)
+                SettingsFormField(title: l("脱敏文本", "Sanitized text"), text: $content, kind: .multiline(height: 72))
                 Text(
                     l(
                         "团队读取时可见全部正文。请勿填入密码、令牌或个人敏感信息。",
@@ -110,10 +110,10 @@ struct AssetEditor: View {
                 Text(l("仅在本机演练，不连接外部服务。", "Runs locally without contacting external services.")).settingsNote()
             }
             if item == nil {
-                Label(
-                    l("登记后，在全局资产库点「加入当前项目」设置范围。", "After saving, choose Add to project in the library."),
-                    systemImage: "lock.shield"
-                ).settingsNote().notice()
+                SettingsNotice(
+                    text: l("登记后，在全局资产库点「加入当前项目」设置范围。", "After saving, choose Add to project in the library."),
+                    symbol: "lock.shield"
+                )
             }
         }
         .onAppear {
@@ -187,7 +187,7 @@ struct BindingEditor: View {
             }
             if let asset, !remove {
                 let fileScope = asset.adapter == "git" || (asset.adapter == "file" && asset.kind == "folder")
-                ProjectField(
+                SettingsFormField(
                     title: fileScope ? l("允许访问的单个文件", "Allowed file") : l("范围名称", "Scope name"),
                     text: $scope, placeholder: fileScope ? "docs/guide.md" : l("例如，本期全文", "e.g. Current edition")
                 )
@@ -208,12 +208,12 @@ struct BindingEditor: View {
                             .toggleStyle(.checkbox).disabled(required || !actions.contains(action))
                     }
                 }
-                Label(
-                    current == nil
+                SettingsNotice(
+                    text: current == nil
                         ? l("添加后仍需单独给团队授权。", "Assign access to each team after adding this asset.")
                         : l("修改范围会清除已有团队授权。", "Changing the scope clears existing team grants."),
-                    systemImage: "lock.shield"
-                ).settingsNote().notice()
+                    tone: current == nil ? .info : .warning, symbol: "lock.shield"
+                )
             }
             if current != nil {
                 SettingsSwitch(
@@ -313,7 +313,7 @@ struct GrantEditor: View {
             review: { try await hub.checkImpact(path, body: payload) },
             save: { _ = try await hub.mutate(path, method: "PUT", body: payload) }
         ) {
-            Text((hub.project?.name ?? "") + "  /  " + binding.scope).settingsNote().notice()
+            SettingsNotice(text: (hub.project?.name ?? "") + "  /  " + binding.scope, symbol: "folder")
             ForEach(binding.allowedActions, id: \.self) { action in
                 let required = binding.approvalActions.contains(action)
                 let teamMode = draft.teamModes[action] ?? .unassigned
@@ -354,13 +354,13 @@ struct GrantEditor: View {
                     }
                 }
             }
-            Label(
-                l(
+            SettingsNotice(
+                text: l(
                     "禁止优先。角色只能收紧权限，项目要求的审批始终有效。",
                     "Deny takes precedence. Roles can only restrict team access. Required approvals always apply."
                 ),
-                systemImage: "lock.shield"
-            ).settingsNote().notice()
+                symbol: "lock.shield"
+            )
         }
         .onAppear {
             if let details = hub.workspace.details, details.id == binding.projectId {
@@ -406,12 +406,12 @@ struct AssetPreview: View {
                 ) { id in teams.first { $0.id == id }?.name ?? "" }
             }
             if let error {
-                Text(error).font(KMTheme.note).foregroundStyle(KMTheme.danger).notice()
+                SettingsNotice(text: error, tone: .error)
             } else if loading {
-                ProgressView().controlSize(.small)
+                SettingsLoading()
             } else if rows.isEmpty {
-                Text(l("此团队尚无可用资产。仍可创建纯文字任务。", "No available assets. This team can still work with text."))
-                    .settingsNote().notice()
+                SettingsEmptyState(l("此团队尚无可用资产", "No available assets"), symbol: "folder",
+                                   detail: l("仍可创建纯文字任务。", "This team can still work with text."))
             } else {
                 ForEach(rows) { row in
                     SettingsSection(

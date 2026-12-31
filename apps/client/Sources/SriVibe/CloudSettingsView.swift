@@ -42,24 +42,15 @@ struct CloudProviderCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: KMTheme.sectionSpacing) {
             HStack(spacing: 16) {
-                Button { expanded.toggle() } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: provider.symbol).foregroundStyle(.secondary).frame(width: 18)
-                        Text(provider.title).font(.system(size: 15, weight: .semibold))
-                        Spacer()
-                        StatusLine(title: hasStoredKey ? localized("已保存密钥", "Key saved") : localized("未配置", "Not configured"),
-                                   active: hasStoredKey)
-                        Image(systemName: expanded ? "chevron.down" : "chevron.right").frame(width: 16)
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .font(.system(size: 13))
-                    .frame(minHeight: KMTheme.controlHeight)
-                    .contentShape(Rectangle())
+                SettingsDisclosureRow(expanded: $expanded) {
+                    Image(systemName: provider.symbol).foregroundStyle(.secondary).frame(width: 18)
+                    Text(provider.title).font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    StatusLine(title: hasStoredKey ? localized("已保存密钥", "Key saved") : localized("未配置", "Not configured"),
+                               active: hasStoredKey)
                 }
-                .buttonStyle(SettingsAction(kind: .row))
-                .accessibilityValue(expanded ? localized("已展开", "Expanded") : localized("已折叠", "Collapsed"))
                 Toggle(localized("启用", "Enabled") + " " + provider.title, isOn: $enabled)
                     .labelsHidden().disabled(testing)
                     .onChange(of: enabled) {
@@ -73,9 +64,9 @@ struct CloudProviderCard: View {
                 KMTheme.line.frame(height: 1)
                 SettingsRow(title: localized("API 密钥", "API key"),
                             detail: hasStoredKey ? localized("留空保留已保存的密钥", "Leave blank to keep the saved key") : nil) {
-                    SecureField(localized("输入 API 密钥", "Enter API key"), text: $apiKey)
-                        .focused($focused)
-                        .settingsField(focused: focused).frame(width: 308).disabled(testing)
+                    SettingsField(title: localized("输入 API 密钥", "Enter API key"), text: $apiKey,
+                                  kind: .secure, focus: $focused)
+                        .frame(width: 308).disabled(testing)
                         .onChange(of: apiKey) { if !apiKey.isEmpty { report = "" } }
                 }
                 SettingsRow(title: localized("API 地址", "API endpoint")) {
@@ -91,7 +82,7 @@ struct CloudProviderCard: View {
                             .buttonStyle(SettingsAction(kind: .text))
                     }
                     Spacer()
-                    if testing { ProgressView().controlSize(.small) }
+                    if testing { SettingsLoading() }
                     if provider.supportsTranscription {
                         Button(localized("测试转写", "Test speech")) { check(audio: true) }
                             .disabled(!enabled || transcriptionModel.isEmpty)
@@ -104,10 +95,10 @@ struct CloudProviderCard: View {
                         catch { report = L10n.error(error, model.language) }
                     }.buttonStyle(SettingsAction(kind: .primary))
                 }.disabled(testing)
-                if !report.isEmpty { Text(report).textSelection(.enabled).settingsNote().notice() }
+                if !report.isEmpty { SettingsNotice(text: report) }
             }
         }
-        .padding(16).settingsSurface()
+        .settingsCard()
         .onAppear { load() }
         .alert(localized("清除已保存的密钥并停用服务？", "Remove the saved key and disable this provider?"), isPresented: $clearing) {
             Button(localized("取消", "Cancel"), role: .cancel) {}

@@ -5,6 +5,7 @@ from time import monotonic
 from . import handoff
 from .assets import digest, effective, read_file, safe_path
 from .deployer import run_directory
+from .pipeline import SAMPLE_SOURCE
 from .store import encode
 from .task_policy import consume, require_current, run_config
 from .tools import ToolFailure, command, git
@@ -121,7 +122,7 @@ class TeamRun:
                 text, base = await repository_text(self.config, a, b)
                 self.snapshots[key] = (text, base)
             elif adapter == "sample":
-                text = "Local version page fixture. Acceptance criterion: Build version: 1.0"
+                text = SAMPLE_SOURCE
             elif adapter == "simulation":
                 text = "本地模拟数据，未连接实际业务系统。"
             else:

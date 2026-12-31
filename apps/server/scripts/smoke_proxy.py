@@ -82,7 +82,7 @@ http {{
                 if proxy.poll() is not None:
                     raise RuntimeError("Nginx stopped before readiness")
                 try:
-                    client.get("/v1/info").raise_for_status()
+                    project = client.get("/v1/info").raise_for_status().json()["project"]
                     break
                 except httpx.ConnectError:
                     sleep(0.05)
@@ -113,7 +113,7 @@ http {{
                 client.post(
                     "/v1/tasks",
                     headers={"Idempotency-Key": "proxy"},
-                    json={"project": "demo", "prompt": "检查代理"},
+                    json={"project": project, "prompt": "检查代理"},
                 )
                 .raise_for_status()
                 .json()

@@ -228,6 +228,7 @@ def verify_pipeline(root, coder, reviewer, failures):
     config = Settings(
         root / ("state-" + case),
         secrets.token_urlsafe(32),
+        project="v1-test",
         workflow="coding",
         engine="crew",
         repo=root / "repo",
@@ -279,7 +280,7 @@ def verify_pipeline(root, coder, reviewer, failures):
                 client.post(
                     "/v1/tasks",
                     headers={"Idempotency-Key": "probe-" + coder},
-                    json={"prompt": "Display the current build version", "project": "demo"},
+                    json={"prompt": "Display the current build version", "project": config.project},
                 )
                 .raise_for_status()
                 .json()

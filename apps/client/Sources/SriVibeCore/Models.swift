@@ -180,6 +180,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     public var selectedDeviceID: String?
     /// Nil is retained for configurations saved before Dock visibility existed.
     public var showsInDock: Bool?
+    /// Nil follows window width until the user chooses a sidebar size.
+    public var sidebarCollapsed: Bool?
     /// Nil is retained for configurations saved before language and theme preferences existed.
     public var interfaceLanguage: AppLanguage?
     public var appearance: AppAppearance?

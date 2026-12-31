@@ -1,5 +1,7 @@
 """Loopback-only ASGI fixture. No production config can enable these faults."""
 
+import json
+
 from fastapi.responses import JSONResponse
 
 from keymote_server.app import create_app
@@ -35,7 +37,7 @@ def client_faults():
                 return await JSONResponse(
                     {
                         "version": 1,
-                        "project": "demo",
+                        "project": json.loads(response[1]["body"])["project"],
                         "workflow": "plan",
                         "engine": "demo",
                         "offline": True,

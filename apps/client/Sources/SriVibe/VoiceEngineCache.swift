@@ -16,11 +16,11 @@ struct VoiceEngineKey: Equatable, Sendable {
         let input = preferred?.device ?? VoiceAudio.read(system, kAudioHardwarePropertyDefaultInputDevice, AudioDeviceID(0))
         let output = VoiceAudio.read(system, kAudioHardwarePropertyDefaultOutputDevice, AudioDeviceID(0))
         let rate = input.flatMap { VoiceAudio.read($0, kAudioDevicePropertyNominalSampleRate, 0.0) }
-        return Self(microphone: preferred?.id ?? "", processing: enhanced, duck: options.duck,
+        return Self(microphone: preferred?.id ?? "", processing: enhanced, duck: options.ducksOutput,
                     input: input ?? 0, output: output ?? 0, sampleRate: rate ?? 0)
     }
 
-    var reusable: Bool { input != 0 && output != 0 && sampleRate > 0 }
+    var reusable: Bool { !processing && input != 0 && output != 0 && sampleRate > 0 }
 }
 
 // Serializes cold configuration with Fn-down. The main actor only enqueues
@@ -36,19 +36,6 @@ final class VoiceEngineCache<Hardware: AnyObject & Sendable>: @unchecked Sendabl
     private let queue = DispatchQueue(label: "app.keymote.voice.engine", qos: .userInitiated)
     private var idle: (VoiceEngineKey, Hardware)?
     private var generation: UInt64 = 0
-
-    func preload(refreshIdleOnly: Bool = false, key: @escaping @Sendable () -> VoiceEngineKey,
-                 make: @escaping @Sendable (VoiceEngineKey) throws -> Hardware) {
-        queue.async { [self] in
-            // Voice processing itself changes the HAL device list. A notification
-            // must never compete with a checked-out engine or a pending warmup.
-            guard !refreshIdleOnly || idle != nil else { return }
-            let route = key()
-            guard route.reusable, idle?.0 != route else { return }
-            idle = nil
-            if let hardware = try? make(route) { idle = (route, hardware) }
-        }
-    }
 
     func take(_ key: VoiceEngineKey, fresh: Bool = false, make: () throws -> Hardware) rethrows -> Lease {
         try queue.sync {
@@ -93,7 +80,7 @@ final class VoiceEngine: @unchecked Sendable {
             input.isVoiceProcessingBypassed = false
             input.isVoiceProcessingAGCEnabled = true
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(
-                enableAdvancedDucking: false, duckingLevel: options.duck ? .mid : .min)
+                enableAdvancedDucking: false, duckingLevel: options.ducksOutput ? .mid : .min)
         }
         processingMS = Int((ContinuousClock.now - began) / .milliseconds(1))
         fallback = !VoiceAudio.select(options.microphone, input: input)

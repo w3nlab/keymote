@@ -45,6 +45,8 @@ private final class SampleRecognition: SpeechRecognizer {
     let level = 0.0
     var started = false
     var spoken = "please shorten"
+    var preview: (@MainActor (String) -> Void)?
+    func startPreview(_ publish: @escaping @MainActor (String) -> Void) { preview = publish }
     func start() async throws { started = true }
     func finish() async throws -> VoiceTranscript { VoiceTranscript(text: spoken) }
     func cancel() {}
@@ -54,6 +56,7 @@ private actor TestProcessor: VoiceTextProcessor {
     private(set) var requests: [TextProcessingRequest] = []
     func process(_ request: TextProcessingRequest) async throws -> String {
         requests.append(request)
+        if request.mode == .dictate && request.transcript == "please shorten" { return "Please shorten." }
         return "final " + request.mode.rawValue
     }
 }
@@ -106,7 +109,7 @@ private actor TestProcessor: VoiceTextProcessor {
             let payload = try PromptBuilder.input(request)
             #expect(!payload.contains(document.before) && !payload.contains(document.after))
             #expect(request.tone == .formal)
-            #expect(document.writes.last == "final " + mode.rawValue)
+            #expect(document.writes.last == (mode == .dictate ? "Please shorten" : "final " + mode.rawValue))
         }
         let pair = await processor.requests.suffix(2)
         let inputs = try pair.map(PromptBuilder.input)
@@ -279,7 +282,7 @@ private actor TransientProcessingFailure: VoiceTextProcessor {
         let request = try #require(await processor.requests.last)
         #expect(request.selectedText == nil)
         #expect(field.writes.isEmpty && copied.isEmpty)
-        #expect(saved.last?.text == "final " + mode.rawValue)
+        #expect(saved.last?.text == (mode == .dictate ? "Please shorten." : "final " + mode.rawValue))
         #expect(saved.last?.language == (mode == .translate ? "English" : nil))
         controller.handle(mode == .translate ? .confirm : .cancel, configuration: config, remote: true)
         #expect(!controller.active)
@@ -489,10 +492,12 @@ private actor EchoFormattingProcessor: VoiceTextProcessor {
     var request = TextProcessingRequest(mode: .dictate, transcript: outlineSpeech, targetLanguage: nil,
                                         selectedText: nil, style: .assistant, subject: false, dictionary: [])
     let structured = "## 任务\n\n- [ ] 测试\n- [ ] 代码审核"
+    #expect(VoiceFormattingResult.resolve("錄音測試", for: request) == "录音测试")
     #expect(VoiceFormattingResult.resolve(structured, for: request) == structured)
     for mode in [VoiceMode.edit, .translate] {
         request = TextProcessingRequest(mode: mode, transcript: outlineSpeech, targetLanguage: nil,
                                         selectedText: nil, style: .assistant, subject: false, dictionary: [])
+        #expect(VoiceFormattingResult.resolve("錄音測試", for: request) == "錄音測試")
         #expect(VoiceFormattingResult.resolve(outlineSpeech, for: request) == outlineSpeech)
     }
     for speech in ["原样输出。" + outlineSpeech, "帮我分析项目并用 Markdown 输出开发计划。", "以下内容整理成有序列表：第一点，写测试；第三点，代码审核。",
@@ -737,11 +742,12 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     }
     controller.cancel()
     audio.spoken = "风速如何？"
+    field.after = "" // Full question at the end of the field.
     controller.handle(.start(.dictate),configuration:config,remote:false)
     try await waitUntil { controller.session?.state == .recording }
     controller.handle(.finish,configuration:config,remote:false)
     try await waitUntil { !controller.active }
-    #expect(field.writes == ["final dictate"])
+    #expect(field.writes == ["风速如何？"])
 }
 
 @Test func blankTranscriptionIsDistinctFromMalformedResponse() throws {
@@ -981,6 +987,7 @@ private struct WrongLanguageProcessor: VoiceTextProcessor {
     voice.spoken = "现在有个问题，比如说我在 A 应用的输入框中激活了转录，然后呢，在转录完成之前，我切换到了 B 应用，B 应用这时就不知道要插入到哪里，然后就会弹出提示，说不知道要插入哪里，这个怎么处理？"
     let expected = "在 A 应用的输入框中启动语音转录后，若在转录完成前切换至 B 应用，系统将无法确定文本的插入位置，并弹出提示。如何解决这一问题？"
     let field = TestDestination()
+    field.after = "" // Dictate the full question at the end of the field.
     field.scene = .coding
     field.selected = ""
     actor Fixture: VoiceTextProcessor {
@@ -1671,4 +1678,154 @@ private actor RetryingAssistant: VoiceTextProcessor {
         try await waitUntil { !controller.active }
         #expect(await processor.requests.last?.mode == mode)
     }
+}
+
+@Test @MainActor func livePreviewOnlyWritesFinalTranscript() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+    field.selected = ""
+    audio.spoken = "完整录音 Metal"
+    var config = configuration()
+    config.smartVoice?.ai = false
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    controller.handle(.start(.dictate), configuration: config, remote: false)
+    try await waitUntil { controller.session?.state == .recording }
+    let preview = try #require(audio.preview)
+    preview("临时预览")
+    let panel = try #require(hud.previewPanel)
+    #expect(panel.ignoresMouseEvents && panel.frame.minY > hud.panel.frame.maxY)
+    #expect(panel.frame.height > 0 && panel.frame.width > 0)
+    let height = panel.frame.height
+    let shortWidth = panel.frame.width
+    #expect(shortWidth < 100)
+    preview(String(repeating: "这是一段连续录音，", count: 12) + "\n现在测试一下 Metal 加速的实时预览效果。")
+    #expect(panel.frame.height == height && height <= 32)
+    try await waitUntil { panel.frame.width == 444 }
+    #expect(abs(panel.frame.midX - hud.panel.frame.midX) <= 0.5)
+    preview("缩短")
+    try await waitUntil { panel.frame.width < 80 }
+    #expect(panel.frame.height == height)
+    #expect(abs(panel.frame.midX - hud.panel.frame.midX) <= 0.5)
+    #expect(field.writes.isEmpty && hud.result.isEmpty)
+    controller.handle(.finish, configuration: config, remote: false)
+    preview("过期结果")
+    #expect(hud.previewPanel == nil)
+    try await waitUntil { !controller.active }
+    #expect(field.writes == [audio.spoken])
+}
+
+@Test func dictationRejectsAnswersAndCompletedTasks() {
+    func polish(_ spoken: String, _ generated: String) -> String {
+        let request = TextProcessingRequest(mode: .dictate, transcript: spoken, targetLanguage: nil,
+                                            selectedText: nil, style: .general, subject: false, dictionary: [])
+        return VoiceFormattingResult.resolve(generated, for: request)
+    }
+    let answer = "开放权重是指模型的参数权重对公众或研究者开放，允许他们访问、使用和进一步研究这些参数。"
+    #expect(polish("开放群众是什么意思？", answer) == "开放群众是什么意思？")
+    #expect(polish("开放群众是什么意思", answer) == "开放群众是什么意思？")
+    #expect(polish("如何安装 Docker", "先下载安装包。") == "如何安装 Docker")
+    #expect(polish("帮我写一封邮件", "尊敬的客户，您好！") == "帮我写一封邮件")
+    #expect(polish("解释一下缓存", "缓存是一种临时存储。") == "解释一下缓存")
+    #expect(polish("怎么配置？", "怎么配置？你可以打开设置。") == "怎么配置？")
+    #expect(polish("What does ASR mean?", "ASR stands for automatic speech recognition.") == "What does ASR mean?")
+    #expect(polish("嗯就是帮我写一封邮件", "帮我写一封邮件。") == "帮我写一封邮件。")
+    #expect(polish("这个要怎么做？", "如何操作？") == "如何操作？")
+    var assistant = TextProcessingRequest(mode: .edit, transcript: "开放群众是什么意思？", targetLanguage: nil,
+                                          selectedText: nil, style: .assistant, subject: false, dictionary: [])
+    assistant.assistant = true
+    #expect(VoiceFormattingResult.resolve(answer, for: assistant) == answer)
+    #expect(polish("明天交付", "明天交付。") == "明天交付。")
+}
+
+@Test func dictationCleansHesitationsEvenOnFallback() {
+    let spoken = "像这种开放权重，呃，千问四的 ASR 这种，呃，开放权重一般等官方发布多久之后会出来。"
+    let request = TextProcessingRequest(mode: .dictate, transcript: spoken, targetLanguage: nil,
+                                        selectedText: nil, style: .general, subject: false, dictionary: [])
+    let polished = "千问 4 ASR 正式发布后，一般要等多久才会开放权重？"
+    #expect(VoiceFormattingResult.resolve(polished, for: request) == polished)
+    for result in [spoken, "官方一般会在四个月后发布。"] {
+        #expect(VoiceFormattingResult.resolve(result, for: request) == "千问四的 ASR 开放权重一般等官方发布多久之后会出来？")
+    }
+    for literal in ["逐字保留，呃，测试。", "他说“嗯，好的”。", "我需要这种效果。", "余额，金额，额度。"] {
+        #expect(VoiceFormattingResult.preserveIntent(literal, transcript: literal) == literal)
+    }
+}
+
+@Test func previewTypesCorrectionsWithoutReplayingUnchangedText() {
+    var typing = PreviewTyping()
+    #expect(typing.update("千问") == "千")
+    #expect(typing.advance() == "千问")
+    #expect(typing.advance() == nil)
+    #expect(typing.update("开放群众测试", reduceMotion: true) == "开放群众测试")
+    #expect(typing.update("开放权重测试") == "开放群测试")
+    #expect(typing.advance() == "开放测试")
+    #expect(typing.advance() == "开放权测试")
+    #expect(typing.advance() == "开放权重测试")
+    #expect(typing.update("开放权重测试中英") == "开放权重测试中")
+    #expect(typing.update("开放权重测试中👩‍💻") == "开放权重测试中👩‍💻")
+    #expect(typing.advance() == nil)
+    let long = String(repeating: "实时转写", count: 40)
+    var last = typing.update(long)
+    for _ in 1..<10 { last = typing.advance() ?? last }
+    #expect(last == long)
+    #expect(typing.advance() == nil)
+}
+
+@Test func periodDependsOnCursorPosition() {
+    func fragment(_ text: String, _ before: String, _ after: String) -> String {
+        VoiceInsertion.inlineDictation(text, before: before, after: after)
+    }
+    #expect(fragment("权重。", "开放", "模型") == "权重")
+    #expect(fragment("权重。", "开放", "。") == "权重")
+    #expect(fragment("模型。", "开放权重", "") == "模型。")
+    #expect(fragment("模型。", "开放权重", "\n下一行") == "模型。")
+    #expect(fragment("下一句。", "上一句。", "后文") == "下一句。")
+    #expect(fragment("3.5.", "version ", " beta") == "3.5")
+    #expect(fragment("第一句。第二句。", "前文", "后文") == "第一句。第二句。")
+    #expect(fragment("真的吗？", "他说", "然后") == "真的吗")
+    #expect(fragment("三点？！", "下午", "开会") == "三点")
+    #expect(fragment("三点 。", "下午", "？") == "三点")
+    #expect(fragment("三点。？", "下午", "开会") == "三点")
+    #expect(fragment("what?!", "test ", " now") == "what")
+    #expect(fragment("几点？", "今天", "") == "几点？")
+    #expect(fragment("几点？", "今天", "\n下一段") == "几点？")
+    #expect(fragment("问号？", "", "") == "问号？")
+    #expect(fragment("...", "Wait", " here") == "...")
+    #expect(fragment("。", "测试", "后文") == "。")
+}
+
+@Test @MainActor func rawDictationRepairsWordWithoutExtraPeriod() async throws {
+    let field = TestDestination(), audio = SampleRecognition()
+    field.selected = ""
+    field.before = "今天下午"
+    field.after = "开会。"
+    audio.spoken = "三点。"
+    var config = configuration()
+    config.smartVoice?.ai = false
+    config.smartVoice?.context = false
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    controller.handle(.start(.dictate), configuration: config, remote: false)
+    controller.handle(.finish, configuration: config, remote: false)
+    try await waitUntil { !controller.active }
+    #expect(field.writes == ["三点"])
+}
+
+@Test @MainActor func inlineRepairStripsQuestionMarksWithAndWithoutPolish() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), processor = EchoFormattingProcessor()
+    field.selected = ""
+    field.before = "今天下午"
+    field.after = "开会？"
+    audio.spoken = "几点？"
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field },
+                                            processor: { _, _ in processor })
+    defer { controller.stop() }
+    for enabled in [false, true] {
+        var config = configuration()
+        config.smartVoice?.ai = enabled
+        controller.handle(.start(.dictate), configuration: config, remote: false)
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active }
+    }
+    #expect(field.writes == ["几点", "几点"])
 }

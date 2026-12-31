@@ -56,18 +56,10 @@ struct SettingsRootView: View {
         }
     }
 
-    private func sidebar(compact: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                KMTheme.Signature()
-                if !compact {
-                    Text("Keymote").font(.system(size: 20, weight: .semibold, design: .rounded)).foregroundStyle(.white)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
-            .padding(.horizontal, compact ? 0 : 6)
-            .frame(height: 32)
-            .padding(.bottom, 24)
+    private func sidebar(windowWidth: CGFloat) -> some View {
+        SettingsSidebar(windowWidth: windowWidth, collapsed: Binding(
+            get: { model.configuration.sidebarCollapsed }, set: model.setSidebarCollapsed
+        )) { compact in
             ForEach(SettingsTab.allCases, id: \.self) { tab in
                 if tab == .permissions {
                     Color.white.opacity(0.16).frame(height: 1).padding(10)
@@ -78,7 +70,7 @@ struct SettingsRootView: View {
                 }
                 .keyboardShortcut(tab.shortcut, modifiers: .command)
             }
-            Spacer()
+        } footer: { compact in
             HStack(spacing: 8) {
                 Image(systemName: model.statusSymbol).font(.system(size: 19))
                     .foregroundStyle(model.remoteIsListening ? KMTheme.sidebarSuccess : Color.white.opacity(0.72))
@@ -87,21 +79,16 @@ struct SettingsRootView: View {
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
-            .padding(10)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(model.statusText)
             .help(model.statusText)
         }
-        .padding(.horizontal, compact ? 8 : 12)
-        .padding(.top, 45)
-        .padding(.bottom, 12)
-        .frame(width: compact ? 64 : 188)
-        .background(KMTheme.sidebar)
     }
 
     var body: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
-                sidebar(compact: geometry.size.width < 1089)
+                sidebar(windowWidth: geometry.size.width)
                 pages
             }
         }
@@ -155,7 +142,7 @@ struct SettingsRootView: View {
 
     private var deviceView: some View {
         SettingsPage {
-            Text(t("device")).settingsTitle()
+            SettingsPageHeader(t("device"))
             applicationSettings
             SettingsSection(title: localized("遥控器", "Remote"), symbol: "dot.radiowaves.left.and.right") {
                 SettingsRow(title: t("activeRemote"), detail: "Apple Siri Remote · Xiaomi MIRC") {
@@ -223,7 +210,7 @@ struct SettingsRootView: View {
     }
 
     private var mappingsView: some View {
-        HStack(alignment: .top, spacing: 0) {
+        SettingsSplitView(sidebarWidth: 210, spacing: 0) {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(localized("应用配置", "App profiles")).sectionHeading()
@@ -236,7 +223,7 @@ struct SettingsRootView: View {
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(model.profiles, id: \.self) { profile in
-                            Button { selectedProfile = profile } label: {
+                            SettingsSelectableRow(selected: selectedProfile == profile) { selectedProfile = profile } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: profile.symbol)
                                         .font(.system(size: 15))
@@ -250,8 +237,6 @@ struct SettingsRootView: View {
                                     }
                                 }
                             }
-                            .buttonStyle(SettingsSelectionStyle(selected: selectedProfile == profile, inset: 12))
-                            .accessibilityAddTraits(selectedProfile == profile ? [.isSelected] : [])
                             .help(model.profileName(profile))
                         }
                     }
@@ -286,9 +271,8 @@ struct SettingsRootView: View {
                     .padding(.bottom, 8)
             }
             .padding(12)
-            .frame(width: 210)
-            .frame(maxHeight: .infinity).background(KMTheme.rail)
-            KMTheme.line.frame(width: 1)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(KMTheme.rail)
+        } detail: {
             VStack(spacing: 0) {
                 HStack {
                     Text(model.profileName(selectedProfile)).panelTitleStyle()
@@ -309,9 +293,7 @@ struct SettingsRootView: View {
                 layoutEditor
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .sheet(isPresented: $showsCreateProfile) {
             CreateProfileSheet(model: model, source: selectedProfile) { profile in
                 selectedProfile = profile
@@ -372,15 +354,13 @@ struct SettingsRootView: View {
 
     private var permissionsView: some View {
         SettingsPage {
-            HStack {
-                Text(t("permissions")).settingsTitle()
-                Spacer()
+            SettingsPageHeader(t("permissions"), actions: {
                 Button {
                     model.refreshPermissions()
                     model.refreshMicrophonePermission()
                 } label: { Label(t("refresh"), systemImage: "arrow.clockwise") }
                 .buttonStyle(SettingsAction(kind: .primary))
-            }
+            })
             SettingsSection(title: localized("系统权限", "System permissions"), symbol: "lock.shield") {
                 permissionRow(localized("输入监控", "Input Monitoring"), description: t("inputDescription"),
                               symbol: "keyboard", granted: model.inputMonitoringGranted) {
@@ -400,22 +380,19 @@ struct SettingsRootView: View {
 
     private func permissionRow(_ title: String, description: String, symbol: String, granted: Bool,
                                request: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 17)).frame(width: 24)
-            SettingsRow(title: title, detail: description) {
-                if granted {
-                    StatusLine(title: localized("已授权", "Granted"), active: true)
-                } else {
-                    Button(localized("请求权限", "Request access"), action: request)
-                        .accessibilityLabel(localized("请求权限", "Request access") + " · " + title)
-                }
+        SettingsRow(title: title, detail: description, symbol: symbol) {
+            if granted {
+                StatusLine(title: localized("已授权", "Granted"), active: true)
+            } else {
+                Button(localized("请求权限", "Request access"), action: request)
+                    .accessibilityLabel(localized("请求权限", "Request access") + " · " + title)
             }
         }.padding(.vertical, 6)
     }
 
     private var cloudView: some View {
         SettingsPage {
-            Text(localized("模型管理", "Models")).settingsTitle()
+            SettingsPageHeader(localized("模型管理", "Models"))
             SettingsTabs(title: localized("模型类型", "Model type"), selection: $modelTab, options: [
                 (.speech, localized("语音识别模型", "Speech recognition")),
                 (.language, localized("内容处理模型", "Text processing")),
@@ -426,8 +403,9 @@ struct SettingsRootView: View {
             } else if modelTab == .speech {
                 LocalModelsView(model: model)
             } else {
-                Label(localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。", "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."), systemImage: "lock")
-                    .settingsNote().notice()
+                SettingsNotice(text: localized("凭据加密保存在本机，解密密钥由 macOS 钥匙串保管。",
+                                               "Credentials are encrypted locally. The decryption key is stored in macOS Keychain."),
+                               symbol: "lock")
                 ForEach([CloudProvider.openAI, .openRouter, .anthropic], id: \.self) { provider in
                     CloudProviderCard(model: model, provider: provider)
                 }
@@ -440,12 +418,10 @@ struct SettingsRootView: View {
 
     private var diagnosticsView: some View {
         SettingsPage {
-            HStack {
-                Text(t("diagnostics")).settingsTitle()
-                Spacer()
+            SettingsPageHeader(t("diagnostics"), actions: {
                 Button { model.copyDiagnostics() } label: { Label(t("copyDiagnostics"), systemImage: "doc.on.doc") }
                     .buttonStyle(SettingsAction(kind: .primary))
-            }
+            })
             SettingsSection(title: t("runtimeStatus"), symbol: "waveform.path.ecg") {
                 if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.superlogical.rex").isEmpty {
                     SettingsRow(title: localized("Rex 多行输入", "Rex multiline input"), detail: rexStatus) {
@@ -471,7 +447,7 @@ struct SettingsRootView: View {
             }
             SettingsSection(title: localized("事件日志 · 最近 20 条", "Event log · Last 20 events"), symbol: "text.alignleft") {
                 if model.diagnostics.isEmpty {
-                    Label(t("noDiagnostics"), systemImage: "tray").settingsNote().notice()
+                    SettingsEmptyState(t("noDiagnostics"), symbol: "tray")
                 } else {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(Array(model.diagnostics.suffix(20).enumerated()), id: \.offset) { _, line in
@@ -494,7 +470,7 @@ struct SettingsRootView: View {
                     .textSelection(.enabled)
                 }
             }
-            Label(t("v1Scope"), systemImage: "info.circle").settingsNote().notice()
+            SettingsNotice(text: t("v1Scope"))
         }
     }
 
@@ -519,23 +495,21 @@ struct CreateProfileSheet: View {
         model.language == .chinese ? chinese : english
     }
 
+    private var duplicateName: String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, model.profiles.contains(where: {
+            model.profileName($0).caseInsensitiveCompare(trimmed) == .orderedSame
+        }) else { return nil }
+        return text("此名称已存在，请使用其他名称。", "This name already exists. Choose another name.")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(text("创建 Profile", "Create profile")).panelTitleStyle()
-                Text(text("复制现有配置作为起点，之后可独立编辑。", "Start with a copy of an existing profile, then edit it independently."))
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(text("名称", "Name")).font(KMTheme.heading)
-                TextField(text("例如：客厅浏览器", "e.g. Living room browser"), text: $name)
-                    .focused($nameIsFocused).settingsField(focused: nameIsFocused)
-                if !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                   model.profiles.contains(where: { model.profileName($0).caseInsensitiveCompare(name.trimmingCharacters(in: .whitespacesAndNewlines)) == .orderedSame }) {
-                    Text(text("此名称已存在，请使用其他名称。", "This name already exists. Choose another name."))
-                        .font(.caption).foregroundStyle(KMTheme.danger)
-                }
-            }
+        SettingsSheet(text("创建 Profile", "Create profile")) {
+            Text(text("复制现有配置作为起点，之后可独立编辑。", "Start with a copy of an existing profile, then edit it independently."))
+                .settingsNote()
+            SettingsFormField(title: text("名称", "Name"), text: $name,
+                              placeholder: text("例如：客厅浏览器", "e.g. Living room browser"),
+                              error: duplicateName, focus: $nameIsFocused)
             VStack(alignment: .leading, spacing: 8) {
                 let title = text("复制配置自", "Copy mappings from")
                 SettingsRow(title: title) {
@@ -577,7 +551,7 @@ struct CreateProfileSheet: View {
             }
             .padding(16)
             .settingsSurface()
-            KMTheme.line.frame(height: 1)
+        } footer: {
             HStack {
                 Spacer()
                 Button(text("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -593,9 +567,7 @@ struct CreateProfileSheet: View {
             }
             .controlSize(.large)
         }
-        .padding(28)
         .frame(width: 480)
-        .settingsControls()
         .onAppear { nameIsFocused = true }
     }
 }

@@ -53,8 +53,7 @@ struct ModelTransferView: View {
     var body: some View {
         if progress.verifying {
             HStack {
-                ProgressView().controlSize(.small)
-                Text(chinese ? "正在校验并安装…" : "Verifying and installing…")
+                SettingsLoading(title: chinese ? "正在校验并安装…" : "Verifying and installing…")
                 Button(chinese ? "取消" : "Cancel", action: cancel)
             }
         } else {

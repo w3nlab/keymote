@@ -136,80 +136,72 @@ struct HistoryDetail: View {
         }
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        SettingsSheet(l("对照与纠正", "Compare and correct"), scrolls: true, actions: {
+            Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+        }) {
+            Text(
+                [
+                    item.app, item.scene.map { l($0.chineseName, $0.rawValue.capitalized) }, item.format?.title(model.language), item.delivery.map { L10n.delivery($0, model.language) }, item.models,
+                    "v\(item.version ?? 1)",
+                ].compactMap { $0 }.joined(separator: " · ")
+            ).settingsNote()
+            if let asr = item.recognitionMS, let ai = item.polishingMS {
+                Text(l("识别 ", "Recognition ") + "\(asr) ms · " + l("整理 ", "Polishing ") + "\(ai) ms").settingsNote()
+            }
+            if let raw = item.raw {
+                Text(l("原始转写", "Transcript")).sectionHeading()
+                highlight(item.text, raw).textSelection(.enabled)
+            } else {
+                Text(l("仅有整理结果", "Result only")).settingsNote()
+            }
+            Text(l("已保存结果", "Saved result")).sectionHeading()
+            highlight(item.raw ?? item.text, item.text).textSelection(.enabled)
+            SettingsField(title: l("编辑结果", "Edit result"), text: $draft, kind: .multiline(height: 96))
+            if draft != item.text { highlight(item.text, draft).textSelection(.enabled) }
             HStack {
-                Text(l("对照与纠正", "Compare and correct")).panelTitleStyle()
-                Spacer()
-                Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+                Button(l("复制", "Copy")) { _ = VoiceHistory.copy(draft) }
+                Button(l("纠正并学习…", "Learn correction…"), action: learn)
+                Button(l("保存版本", "Save version")) { commit(undo: false) }.disabled(
+                    draft.isEmpty || draft == item.text || busy)
+                if item.previous != nil { Button(l("撤销", "Undo")) { commit(undo: true) } }
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(
-                        [
-                            item.app, item.scene.map { l($0.chineseName, $0.rawValue.capitalized) }, item.format?.title(model.language), item.delivery.map { L10n.delivery($0, model.language) }, item.models,
-                            "v\(item.version ?? 1)",
-                        ].compactMap { $0 }.joined(separator: " · ")
-                    ).settingsNote()
-                    if let asr = item.recognitionMS, let ai = item.polishingMS {
-                        Text(l("识别 ", "Recognition ") + "\(asr) ms · " + l("整理 ", "Polishing ") + "\(ai) ms").settingsNote()
-                    }
-                    if let raw = item.raw {
-                        Text(l("原始转写", "Transcript")).sectionHeading()
-                        highlight(item.text, raw).textSelection(.enabled)
-                    } else {
-                        Text(l("仅有整理结果", "Result only")).settingsNote()
-                    }
-                    Text(l("已保存结果", "Saved result")).sectionHeading()
-                    highlight(item.raw ?? item.text, item.text).textSelection(.enabled)
-                    TextEditor(text: $draft).scrollContentBackground(.hidden).frame(minHeight: 96).settingsField()
-                    if draft != item.text { highlight(item.text, draft).textSelection(.enabled) }
-                    HStack {
-                        Button(l("复制", "Copy")) { _ = VoiceHistory.copy(draft) }
-                        Button(l("纠正并学习…", "Learn correction…"), action: learn)
-                        Button(l("保存版本", "Save version")) { commit(undo: false) }.disabled(
-                            draft.isEmpty || draft == item.text || busy)
-                        if item.previous != nil { Button(l("撤销", "Undo")) { commit(undo: true) } }
-                    }
-                    KMTheme.line.frame(height: 1)
-                    Toggle(l("在本机重新整理", "Polish locally"), isOn: $local).disabled(busy)
-                    Text((item.mode == .dictate && item.raw != nil ? l("使用原始转写。", "Using transcript. ") : l("使用已保存结果。", "Using saved text. ")) +
-                         (local ? l("仅在本机处理。", "Processed locally.") : l("文本与场景将发送到云端供应商。", "Text and scene will be sent to the provider."))).settingsNote()
-                    HStack {
-                        if local {
-                            Picker(l("本地模型", "Local model"), selection: $selected) {
-                                Text(l("请选择", "Select")).tag(LanguageModel?.none)
-                                ForEach(LanguageModel.allCases.filter(downloads.installed.contains)) { Text($0.rawValue).tag(Optional($0)) }
-                            }
-                        } else {
-                            SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
-                                             choices: CloudProvider.allCases) { $0.title }
-                            SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
-                        }
-                        SettingsSelector(title: l("格式", "Format"), selection: $format,
-                                         choices: VoiceFormatting.allCases) { $0.title(model.language) }
-                        Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
-                            busy || (local ? selected == nil : !model.cloudConfiguration(for: provider).isEnabled))
-                    }
-                    if let data = item.audio {
-                        HStack {
-                            Button(l("下载 WAV", "Export WAV")) { download(data) }
-                            Button(
-                                model.configuration.recognition.local ? l("本地重转写", "Retranscribe locally") + " · " + model.configuration.recognition.model.title : l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
-                                    + model.cloudConfiguration(for: audioProvider).transcriptionModel
-                            ) { run(audio: true) }.disabled(busy)
-                            Button(l("删除录音", "Delete audio"), role: .destructive) {
-                                var copy = item
-                                copy.audio = nil
-                                history.replace(copy)
-                                if !history.failed { item = copy }
-                            }.disabled(busy)
-                        }
-                    }
-                    if busy { ProgressView().controlSize(.small) }
-                    Text(status).settingsNote()
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(3)
+            KMTheme.line.frame(height: 1)
+            Toggle(l("在本机重新整理", "Polish locally"), isOn: $local).disabled(busy)
+            Text((item.mode == .dictate && item.raw != nil ? l("使用原始转写。", "Using transcript. ") : l("使用已保存结果。", "Using saved text. ")) +
+                 (local ? l("仅在本机处理。", "Processed locally.") : l("文本与场景将发送到云端供应商。", "Text and scene will be sent to the provider."))).settingsNote()
+            HStack {
+                if local {
+                    SettingsSelector(title: l("本地模型", "Local model"), selection: $selected,
+                                     choices: LanguageModel.allCases.filter(downloads.installed.contains),
+                                     none: l("请选择", "Select")) { $0.rawValue }
+                } else {
+                    SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
+                                     choices: CloudProvider.allCases) { $0.title }
+                    SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
+                }
+                SettingsSelector(title: l("格式", "Format"), selection: $format,
+                                 choices: VoiceFormatting.allCases) { $0.title(model.language) }
+                Button(l("重新整理", "Polish")) { run(audio: false) }.disabled(
+                    busy || (local ? selected == nil : !model.cloudConfiguration(for: provider).isEnabled))
             }
-        }.padding(24).frame(width: 700, height: 560).settingsControls()
+            if let data = item.audio {
+                HStack {
+                    Button(l("下载 WAV", "Export WAV")) { download(data) }
+                    Button(
+                        model.configuration.recognition.local ? l("本地重转写", "Retranscribe locally") + " · " + model.configuration.recognition.model.title : l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
+                            + model.cloudConfiguration(for: audioProvider).transcriptionModel
+                    ) { run(audio: true) }.disabled(busy)
+                    Button(l("删除录音", "Delete audio"), role: .destructive) {
+                        var copy = item
+                        copy.audio = nil
+                        history.replace(copy)
+                        if !history.failed { item = copy }
+                    }.disabled(busy)
+                }
+            }
+            if busy { SettingsLoading() }
+            Text(status).settingsNote()
+        }.frame(width: 700, height: 560)
             .onAppear {
                 draft = item.text
                 local = model.voiceOptions.polishingSource == .local || item.models?.contains(" · Local/") == true

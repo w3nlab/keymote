@@ -23,6 +23,7 @@ def start(state):
     env = dict(
         PATH=os.environ["PATH"],
         HOME=str(state.parent),
+        KEYMOTE_PROJECT="v1-test",
         KEYMOTE_STATE=str(state),
         KEYMOTE_PORT=str(port),
         KEYMOTE_ENGINE="crew",
@@ -64,7 +65,7 @@ def create(client, key):
     return (
         client.post(
             "/v1/tasks",
-            json={"prompt": "显示构建版本", "project": "demo"},
+            json={"prompt": "显示构建版本", "project": "v1-test"},
             headers={"Idempotency-Key": key},
         )
         .raise_for_status()

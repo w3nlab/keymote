@@ -12,6 +12,7 @@ struct ModelTestView: View {
     @State private var player: AVAudioPlayer?
     @State private var recorder: AVAudioRecorder?
     @State private var recording = false
+    @State private var playback: RecordingPlayback.Lease?
     @State private var pcm: Data?
     @State private var label = ""
     @State private var language = "auto"
@@ -27,12 +28,9 @@ struct ModelTestView: View {
     private var seconds: Double { Double(pcm?.count ?? 0) / 64000 }
 
     var body: some View {
-        VStack(alignment:.leading,spacing:14) {
-            HStack {
-                Text(l("本地识别对比","Local transcription test")).panelTitleStyle()
-                Spacer()
-                Button(l("完成","Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
-            }
+        SettingsSheet(l("本地识别对比","Local transcription test"), actions: {
+            Button(l("完成","Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+        }) {
             Text(l("同一段音频逐个测试，不上传、不写入历史或光标。","One recording, sequential tests. No upload, history or insertion.")).foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:12) {
                 LazyVGrid(columns:[GridItem(.flexible(),alignment:.leading),GridItem(.flexible(),alignment:.leading)]) {
@@ -60,7 +58,7 @@ struct ModelTestView: View {
             }.disabled(job != nil)
             HStack {
                 if job != nil {
-                    ProgressView().controlSize(.small)
+                    SettingsLoading()
                     Text(running?.title ?? l("准备音频…","Preparing…"))
                     Button(l("取消","Cancel")) { job?.cancel() }
                 } else {
@@ -80,7 +78,7 @@ struct ModelTestView: View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
         }
-        .padding(24).frame(width: 700, height: 580).settingsControls()
+        .frame(width: 700, height: 580)
         .onAppear {
             metal = model.configuration.recognition.metal
             beam = model.configuration.recognition.beam
@@ -90,6 +88,7 @@ struct ModelTestView: View {
             job?.cancel()
             player?.stop()
             recorder?.stop()
+            playback = nil
             recorder?.deleteRecording()
         }
     }
@@ -138,6 +137,7 @@ struct ModelTestView: View {
     private func record() {
         if let recorder, recording {
             recorder.stop()
+            playback = nil
             recording = false
             let url = recorder.url
             self.recorder = nil
@@ -161,6 +161,9 @@ struct ModelTestView: View {
                     AVNumberOfChannelsKey:1, AVLinearPCMBitDepthKey:16
                 ])
                 guard r.record() else { r.deleteRecording(); throw ASRError.audio }
+                if model.voiceOptions.preferences.pausesPlayback {
+                    playback = RecordingPlayback.Lease()
+                }
                 recorder = r
                 recording = true
                 error = ""

@@ -385,6 +385,7 @@ func TestLocalRehearsal(t *testing.T) {
 	})
 	g.token = os.Getenv("KEYMOTE_TEST_GATEWAY_TOKEN")
 	g.server = server
+	g.project = os.Getenv("KEYMOTE_TEST_PROJECT")
 	if phase != "" {
 		g.cursorFile = os.Getenv("KEYMOTE_TEST_CURSOR")
 	}

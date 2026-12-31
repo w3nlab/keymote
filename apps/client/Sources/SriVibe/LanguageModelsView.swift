@@ -49,7 +49,7 @@ struct LanguageModelsView: View {
                 KMTheme.line.frame(height: 1)
                 row(item)
             }
-            if !downloads.message.isEmpty { Text(downloads.message).foregroundStyle(KMTheme.warning).textSelection(.enabled) }
+            if !downloads.message.isEmpty { SettingsNotice(text: downloads.message, tone: .warning) }
         }
         .sheet(isPresented: $testing) { TextModelTestView(model: model, initial: test) }
         .alert(deleting ? l("删除内容处理模型？","Delete text model?") : l("下载内容处理模型？","Download text model?"),
@@ -92,10 +92,10 @@ struct LanguageModelsView: View {
             HStack {
                 Text(item.rawValue).font(KMTheme.heading).help(String(item.revision.prefix(8)))
                 if installed {
-                    Text(selected ? l("已选用","Selected") : l("已安装","Installed")).foregroundStyle(KMTheme.positiveText)
+                    SettingsBadge(title: selected ? l("已选用", "Selected") : l("已安装", "Installed"), tone: .success)
                 }
                 if installed && model.voiceOptions.usesLocalAssistant && model.voiceOptions.localAssistantModel == item {
-                    Text(l("助手","Assistant")).foregroundStyle(KMTheme.positiveText)
+                    SettingsBadge(title: l("助手", "Assistant"), tone: .info)
                 }
                 if runtime.loaded == item { Text(runtime.device) }
                 Spacer()

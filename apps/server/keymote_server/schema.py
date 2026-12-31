@@ -197,7 +197,11 @@ def migrate(db, path, project, workflow, backup):
                 (template, json.dumps(definition(mode, roles), ensure_ascii=False)),
             )
         keys = {r[0] for r in db.execute("SELECT DISTINCT project FROM legacy_tasks")}
-        for key in sorted(keys | {project}):
+        # Only configured v1 deployments and imported history need a legacy team.
+        # The built-in demo is provisioned through the regular project registry.
+        if project != "demo":
+            keys.add(project)
+        for key in sorted(keys):
             pid, tid = create_legacy(db, key, workflow, archived=key != project)
             db.execute(
                 """

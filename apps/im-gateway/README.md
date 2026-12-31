@@ -21,7 +21,7 @@ Go 1.23 或更新版本，无第三方 Go 依赖。默认保留 v1 单群模式�
 
 [环境变量模板](.env.example)只用于填写外部服务管理器参数。不要提交任何实际密钥。网关进程单独运行，不读取 Mac 令牌或模型凭据。
 
-1. 先在服务端与网关配置相同的 KEYMOTE_PROJECT 和独立的 KEYMOTE_GATEWAY_TOKEN。令牌至少 24 个随机 ASCII 字符，不能复用 Mac 令牌。
+1. 设 `KEYMOTE_MULTIPROJECT=0`，在服务端与网关配置相同的 `KEYMOTE_PROJECT`（例如 `v1-example`）和独立的 `KEYMOTE_GATEWAY_TOKEN`。默认 `demo` 项目使用上面的 v2 多项目路由。令牌至少 24 个随机 ASCII 字符，不能复用 Mac 令牌。
 2. 两端 KEYMOTE_TELEGRAM_USERS 填允许发起任务的数字用户 ID，逗号分隔。服务端单独填写 KEYMOTE_TELEGRAM_APPROVERS，仅该子集可审批。配置 TELEGRAM_CHAT 为目标群的负数 ID。
 3. 设置 TELEGRAM_BOT_NAME、TELEGRAM_BOT_TOKEN 和独立随机的 TELEGRAM_WEBHOOK_SECRET。将 KEYMOTE_CURSOR 指向网关用户独占的持久文件。切换群或项目应核对并更换游标文件。首次连接从事件 0 开始，会补发已有关键事件，接真实群前请使用干净的测试实例。
 4. 在本目录构建 `go build -o ../../.build/keymote-telegram .`。服务只监听 127.0.0.1:8787。仅将 /telegram 通过 HTTPS 转发给网关，保留 X-Telegram-Bot-Api-Secret-Token 请求头。按 [Telegram setWebhook 文档](https://core.telegram.org/bots/api#setwebhook) 注册匹配的 secret_token 与 message、callback_query 更新。仓库中不自动创建 webhook。

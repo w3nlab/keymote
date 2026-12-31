@@ -35,42 +35,72 @@
 - 控件文字 13 pt，说明 12 pt。计时数值用等宽数字。长说明换行，模型 ID 和项目名称过长时从中间截断。
 - 标准内容列最大宽度 760 pt，四周留白 40 pt，分区间距 20 pt。固定页头与滚动内容共用 `settingsColumn()`。
 - `SettingsSection` 自带卡片和标题，水平内边距 20 pt，垂直内边距 16 pt。白色或蓝灰卡片使用 12 pt 圆角，阴影仅绘制在卡片背景。避免嵌套卡片。
-- 主侧栏从 188 pt 折叠至 64 pt 后保留图标、悬停提示、快捷键和辅助功能标签。列表选中行使用 10 pt 圆角，横向标签使用胶囊形。
+- 主侧栏展开时宽 188 pt，折叠后宽 64 pt，保留声波标记、菜单图标、状态图标和选中底色。各入口保留悬停提示、快捷键和辅助功能标签。列表选中行使用 10 pt 圆角，横向标签使用胶囊形。
+- 点侧栏底部的双箭头或按 `⌃⌘S` 可随时收起或展开。手动选择保存在本机，切换页面、调整窗口和重启时继续沿用。右键点双箭头，选择「跟随窗口宽度」恢复默认行为，窗宽小于 1089 pt 时自动收起。
 - 按钮按下时以 0.2 秒缓出动画缩至 95%。整行操作和开启减少动态效果的用户不使用缩放。搜索框和选择器使用 8 pt 圆角。保留原生开关、系统对话框、遥控器示意图和录音胶囊的形态。
 
 ![浅色设备页](docs/screens/zh-device.png)
 ![深色窄窗](docs/screens/en-device.png)
 
-## 组件选用
+## 公共组件
 
-输入框和标签切换见 [SettingsFields.swift](Sources/SriVibe/DesignSystem/SettingsFields.swift)，公共控件见 [SettingsControls.swift](Sources/SriVibe/DesignSystem/SettingsControls.swift)，导航见 [SettingsComponents.swift](Sources/SriVibe/SettingsComponents.swift)。
+SwiftUI 组件集中在 [DesignSystem](Sources/SriVibe/DesignSystem)。页面负责文案、数据、校验和操作，组件负责布局、外观和交互状态。所有设置页和 AI 团队共用 `KMTheme`，新增样式应先检查已有语义颜色、字号和尺寸。
 
-| 场景 | 组件 | 使用方式 |
-| --- | --- | --- |
-| 标准设置页 | SettingsPage | 首行使用 settingsTitle()，内容按 SettingsSection 分组 |
-| 分栏、固定页头、弹窗 | settingsControls() | 在容器上统一字体、底色、按钮、开关和强调色 |
-| 普通设置项 | SettingsRow、SettingsSwitch、SettingsLink | 左侧标题与可换行说明，右侧放值或操作 |
-| 操作 | SettingsAction | primary 用蓝底白字，secondary 用蓝色描边，text 悬停下划线，icon 补充朗读标签，row 整行可点 |
-| 删除或移除 | Button(role: .destructive) | 用明确动词和危险色，禁用时降低透明度 |
-| 单选与数值 | SettingsSelector、TimingControl | 下拉支持方向键、回车与退出，步进器到边界时禁用对应按钮 |
-| 标签切换 | SettingsTabs | 适用于模型类型、识别方式、质量和词条筛选，左右键可切换 |
-| 搜索与输入 | SettingsSearch、settingsField() | 常态 1 pt 轮廓，聚焦时 2 pt 蓝线。已有焦点绑定的控件使用 settingsField(focused:) |
-| 编辑弹窗 | panelTitleStyle()、ProjectForm | 标题和操作区固定，长表单在两者之间滚动 |
-| 导航与列表 | SidebarItem、SettingsSelectionStyle | 复用选中、悬停、按压和辅助功能状态 |
-| 状态和提示 | StatusLine、settingsNote()、notice() | 短状态用图点和文字，长说明允许换行，块级提示用半透明雾蓝底 |
+| 编号 | 场景 | 组件 | 页面示例 |
+| --- | --- | --- | --- |
+| 01 | 内容列与滚动 | `SettingsPage` | 设备、语音、模型、AI 团队。固定页头和滚动区使用同一条对齐线 |
+| 02 | 页标题、上下文与操作 | `SettingsPageHeader` | 页标题旁切换项目，右侧放状态与新建任务 |
+| 03 | 分区卡片 | `SettingsSection` | 任务概览、项目团队、资产权限。分区操作放在 `actions` |
+| 04 | 主从分栏 | `SettingsSplitView` | 按键映射、任务、审批。共用分隔线和详情区 |
+| 05 | 弹窗 | `SettingsSheet` | 项目编辑、任务提交、语音历史、模型对比。长表单固定标题与底部操作 |
+| 06 | 侧栏与选中反馈 | `SettingsSidebar`、`SidebarItem`、`SettingsSelectionStyle` | 主侧栏展开、收起和选中状态 |
+| 07 | 标签切换 | `SettingsTabs` | 模型、语音和团队导航。支持左右方向键，窄窗优先保留文字 |
+| 08 | 设置项 | `SettingsRow` | 标题、可选图标、说明及右侧控件，长说明换行 |
+| 09 | 带说明的开关 | `SettingsSwitch` | 设备与语音偏好，保留系统开关行为 |
+| 10 | 卡片中的可点击行 | `SettingsList`、`SettingsListRow` | 任务概览、最近任务、资产名称。统一点击范围和悬停底色 |
+| 11 | 跳转行 | `SettingsLink` | 项目团队、授权资产、语音词典和启动应用。右侧显示值与箭头 |
+| 12 | 可选中行 | `SettingsSelectableRow` | 任务与审批列表、应用配置、按键图例。高亮始终留在列表内 |
+| 13 | 展开与收起 | `SettingsDisclosureRow`、`SettingsDisclosureStyle` | 云端服务、服务端统计、运行信息和高级设置 |
+| 14 | 只读键值行 | `SettingsMetadataRow` | 审批人、撤销人、授权记录、服务端指标 |
+| 15 | 操作按钮 | `SettingsAction` | 主操作、次操作、文字和图标按钮。移除等操作传入 `role: .destructive` |
+| 16 | 单选 | `SettingsSelector` | 模型、工作流、团队。支持显式默认项、无可选项、方向键、回车和退出 |
+| 17 | 数值步进 | `TimingControl` | 长按与双击时序。在上下限禁用对应按钮 |
+| 18 | 输入 | `SettingsField` | 单行、密钥、随内容增高的文本框和固定高度编辑器。支持外部焦点绑定 |
+| 19 | 带标题的表单项 | `SettingsFormField` | 项目、团队、资料与配置编辑。行内错误优先于说明 |
+| 20 | 搜索与筛选 | `SettingsSearch`、`SettingsFilterBar` | 任务、审批、历史、词典、写作场景。清空后保留搜索焦点 |
+| 21 | 短状态与标记 | `StatusLine`、`SettingsBadge` | 连接状态、任务进度、权限、模板版本、模型状态 |
+| 22 | 说明、警告与错误 | `SettingsNotice` | 工作流说明、授权变更、服务错误。按需提供关闭操作 |
+| 23 | 空列表 | `SettingsEmptyState` | 暂无任务、审批、授权资产、资料、词条、历史或诊断记录 |
+| 24 | 等待反馈 | `SettingsLoading` | 连接、保存、下载校验与提交。可传入当前操作文字 |
+
+### 对齐与交互
+
+- `SettingsPage` 和 `SettingsSheet` 自带 `settingsControls()`。自定义分栏使用同一套字体、强调色、开关和按钮。可展开的自定义卡片用 `settingsCard()` 获得与分区相同的内边距、背景和阴影。
+- 卡片内的普通行与可点击行共用 20 pt 文字起点。整行按钮最小高度 32 pt，文字与悬停底色左右各隔 12 pt，底色距卡片两边各 8 pt。点击范围覆盖整块底色。业务页直接使用 `SettingsLink` 或 `SettingsListRow`，无需额外补边距。
+- 独立设置项间距 16 pt。最近任务等密集列表可选择 `SettingsList(compact: true)`，行间距 4 pt。单独的分栏列表使用 `SettingsSelectableRow`，选中与未选中时的文字位置相同。
+- 按钮和标签用胶囊形，选中行用 10 pt 圆角，卡片用 12 pt 圆角，输入控件用 8 pt 圆角。图标按钮提供朗读标签。展开项读出状态，选中项提供选中标记，状态标识同时提供文字。
+- 说明与短标记使用 `SettingsTone` 对应的主题色。长文本用 `settingsNote()`，代码预览等自带排版的内容可用 `notice()`。服务器地址与令牌的连续输入使用 `settingsField(focused:)` 保留原有焦点顺序。
+- `ProjectForm` 在 `SettingsSheet` 之上管理保存、影响预览和二次确认。权限检查、审批与撤销逻辑保留在业务层。
+
+[页面与弹窗](Sources/SriVibe/DesignSystem/SettingsLayout.swift) · [列表行](Sources/SriVibe/DesignSystem/SettingsRows.swift) · [导航](Sources/SriVibe/DesignSystem/SettingsNavigation.swift) · [基础控件](Sources/SriVibe/DesignSystem/SettingsControls.swift) · [输入与筛选](Sources/SriVibe/DesignSystem/SettingsFields.swift) · [状态反馈](Sources/SriVibe/DesignSystem/SettingsFeedback.swift)
+
+按[页面验证步骤](../../DESIGN.md#验证改动)生成 `team-overview.png` 查看工作台，生成 `team-approvals.png` 检查分栏选中行。
 
 ## 新页面示例
 
 ```swift
 SettingsPage {
-    Text("设备").settingsTitle()
+    SettingsPageHeader("设备")
     SettingsSection(title: "遥控器", symbol: "dot.radiowaves.left.and.right") {
         SettingsRow(title: "连接状态") {
             StatusLine(title: model.statusText, active: model.remoteIsListening)
             Button("重新连接") { model.reconnect() }
         }
+        SettingsLink(title: "启动目标应用", value: model.tvApplicationName) {
+            model.chooseTVApplication()
+        }
     }
 }
 ```
 
-上线前在 965 × 640 和 1161 × 780 两种窗口下检查中英文布局，尤其是长项目名、团队页操作区和折叠侧栏。切换外观后复查禁用、选中、焦点、错误与离线状态。
+运行[组件布局测试](Tests/SriVibeTests/SettingsComponentTests.swift)与[页面渲染测试](Tests/SriVibeTests/SettingsLayoutTests.swift)后，在 965 × 640 和 1161 × 780 两种窗口下检查中英文布局。复查长项目名、折叠侧栏、悬停、选中、禁用、焦点、错误和离线状态。更多命令见[项目设计规范](../../DESIGN.md#验证改动)。

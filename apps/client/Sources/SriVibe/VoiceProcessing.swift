@@ -53,6 +53,11 @@ enum PromptBuilder {
         case .dictate:
             """
             Rewrite only the new transcript as clear, edited prose in the original language. Never translate dictation.
+            Remove hesitation sounds (呃、嗯), false starts and repeated topics. Turn rambling questions into
+            concise written questions, keeping every meaningful condition and technical term.
+            The speaker is addressing someone else. Only edit the message. Do not define terms, supply answers,
+            draft requested content or append advice. Keep ambiguous terms as spoken.
+            “帮我写一封邮件” → “帮我写一封邮件。” “这个词是什么意思” → “这个词是什么意思？”
             Keep Chinese in Chinese, including questions, and preserve embedded English technical terms.
             For rambling speech, restructure sentences beyond punctuation cleanup. Remove empty lead-ins and verbal
             tics such as 现在有个问题、然后呢、就是说 only when redundant. Merge repeated ideas without summarizing.
@@ -147,6 +152,7 @@ struct VoiceTranscript: Sendable {
 
 @MainActor
 protocol SpeechRecognizer {
+    func startPreview(_ publish: @escaping @MainActor (String) -> Void)
     var level: Double { get }
     var canRetry: Bool { get }
     func start() async throws
@@ -155,11 +161,35 @@ protocol SpeechRecognizer {
 }
 
 extension SpeechRecognizer {
+    func startPreview(_ publish: @escaping @MainActor (String) -> Void) {}
     var canRetry: Bool { false }
 }
 
 /// Existing field contents are local-only. Guard the fragment before both writing and saving.
 enum VoiceInsertion {
+    /// Remove the sentence ending from a fragment, whether ASR or polishing added it.
+    static func inlineDictation(_ text: String, before: String, after: String) -> String {
+        let left = before.trimmingCharacters(in: .whitespaces)
+        let right = after.trimmingCharacters(in: .whitespaces)
+        guard let previous = left.last, !previous.isNewline,
+              let next = right.first, !next.isNewline,
+              !"。！？.!?…".contains(previous) || "。！？.!?，,".contains(next),
+              let last = text.lastIndex(where: { !$0.isWhitespace }) else { return text }
+
+        let end = text.index(after: last)
+        var body = text[..<end]
+        while let mark = body.last, "。！？.!?，,".contains(mark) {
+            if mark == "." && body.hasSuffix("...") { break }
+            body = body.dropLast()
+        }
+        guard body.endIndex != end else { return text }
+        while let space = body.last, space.isWhitespace { body = body.dropLast() }
+        guard !body.isEmpty,
+              !body.contains(where: \.isNewline),
+              !body.contains(/[。！？]|[.!?]\s/) else { return text }
+        return String(body) + text[end...]
+    }
+
     static func atCursor(_ output: String, transcript: String, before: String, after: String) -> String? {
         let spaces = CharacterSet.whitespacesAndNewlines
         let result = output.trimmingCharacters(in: spaces)

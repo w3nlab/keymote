@@ -33,7 +33,7 @@ struct ProjectPanelView: View {
             case .deliverable(let task, let operationID):
                 DraftHandoffEditor(hub: hub, chinese: chinese, task: task, operationID: operationID)
             }
-        }.settingsControls()
+        }
     }
 }
 
@@ -55,22 +55,14 @@ struct ProjectForm<Content: View>: View {
     private var l: ProjectLabels { ProjectLabels(chinese: chinese) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            Text(impact == nil ? title : l("确认变更", "Review changes"))
-                .panelTitleStyle().lineLimit(2)
-            KMTheme.line.frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let impact { reviewImpact(impact) } else { content().disabled(busy) }
-                }.padding(2).frame(maxWidth: .infinity, alignment: .leading)
-            }
+        SettingsSheet(impact == nil ? title : l("确认变更", "Review changes"), scrolls: true) {
+            if let impact { reviewImpact(impact) } else { content().disabled(busy) }
+        } footer: {
             if let error {
-                Label(error, systemImage: "exclamationmark.triangle").font(KMTheme.note).foregroundStyle(KMTheme.danger).notice().accessibilityLabel(
-                    error)
+                SettingsNotice(text: error, tone: .error)
             }
-            KMTheme.line.frame(height: 1)
             HStack(spacing: 10) {
-                if busy { ProgressView().controlSize(.small) }
+                if busy { SettingsLoading() }
                 Spacer()
                 Button(impact != nil ? l("返回", "Back") : save == nil ? l("关闭", "Close") : l("取消", "Cancel")) {
                     if impact != nil {
@@ -117,7 +109,7 @@ struct ProjectForm<Content: View>: View {
                 }
             }
         }
-        .frame(width: 520, height: height).padding(24).interactiveDismissDisabled(busy)
+        .frame(width: 568, height: height + 2 * KMTheme.panelInset).interactiveDismissDisabled(busy)
     }
 
     private func ruleSummary(_ grant: TeamGrant?) -> String {
@@ -184,31 +176,13 @@ struct ProjectForm<Content: View>: View {
             }
         }
         if !impact.affected.isEmpty {
-            Label(
-                l(
+            SettingsNotice(
+                text: l(
                     "确认后将停止这些任务的后续访问，并使旧批准失效。已完成的外部操作无法自动撤回。",
                     "This stops further access and invalidates pending approvals. Completed actions cannot be undone automatically."
                 ),
-                systemImage: "exclamationmark.triangle"
-            ).settingsNote().notice()
-        }
-    }
-}
-
-struct ProjectField: View {
-    let title: String
-    @Binding var text: String
-    var placeholder: String = ""
-    var multiline = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).fontWeight(.medium)
-            if multiline {
-                TextEditor(text: $text).scrollContentBackground(.hidden)
-                    .frame(height: 72).settingsField().accessibilityLabel(title)
-            } else {
-                TextField(placeholder, text: $text).settingsField().accessibilityLabel(title)
-            }
+                tone: .warning
+            )
         }
     }
 }
@@ -247,9 +221,9 @@ private struct ProjectEditor: View {
                 }
             }
         ) {
-            ProjectField(
+            SettingsFormField(
                 title: l("项目名称", "Name"), text: $name, placeholder: l("例如，品牌运营", "e.g. Brand operations"))
-            ProjectField(title: l("工作说明（选填）", "Brief (optional)"), text: $brief, multiline: true)
+            SettingsFormField(title: l("工作说明（选填）", "Brief (optional)"), text: $brief, kind: .multiline(height: 72))
             if let original {
                 SettingsSwitch(
                     title: l("归档项目", "Archive project"),
@@ -261,10 +235,10 @@ private struct ProjectEditor: View {
                         .settingsNote()
                 }
             } else {
-                Label(
-                    l("创建项目无需绑定代码仓库，团队和资产稍后添加。", "No repository required. Add teams and assets later."),
-                    systemImage: "folder"
-                ).settingsNote().notice()
+                SettingsNotice(
+                    text: l("创建项目无需绑定代码仓库，团队和资产稍后添加。", "No repository required. Add teams and assets later."),
+                    symbol: "folder"
+                )
             }
         }.onAppear {
             name = original?.name ?? ""
@@ -306,19 +280,19 @@ private struct TeamCreator: View {
                     hub.workspace.templates.first { $0.id == id }.map { $0.name + " · v\($0.version)" } ?? ""
                 }
             }
-            ProjectField(
+            SettingsFormField(
                 title: l("团队名称", "Team name"), text: $name, placeholder: l("例如，运营团队", "e.g. Content team"))
             if let template {
                 SettingsRow(
                     title: l.title(template.workflow), detail: template.roles.map(\.name).joined(separator: " · ")
                 ) { EmptyView() }
             }
-            Label(
-                l(
+            SettingsNotice(
+                text: l(
                     "仅复制当前模板版本。新团队默认没有资产访问权限。",
                     "Copies this template version. New teams start with no asset access."),
-                systemImage: "lock.shield"
-            ).settingsNote().notice()
+                symbol: "lock.shield"
+            )
         }.onAppear { templateID = initial?.id ?? hub.workspace.templates.first?.id ?? "" }
     }
 }

@@ -1,21 +1,21 @@
 # Keymote 任务协议 v1
 
-v1 仅访问 `KEYMOTE_PROJECT` 对应兼容项目的默认团队。新客户端先用 `/v1/info` 检查能力，支持 `projects.v2` 时使用[项目协议 v2](v2/README.md)。v1 客户端仍先取快照，随后订阅事件。任务连接中断时服务继续运行。单击「刷新」或重新启动客户端都会重新取快照，无需重新提交。
+默认 `demo` 通过 `/v1/info` 协商能力，任务使用 [v2](v2/README.md)。v1 任务接口仅访问显式配置的其他兼容项目的默认团队。新客户端先用 `/v1/info` 检查能力，支持 `projects.v2` 时使用[项目协议 v2](v2/README.md)。v1 客户端仍先取快照，随后订阅事件。任务连接中断时服务继续运行。单击「刷新」或重新启动客户端都会重新取快照，无需重新提交。
 
 ## 最小请求
 
-本机启动 `make server-crew` 后，在仓库根目录的另一个终端执行。示例从文件读取启动脚本生成的令牌，不在命令行参数中展开令牌。使用外部凭据时改用自己的受保护配置。
+本机启动 `KEYMOTE_PROJECT=v1-example KEYMOTE_STATE="$PWD/apps/server/.state/v1-example" KEYMOTE_PORT=8766 make server-crew` 后，在仓库根目录的另一个终端执行。示例从文件读取启动脚本生成的令牌，不在命令行参数中展开令牌。使用外部凭据时改用自己的受保护配置。
 
 ```sh
-base=http://127.0.0.1:8765
+base=http://127.0.0.1:8766
 team_request() {
-    printf 'Authorization: Bearer %s\n' "$(cat apps/server/.state/token)" |
+    printf 'Authorization: Bearer %s\n' "$(cat apps/server/.state/v1-example/token)" |
         curl -fsS -H @- "$@"
 }
 team_request "$base/v1/info"
 key=$(uuidgen)
 task=$(team_request -H "Idempotency-Key: $key" -H 'Content-Type: application/json' \
-    -d '{"project":"demo","prompt":"给测试站点增加构建版本页","source":"mac"}' "$base/v1/tasks")
+    -d '{"project":"v1-example","prompt":"给测试站点增加构建版本页","source":"mac"}' "$base/v1/tasks")
 id=$(printf '%s' "$task" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 team_request -N "$base/v1/tasks/$id/events"
 team_request "$base/v1/tasks/$id"

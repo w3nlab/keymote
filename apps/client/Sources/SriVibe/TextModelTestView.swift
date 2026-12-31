@@ -41,14 +41,11 @@ struct TextModelTestView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(l("内容整理对比测试","Compare polishing")).panelTitleStyle()
-                Spacer()
-                Button(l("完成","Done")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
+        SettingsSheet(l("内容整理对比测试","Compare polishing"), actions: {
+            Button(l("完成","Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+        }) {
             VStack(alignment: .leading, spacing: 10) {
-                TextEditor(text: $input).scrollContentBackground(.hidden).frame(height: 90).settingsField()
+                SettingsField(title: l("原始转写", "Transcript"), text: $input, kind: .multiline(height: 90))
                 HStack {
                     Button(l("粘贴","Paste")) { input = NSPasteboard.general.string(forType: .string) ?? "" }
                     Menu(l("历史原文","History")) {
@@ -58,9 +55,9 @@ struct TextModelTestView: View {
                     }
                     Menu(l("示例","Examples")) { ForEach(examples, id: \.self) { t in Button(t) { input = t } } }
                     Button(l("清空","Clear")) { input = ""; results = [] }
-                    Picker(l("排版","Format"), selection: $format) {
-                        ForEach(VoiceFormatting.allCases, id: \.self) { Text($0.title(model.language)).tag($0) }
-                    }
+                    Text(l("排版", "Format"))
+                    SettingsSelector(title: l("排版", "Format"), selection: $format,
+                                     choices: VoiceFormatting.allCases) { $0.title(model.language) }
                 }
                 HStack {
                     Text(l("本地","Local"))
@@ -74,7 +71,7 @@ struct TextModelTestView: View {
             }.disabled(task != nil || confirm)
             HStack {
                 if task != nil {
-                    ProgressView().controlSize(.small)
+                    SettingsLoading()
                     Text(current)
                     Button(l("停止","Stop")) { task?.cancel() }
                 } else {
@@ -101,7 +98,7 @@ struct TextModelTestView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(24).frame(width: 720, height: 650)
+        }.frame(width: 720, height: 650)
         .onAppear {
             model.voiceHistory.trim()
             local = Set(available.filter { initial == nil || $0 == initial })

@@ -121,8 +121,7 @@ struct ReviewTeamRoute: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(l("确认任务归属", "Confirm task destination")).panelTitleStyle()
+        SettingsSheet(l("确认任务归属", "Confirm task destination")) {
             Text(review.message).settingsNote()
             SettingsRow(title: l("项目", "Project")) {
                 SettingsSelector(
@@ -143,7 +142,7 @@ struct ReviewTeamRoute: View {
                     teams.first { $0.id == id }?.name ?? l("选择团队", "Select team")
                 }.disabled(teams.isEmpty)
             }
-            ProjectField(title: l("任务内容", "Request"), text: $prompt, multiline: true)
+            SettingsFormField(title: l("任务内容", "Request"), text: $prompt, kind: .multiline(height: 72))
             if !existing.isEmpty && existing != prompt {
                 Text(
                     l(
@@ -151,6 +150,7 @@ struct ReviewTeamRoute: View {
                         "This will append to the existing team draft. Edit it before submitting.")
                 ).settingsNote()
             }
+        } footer: {
             HStack {
                 Spacer()
                 Button(l("取消", "Cancel")) { hub.composing = false }.keyboardShortcut(.cancelAction)
@@ -158,7 +158,7 @@ struct ReviewTeamRoute: View {
                     hub.prepareDraft(prompt, project: pid, team: tid)
                 }.buttonStyle(SettingsAction(kind: .primary)).disabled(!teams.contains { $0.id == tid })
             }
-        }.frame(width: 490).padding(24).settingsControls()
+        }.frame(width: 538)
             .onAppear {
                 pid = review.projectID ?? ""
                 tid = review.teamID ?? ""

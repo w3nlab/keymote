@@ -314,6 +314,7 @@ final class AppModel: ObservableObject {
         team.stop()
         retentionTask?.cancel()
         VoiceTranscriptionService.cancelActive()
+        RecordingPlayback.shared.shutdown()
         corrections.stop()
         smart.stop()
         VoiceEngine.cache.clear()
@@ -388,6 +389,12 @@ final class AppModel: ObservableObject {
     }
 
     func reconnect() { cancelRemoteInput(); monitor.reconnect() }
+
+    func setSidebarCollapsed(_ collapsed: Bool?) {
+        guard configuration.sidebarCollapsed != collapsed else { return }
+        configuration.sidebarCollapsed = collapsed
+        persist()
+    }
 
     func setShowsInDock(_ show: Bool) {
         configuration.showsInDock = show
@@ -656,7 +663,7 @@ final class AppModel: ObservableObject {
                 await RuntimeManager.shared.unload(resetGPU: true)
             }
         }
-        VoiceTranscriptionService.preloadEngine(ready ? voiceOptions.preferences : nil)
+        VoiceEngine.cache.clear()
     }
 
     func refreshShortcuts() {

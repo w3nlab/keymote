@@ -89,7 +89,10 @@ smoke-cross:
 smoke-reverse:
 	apps/server/.venv/bin/python apps/server/scripts/smoke.py --reverse
 
-.PHONY: smoke-multiproject smoke-asset-policy smoke-migration smoke-project-telegram smoke-project-crew
+.PHONY: smoke-multiproject smoke-asset-policy smoke-migration smoke-project-telegram smoke-project-crew smoke-demo
+
+smoke-demo:
+	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py --demo --crew
 
 smoke-multiproject:
 	apps/server/.venv/bin/python apps/server/scripts/smoke_projects.py

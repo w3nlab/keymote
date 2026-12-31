@@ -98,12 +98,10 @@ struct VoiceSettingsView: View {
     var body: some View {
         SettingsPage {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text(l("语音输入", "Voice")).settingsTitle()
-                    Spacer()
+                SettingsPageHeader(l("语音输入", "Voice"), actions: {
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
-                }
-                Text(l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。本地整理不上传文本。云端整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. Local polishing stays on this Mac. Cloud processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields.")).settingsNote().notice()
+                })
+                SettingsNotice(text: l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。本地整理不上传文本。云端整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. Local polishing stays on this Mac. Cloud processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields."), symbol: "lock")
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
@@ -121,9 +119,11 @@ struct VoiceSettingsView: View {
                     if model.voiceOptions.words.contains(where: { $0.pending && ($0.hits ?? 0) >= 2 }) {
                         Button(l("查看重复纠正的候选词","Review repeated corrections")) { panel = .dictionary }
                     }
-                    ForEach([Panel.styles, .dictionary, .advanced, .assistant], id: \.self) { item in
-                        SettingsLink(title: panelTitle(item), value: l("管理", "Manage"), leadingInset: 12) {
-                            panel = item
+                    SettingsList {
+                        ForEach([Panel.styles, .dictionary, .advanced, .assistant], id: \.self) { item in
+                            SettingsLink(title: panelTitle(item), value: l("管理", "Manage")) {
+                                panel = item
+                            }
                         }
                     }
                 }
@@ -156,29 +156,20 @@ struct VoiceSettingsView: View {
         if item == .history {
             VoiceHistoryView(model:model, history: model.voiceHistory, chinese: model.language == .chinese)
         } else {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    if item != .assistant { Text(panelTitle(item)).panelTitleStyle() }
-                    Spacer()
-                    Button(l("完成", "Done")) { panel = nil }
-                        .buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
-                }
-                if item != .assistant { KMTheme.line.frame(height: 1) }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch item {
-                        case .languages: languages
-                        case .styles: WritingStylesView(model: model)
-                        case .dictionary: VocabularyView(model:model)
-                        case .advanced: AdvancedSettings(model:model,metrics:model.metrics)
-                        case .assistant: AssistantView(model:model)
-                        case .history: EmptyView()
-                        }
-                    }.padding(.horizontal, 4).padding(.vertical, 6)
+            SettingsSheet(panelTitle(item), scrolls: true, actions: {
+                Button(l("完成", "Done")) { panel = nil }
+                    .buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+            }) {
+                switch item {
+                case .languages: languages
+                case .styles: WritingStylesView(model: model)
+                case .dictionary: VocabularyView(model: model)
+                case .advanced: AdvancedSettings(model: model, metrics: model.metrics)
+                case .assistant: AssistantView(model: model)
+                case .history: EmptyView()
                 }
             }
-            .padding(24).frame(width: 660, height: 500)
-            .settingsControls()
+            .frame(width: 660, height: 500)
         }
     }
 
@@ -268,6 +259,15 @@ struct VoiceSettingsView: View {
                         choices: ASRModel.allCases.filter(downloads.installed.contains)) { $0.title }
                 }
             }
+            SettingsRow(title: l("实时预览","Live preview"),
+                        detail: l("仅在录音胶囊上方显示，结束后识别完整录音。","Shown above the capsule. The full recording is transcribed when you stop.")) {
+                SettingsSelector(title: l("实时预览","Live preview"),
+                    selection: Binding(get: { config.previewIntervalMS ?? 500 }, set: { value in
+                        var updated = config
+                        updated.previewIntervalMS = value
+                        model.setRecognition(updated)
+                    }), choices: [0, 300, 500, 1000]) { $0 == 0 ? l("关闭","Off") : "\($0) ms" }
+            }
             Button(l("管理与对比识别模型…","Manage and compare speech models…"),action:showLocal)
             DisclosureGroup(l("高级设置","Advanced settings")) {
                 VStack(alignment: .leading, spacing: 16) {
@@ -280,7 +280,7 @@ struct VoiceSettingsView: View {
                             SettingsSelector(title:"Beam",selection:setting(\.beam),choices:[1,4]) { String($0) }
                         }
                     }
-                }.padding(.top, 12)
+                }
             }
         } else {
             let audio = l("识别供应商","Speech provider")
@@ -385,7 +385,7 @@ struct VoiceSettingsView: View {
                     if !config.ai || local { cloudTextProvider }
                     Text(l("翻译和选区修改使用云端文本服务。助手模型在「助手与联网查询」中单独配置。",
                            "Translation and selection edits use the cloud. Configure the assistant separately in Assistant and search.")).settingsNote()
-                }.padding(.top, 12)
+                }
             }
         }
     }

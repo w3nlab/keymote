@@ -2,29 +2,84 @@ import SwiftUI
 
 extension View {
     func panelTitleStyle() -> some View {
-        font(.system(size: 21, weight: .semibold, design: .rounded))
+        font(KMTheme.panelTitle)
             .foregroundStyle(KMTheme.brand)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    func settingsField() -> some View {
-        modifier(SettingsField())
     }
 
     // For forms that already manage focus (e.g. return moves to the next field).
     func settingsField(focused: Bool) -> some View {
         textFieldStyle(.plain)
-            .padding(.horizontal, 12).padding(.vertical, 6)
+            .padding(.horizontal, KMTheme.fieldInset).padding(.vertical, 6)
             .frame(minHeight: KMTheme.controlHeight)
             .background(KMTheme.card, in: KMTheme.fieldShape).fieldBorder(focused: focused)
     }
 }
 
-private struct SettingsField: ViewModifier {
-    @FocusState private var focused: Bool
+/// A field can own its focus or share a parent's focus binding, including in sheets.
+struct SettingsField: View {
+    enum Kind {
+        case text, secure
+        case expanding(lines: ClosedRange<Int>)
+        case multiline(height: CGFloat)
+    }
 
-    func body(content: Content) -> some View {
-        content.focused($focused).settingsField(focused: focused)
+    let title: String
+    @Binding var text: String
+    var placeholder: String? = nil
+    var kind: Kind = .text
+    var focus: FocusState<Bool>.Binding? = nil
+    @FocusState private var editing: Bool
+
+    private var inputFocus: FocusState<Bool>.Binding { focus ?? $editing }
+
+    var body: some View {
+        input.focused(inputFocus)
+            .settingsField(focused: inputFocus.wrappedValue)
+            .accessibilityLabel(title)
+    }
+
+    @ViewBuilder private var input: some View {
+        switch kind {
+        case .text:
+            TextField(placeholder ?? title, text: $text)
+        case .expanding(let lines):
+            TextField(placeholder ?? title, text: $text, axis: .vertical).lineLimit(lines)
+        case .secure:
+            SecureField(placeholder ?? title, text: $text)
+        case .multiline(let height):
+            TextEditor(text: $text).scrollContentBackground(.hidden)
+                .frame(height: height)
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty, let placeholder, !placeholder.isEmpty {
+                        Text(placeholder).foregroundStyle(.tertiary).padding(.horizontal, 5)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+        }
+    }
+}
+
+struct SettingsFormField: View {
+    let title: String
+    @Binding var text: String
+    var placeholder = ""
+    var kind: SettingsField.Kind = .text
+    var detail: String? = nil
+    var error: String? = nil
+    var focus: FocusState<Bool>.Binding? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(KMTheme.control).foregroundStyle(KMTheme.ink)
+            SettingsField(title: title, text: $text, placeholder: placeholder, kind: kind, focus: focus)
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(KMTheme.note).foregroundStyle(KMTheme.danger)
+            } else if let detail {
+                Text(detail).settingsNote()
+            }
+        }
     }
 }
 
@@ -47,33 +102,19 @@ struct SettingsSearch: View {
     }
 }
 
-struct SettingsTabs<Value: Hashable>: View {
+struct SettingsFilterBar<Filters: View>: View {
     let title: String
-    @Binding var selection: Value
-    let options: [(Value, String)]
-    @FocusState private var focused: Value?
+    @Binding var query: String
+    let clearLabel: String
+    var searchHelp: String? = nil
+    @ViewBuilder let filters: () -> Filters
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(options, id: \.0) { value, name in
-                Button { selection = value } label: {
-                    Text(name).font(KMTheme.control)
-                        .foregroundStyle(selection == value ? KMTheme.brand : KMTheme.body)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, minHeight: KMTheme.controlHeight)
-                }
-                .buttonStyle(SettingsSelectionStyle(selected: selection == value, horizontal: true))
-                .focused($focused, equals: value)
-                .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
-                    guard let index = options.firstIndex(where: { $0.0 == value }) else { return .ignored }
-                    let next = (index + (key.key == .leftArrow ? -1 : 1) + options.count) % options.count
-                    selection = options[next].0
-                    focused = selection
-                    return .handled
-                }
-            }
+        HStack(spacing: 8) {
+            SettingsSearch(title: title, query: $query, clearLabel: clearLabel)
+                .frame(maxWidth: .infinity)
+                .help(searchHelp ?? title)
+            filters()
         }
-        .padding(4).background(KMTheme.card, in: Capsule())
-        .accessibilityElement(children: .contain).accessibilityLabel(title)
     }
 }

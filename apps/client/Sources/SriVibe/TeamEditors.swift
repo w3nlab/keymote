@@ -69,7 +69,7 @@ struct RoleEditor: View {
             }
             if !upgrade {
                 if template == nil {
-                    ProjectField(
+                    SettingsFormField(
                         title: team == nil ? l("模板名称", "Template name") : l("团队名称", "Team name"), text: $name)
                 } else if let template {
                     Text(template.name + " · v\(template.version) → v\(template.version+1)").fontWeight(.medium)
@@ -101,15 +101,15 @@ struct RoleEditor: View {
                         Label(l("添加角色", "Add role"), systemImage: "plus")
                     }.disabled(roles.count >= 8)
                 }
-                Text(
-                    team != nil
+                SettingsNotice(
+                    text: team != nil
                         ? l(
                             "新增角色默认无授权。工具仍受项目和团队权限限制。",
                             "New roles start without grants. Team and project limits apply.")
                         : l(
                             "模板不保存项目资料和授权。其他团队可选择采纳新版本。",
                             "Templates exclude notes and grants. Teams opt in to new versions.")
-                ).settingsNote().notice()
+                )
             }
         }
         .onAppear {
@@ -124,14 +124,14 @@ struct RoleEditor: View {
     private func role(_ i: Int) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                TextField(
-                    l("角色名", "Role"),
+                SettingsField(
+                    title: l("角色名", "Role"),
                     text: Binding(
                         get: { roles.indices.contains(i) ? roles[i].name : "" },
                         set: {
                             if roles.indices.contains(i) { roles[i].name = $0 }
                         })
-                ).settingsField()
+                )
                 ForEach(["read", "write"], id: \.self) { tool in
                     Toggle(
                         tool == "read" ? l("读取", "Read") : l("写入", "Write"),
@@ -154,14 +154,14 @@ struct RoleEditor: View {
                 .buttonStyle(SettingsAction(kind: .icon)).disabled(roles.count == 1).accessibilityLabel(
                     l("移除角色", "Remove role"))
             }
-            TextField(
-                l("职责与交付要求", "Responsibilities and deliverables"),
+            SettingsField(
+                title: l("职责与交付要求", "Responsibilities and deliverables"),
                 text: Binding(
                     get: {
                         roles.indices.contains(i) ? roles[i].instructions : ""
-                    }, set: { if roles.indices.contains(i) { roles[i].instructions = $0 } }), axis: .vertical
+                    }, set: { if roles.indices.contains(i) { roles[i].instructions = $0 } }),
+                kind: .expanding(lines: 1...5)
             )
-            .lineLimit(1...5).settingsField()
         }
     }
 }
@@ -195,8 +195,8 @@ struct NoteEditor: View {
                     teams.first { $0.id == id }?.name ?? l("整个项目", "Entire project")
                 }
             }
-            ProjectField(title: l("标题", "Title"), text: $title)
-            ProjectField(title: l("工作资料", "Note"), text: $text, multiline: true)
+            SettingsFormField(title: l("标题", "Title"), text: $title)
+            SettingsFormField(title: l("工作资料", "Note"), text: $text, kind: .multiline(height: 72))
             Text(
                 l(
                     "只有同时获准读取全部来源且本次任务选中了它们的角色，才能获得资料。未标来源的资料按上方范围共享。",
@@ -248,23 +248,24 @@ struct ChannelEditor: View {
                     body: doc)
             }
         ) {
-            Text(
-                l(
+            SettingsNotice(
+                text: l(
                     "仅保存路由，须在服务端配置允许的用户和审批人。变更路由会停止相关未完成的群任务。",
                     "Only updates routing. Users and approvers must be allowed on the server. Changes stop unfinished tasks from this chat."
-                )
-            ).settingsNote().notice()
+                ),
+                tone: .warning
+            )
             HStack {
-                ProjectField(title: l("群 ID", "Chat ID"), text: $chat)
-                ProjectField(title: l("话题 ID（无则为 0）", "Topic ID (0 if none)"), text: $topic)
+                SettingsFormField(title: l("群 ID", "Chat ID"), text: $chat)
+                SettingsFormField(title: l("话题 ID（无则为 0）", "Topic ID (0 if none)"), text: $topic)
             }.disabled(current != nil)
             SettingsRow(title: l("执行团队", "Team")) {
                 SettingsSelector(title: l("团队", "Team"), selection: $tid, choices: teams.map(\.id)) { id in
                     teams.first { $0.id == id }?.name ?? ""
                 }
             }
-            ProjectField(title: l("成员 ID（逗号分隔）", "User IDs (comma-separated)"), text: $users)
-            ProjectField(title: l("审批人 ID", "Approver IDs"), text: $approvers)
+            SettingsFormField(title: l("成员 ID（逗号分隔）", "User IDs (comma-separated)"), text: $users)
+            SettingsFormField(title: l("审批人 ID", "Approver IDs"), text: $approvers)
             if current != nil { SettingsSwitch(title: l("解除绑定", "Remove binding"), isOn: $remove) }
         }
         .onAppear {
@@ -293,11 +294,7 @@ struct ProjectAuditView: View {
                 let team = hub.project?.teams.first { $0.id == row.details.teamId }?.name
                 let asset = hub.workspace.details?.bindings.first { $0.id == row.details.bindingId }?.name
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(row.action).fontWeight(.medium)
-                        Spacer()
-                        Text(teamTimestamp(row.time, chinese: chinese)).settingsNote()
-                    }
+                    SettingsMetadataRow(row.action, value: teamTimestamp(row.time, chinese: chinese))
                     Text(
                         [
                             row.actor, team, asset, row.details.operation,
@@ -346,7 +343,7 @@ struct DraftHandoffEditor: View {
             height: 510, save: submit
         ) {
             if let error {
-                Text(error).settingsNote().notice()
+                SettingsNotice(text: error, tone: .error)
             } else if let draft {
                 Text(draft.content).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .lineSpacing(3)
@@ -373,16 +370,16 @@ struct DraftHandoffEditor: View {
                             systemImage: "clock"
                         ).settingsNote()
                     }
-                    ProjectField(title: l("新任务要求", "New instructions"), text: $prompt, multiline: true)
-                    Text(
-                        l(
+                    SettingsFormField(title: l("新任务要求", "New instructions"), text: $prompt, kind: .multiline(height: 72))
+                    SettingsNotice(
+                        text: l(
                             "交接只提供此版本的正文。原始文件、上游提示和会话保留在原团队。",
                             "Only this version of the text is shared. Source files, prompts and sessions stay with the original team."
                         )
-                    ).settingsNote().notice()
+                    )
                 }
             } else {
-                ProgressView().controlSize(.small)
+                SettingsLoading()
             }
         }
         .task(id: "\(hub.accessGeneration)/\(hub.online)") {

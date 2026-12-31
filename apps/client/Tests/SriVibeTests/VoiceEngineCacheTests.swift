@@ -3,16 +3,15 @@ import AVFoundation
 import Testing
 @testable import SriVibe
 
-private let route = VoiceEngineKey(microphone: "", processing: true, duck: true,
+private let route = VoiceEngineKey(microphone: "", processing: false, duck: true,
                                    input: 10, output: 12, sampleRate: 48000)
 private final class StubEngine: Sendable {}
 
 @Test func voiceEngineReusesOnlyMatchingRoutes() {
     let cache = VoiceEngineCache<StubEngine>()
     let hardware = StubEngine()
-    cache.preload(key: { route }, make: { _ in hardware })
-    let first = cache.take(route) { StubEngine() }
-    #expect(first.reused && first.hardware === hardware)
+    let first = cache.take(route) { hardware }
+    #expect(!first.reused && first.hardware === hardware)
     cache.put(first)
     let second = cache.take(route) { StubEngine() }
     #expect(second.hardware === hardware)
@@ -20,12 +19,12 @@ private final class StubEngine: Sendable {}
     let fresh = cache.take(route, fresh: true) { StubEngine() }
     #expect(!fresh.reused && fresh.hardware !== hardware)
     for change in [
-        VoiceEngineKey(microphone: "fixed", processing: true, duck: true, input: 10, output: 12, sampleRate: 48000),
-        VoiceEngineKey(microphone: "", processing: false, duck: true, input: 10, output: 12, sampleRate: 48000),
-        VoiceEngineKey(microphone: "", processing: true, duck: false, input: 10, output: 12, sampleRate: 48000),
-        VoiceEngineKey(microphone: "", processing: true, duck: true, input: 11, output: 12, sampleRate: 48000),
-        VoiceEngineKey(microphone: "", processing: true, duck: true, input: 10, output: 13, sampleRate: 48000),
-        VoiceEngineKey(microphone: "", processing: true, duck: true, input: 10, output: 12, sampleRate: 16000)
+        VoiceEngineKey(microphone: "fixed", processing: false, duck: true, input: 10, output: 12, sampleRate: 48000),
+        VoiceEngineKey(microphone: "", processing: true, duck: true, input: 10, output: 12, sampleRate: 48000),
+        VoiceEngineKey(microphone: "", processing: false, duck: false, input: 10, output: 12, sampleRate: 48000),
+        VoiceEngineKey(microphone: "", processing: false, duck: true, input: 11, output: 12, sampleRate: 48000),
+        VoiceEngineKey(microphone: "", processing: false, duck: true, input: 10, output: 13, sampleRate: 48000),
+        VoiceEngineKey(microphone: "", processing: false, duck: true, input: 10, output: 12, sampleRate: 16000)
     ] {
         let current = cache.take(route) { StubEngine() }
         cache.put(current)
@@ -59,10 +58,9 @@ private final class OfflineEngine: @unchecked Sendable {
 @Test func offlineEngineCanStopAndRestartWithFreshTaps() throws {
     let cache = VoiceEngineCache<OfflineEngine>()
     let fixture = try OfflineEngine()
-    cache.preload(key: { route }, make: { _ in fixture })
-    for _ in 0..<5 {
+    for index in 0..<5 {
         let lease = cache.take(route) { fixture }
-        #expect(lease.reused)
+        #expect(lease.reused == (index > 0))
         let engine = lease.hardware.engine
         #expect(!engine.isRunning && engine.isInManualRenderingMode)
         let format = engine.manualRenderingFormat
@@ -140,27 +138,19 @@ private final class OfflineEngine: @unchecked Sendable {
     #expect(!service.canRetry)
 }
 
-@Test func deviceNotificationsOnlyRefreshChangedIdleRoutes() {
-    let cache = VoiceEngineCache<StubEngine>()
-    let initial = StubEngine()
-    cache.preload(key: { route }) { _ in initial }
-    for _ in 0..<50 {
-        cache.preload(refreshIdleOnly: true, key: { route }) { _ in
-            Issue.record("Unchanged device list notification rebuilt the engine")
-            return StubEngine()
+@Test func voiceProcessingHardwareNeverRemainsInIdleCache() {
+    for duck in [true, false] {
+        let cache = VoiceEngineCache<StubEngine>()
+        let enhanced = VoiceEngineKey(microphone: "", processing: true, duck: duck,
+                                      input: 10, output: 12, sampleRate: 48000)
+        weak var released: StubEngine?
+        do {
+            let input = cache.take(enhanced) { StubEngine() }
+            released = input.hardware
+            cache.put(input)
         }
+        let next = cache.take(enhanced) { StubEngine() }
+        #expect(!next.reused)
+        #expect(released == nil)
     }
-    let active = cache.take(route) { StubEngine() }
-    #expect(active.hardware === initial)
-    cache.preload(refreshIdleOnly: true, key: { route }) { _ in
-        Issue.record("Notification created an engine during warmup")
-        return StubEngine()
-    }
-    cache.put(active)
-    let changed = VoiceEngineKey(microphone: "", processing: true, duck: true,
-                                 input: 21, output: route.output, sampleRate: 44100)
-    let replacement = StubEngine()
-    cache.preload(refreshIdleOnly: true, key: { changed }) { _ in replacement }
-    let next = cache.take(changed) { StubEngine() }
-    #expect(next.reused && next.hardware === replacement)
 }

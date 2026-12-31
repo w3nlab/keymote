@@ -184,8 +184,8 @@ struct TeamProjectOverview: View {
 
     var body: some View {
         if project.archived {
-            Label(l("项目已归档，任务记录只读。", "Archived project. Task history is read-only."), systemImage: "archivebox")
-                .notice()
+            SettingsNotice(text: l("项目已归档，任务记录只读。", "Archived project. Task history is read-only."),
+                           symbol: "archivebox")
         } else if project.teams.isEmpty {
             SettingsSection(title: l("组建第一个团队", "Add your first team"), symbol: "person.2") {
                 Text(
@@ -202,24 +202,28 @@ struct TeamProjectOverview: View {
         } else {
             SettingsSection(title: l("项目工作范围", "Project scope"), symbol: "folder") {
                 if !project.description.isEmpty { Text(project.description).lineLimit(3).textSelection(.enabled) }
-                SettingsLink(title: l("项目团队", "Teams"), value: project.teams.map(\.name).joined(separator: " · "))
-                { hub.section = .teams }
-                SettingsLink(
-                    title: l("项目授权资产", "Project assets"),
-                    value: l(
-                        "\(hub.workspace.details?.bindings.count ?? 0) 项",
-                        "\(hub.workspace.details?.bindings.count ?? 0) assets")
-                ) { hub.section = .assets }
+                SettingsList {
+                    SettingsLink(title: l("项目团队", "Teams"), value: project.teams.map(\.name).joined(separator: " · "))
+                    { hub.section = .teams }
+                    SettingsLink(
+                        title: l("项目授权资产", "Project assets"),
+                        value: l(
+                            "\(hub.workspace.details?.bindings.count ?? 0) 项",
+                            "\(hub.workspace.details?.bindings.count ?? 0) assets")
+                    ) { hub.section = .assets }
+                }
             }
         }
         let others = hub.workspace.projects.filter { $0.id != project.id && $0.pending > 0 }
         if !others.isEmpty {
             SettingsSection(title: l("其他项目待审批", "Other pending approvals"), symbol: "bell") {
-                ForEach(others) { p in
-                    SettingsLink(title: p.name, value: String(p.pending)) {
-                        hub.selectProject(p.id)
-                        hub.section = .approvals
-                        hub.taskSearch = ""
+                SettingsList {
+                    ForEach(others) { p in
+                        SettingsLink(title: p.name, value: String(p.pending)) {
+                            hub.selectProject(p.id)
+                            hub.section = .approvals
+                            hub.taskSearch = ""
+                        }
                     }
                 }
             }
@@ -252,24 +256,25 @@ struct TeamProjectPages: View {
                         narrow = $0
                     }
             } else {
-                ProgressView().controlSize(.small)
+                SettingsLoading()
             }
         default: EmptyView()
         }
     }
 
     private var teamList: some View {
-        SettingsSection(title: l("项目团队", "Project teams"), symbol: "person.2") {
-            HStack {
-                Text(l("团队实例拥有独立的角色、资料与会话。", "Each team has its own roles, material and sessions."))
-                    .settingsNote()
-                Spacer()
-                Button {
-                    hub.panel = .team(nil)
-                } label: {
-                    Label(l("添加团队", "Add team"), systemImage: "plus")
-                }
-                .fixedSize().disabled(!canEdit)
+        SettingsSection(title: l("项目团队", "Project teams"), symbol: "person.2", actions: {
+            Button {
+                hub.panel = .team(nil)
+            } label: {
+                Label(l("添加团队", "Add team"), systemImage: "plus")
+            }
+            .fixedSize().disabled(!canEdit)
+        }) {
+            Text(l("团队实例拥有独立的角色、资料与会话。", "Each team has its own roles, material and sessions."))
+                .settingsNote()
+            if hub.project?.teams.isEmpty == true {
+                SettingsEmptyState(l("还没有团队", "No teams yet"), symbol: "person.2")
             }
             ForEach(hub.project?.teams ?? []) { team in
                 let source = hub.workspace.templates.first { $0.id == team.templateId }
@@ -281,7 +286,7 @@ struct TeamProjectPages: View {
                     SettingsRow(title: team.name, detail: team.enabled ? detail : l("已停用", "Disabled")) {
                         if !team.legacy {
                             if (source?.version ?? 0) > (team.templateVersion ?? 0) {
-                                Text(l("模板可更新", "Update available")).foregroundStyle(KMTheme.warning)
+                                SettingsBadge(title: l("模板可更新", "Update available"), tone: .warning)
                             }
                             Button(l("团队视角", "Team view")) { hub.panel = .preview(team) }
                                 .buttonStyle(SettingsAction(kind: .text)).disabled(!canEdit || !team.enabled)
@@ -299,37 +304,33 @@ struct TeamProjectPages: View {
     @ViewBuilder private func matrix(_ details: ProjectDetails) -> some View {
         let selected = teams.first { $0.id == matrixTeam } ?? teams.first
         let singleTeam = teams.count > 3 || (narrow && teams.count > 1)
-        SettingsSection(title: l("项目授权资产", "Project assets"), symbol: "lock.shield") {
-            HStack {
-                if singleTeam {
-                    SettingsSelector(
-                        title: l("团队", "Team"),
-                        selection: Binding(get: { selected?.id ?? "" }, set: { matrixTeam = $0 }),
-                        choices: teams.map(\.id)
-                    ) { id in
-                        teams.first { $0.id == id }?.name ?? ""
-                    }.frame(maxWidth: 210)
-                }
-                Spacer()
-                if let team = teams.first(where: \.enabled) {
-                    Button {
-                        hub.panel = .preview(selected?.enabled == true ? (selected ?? team) : team)
-                    } label: {
-                        Label(l("团队视角", "Team view"), systemImage: "eye")
-                    }.buttonStyle(SettingsAction(kind: .text))
-                }
+        SettingsSection(title: l("项目授权资产", "Project assets"), symbol: "lock.shield", actions: {
+            if let team = teams.first(where: \.enabled) {
                 Button {
-                    hub.panel = hub.workspace.assets.isEmpty ? .asset(nil) : .binding(nil, nil)
+                    hub.panel = .preview(selected?.enabled == true ? (selected ?? team) : team)
                 } label: {
-                    Label(l("添加资产", "Add asset"), systemImage: "plus")
-                }
+                    Label(l("团队视角", "Team view"), systemImage: "eye")
+                }.buttonStyle(SettingsAction(kind: .text)).disabled(!canEdit)
+            }
+            Button {
+                hub.panel = hub.workspace.assets.isEmpty ? .asset(nil) : .binding(nil, nil)
+            } label: {
+                Label(l("添加资产", "Add asset"), systemImage: "plus")
             }.disabled(!canEdit)
+        }) {
+            if singleTeam {
+                SettingsSelector(
+                    title: l("团队", "Team"),
+                    selection: Binding(get: { selected?.id ?? "" }, set: { matrixTeam = $0 }),
+                    choices: teams.map(\.id)
+                ) { id in
+                    teams.first { $0.id == id }?.name ?? ""
+                }.frame(maxWidth: 210, alignment: .leading)
+            }
             if details.bindings.isEmpty {
-                Text(
-                    l(
-                        "项目尚未添加资产。可从全局资产库选择，也可以先登记新资产。",
-                        "No assets yet. Select an asset from the library or register one.")
-                ).settingsNote()
+                SettingsEmptyState(l("项目尚未添加资产", "No project assets"), symbol: "folder",
+                    detail: l("可从全局资产库选择，也可以先登记新资产。",
+                              "Select an asset from the library or register one."))
             }
             if teams.isEmpty {
                 SettingsRow(
@@ -351,9 +352,7 @@ struct TeamProjectPages: View {
                     }.font(.callout).foregroundStyle(.secondary)
                     ForEach(details.bindings) { asset in
                         GridRow {
-                            Button {
-                                hub.panel = .binding(asset, nil)
-                            } label: {
+                            SettingsListRow(action: { hub.panel = .binding(asset, nil) }) {
                                 HStack(spacing: 10) {
                                     Image(systemName: l.icon(asset.kind)).foregroundStyle(.secondary).frame(
                                         width: 20)
@@ -368,26 +367,14 @@ struct TeamProjectPages: View {
                                     }
                                     Spacer(minLength: 0)
                                 }
-                            }.buttonStyle(SettingsAction(kind: .row)).disabled(!canEdit).help(asset.scope)
+                            }.disabled(!canEdit).help(asset.scope)
                             ForEach(columns) { team in
                                 let level = l.level(details.grant(asset, team), binding: asset, team: team)
                                 Button {
                                     hub.panel = .grant(asset, team)
                                 } label: {
-                                    HStack(spacing: 4) {
-                                        if level == "denied" { Image(systemName: "lock") }
-                                        if level == "approval" { Image(systemName: "clock") }
-                                        Text(l.title(level)).lineLimit(1)
-                                    }
-                                    .foregroundStyle(
-                                        level == "approval"
-                                            ? KMTheme.warning
-                                            : ["unassigned", "denied"].contains(level)
-                                                ? KMTheme.body : KMTheme.ink
-                                    )
-                                    .frame(minWidth: 92, maxWidth: 138, minHeight: 30)
-                                    .background(
-                                        ["read", "write", "custom"].contains(level) ? KMTheme.raised : Color.clear, in: KMTheme.fieldShape)
+                                    permissionBadge(level)
+                                        .frame(minWidth: 92, maxWidth: 138, minHeight: 30)
                                 }.buttonStyle(SettingsAction(kind: .row)).disabled(
                                     !canEdit || !team.enabled || !asset.enabled
                                 )
@@ -397,34 +384,41 @@ struct TeamProjectPages: View {
                     }
                 }
             }
-            Label(
-                l(
-                    "默认不授权。点资产名称调整项目上限，点团队权限配置角色。",
-                    "Access starts off. Select an asset to set limits or a permission to edit roles."),
-                systemImage: "info.circle"
-            ).settingsNote().notice()
+            SettingsNotice(text: l("默认不授权。点资产名称调整项目上限，点团队权限配置角色。",
+                                   "Access starts off. Select an asset to set limits or a permission to edit roles."))
         }
     }
 
+    private func permissionBadge(_ level: String) -> some View {
+        let tone: SettingsTone = switch level {
+        case "approval": .warning
+        case "read", "write", "custom": .info
+        default: .neutral
+        }
+        return SettingsBadge(title: l.title(level), tone: tone,
+                             symbol: level == "denied" ? "lock" : level == "approval" ? "clock" : nil)
+    }
+
     private var library: some View {
-        SettingsSection(title: l("全局资产库", "Asset library"), symbol: "square.stack.3d.up") {
-            HStack {
-                Text(l("资产只登记一次，使用范围由各项目分别配置。", "Register once and set each project’s scope independently."))
-                    .settingsNote()
-                Spacer()
-                Button {
-                    hub.panel = .asset(nil)
-                } label: {
-                    Label(l("登记资产", "Register asset"), systemImage: "plus")
-                }
-                .fixedSize().disabled(!hub.online)
+        SettingsSection(title: l("全局资产库", "Asset library"), symbol: "square.stack.3d.up", actions: {
+            Button {
+                hub.panel = .asset(nil)
+            } label: {
+                Label(l("登记资产", "Register asset"), systemImage: "plus")
+            }
+            .fixedSize().disabled(!hub.online)
+        }) {
+            Text(l("资产只登记一次，使用范围由各项目分别配置。", "Register once and set each project’s scope independently."))
+                .settingsNote()
+            if hub.workspace.assets.isEmpty {
+                SettingsEmptyState(l("还没有资产", "No assets yet"), symbol: "square.stack.3d.up")
             }
             ForEach(hub.workspace.assets) { asset in
                 SettingsRow(title: asset.name, detail: l.title(asset.kind) + " · " + l.title(asset.adapter)) {
                     if !asset.enabled {
-                        Text(l("已停用", "Disabled")).settingsNote()
+                        SettingsBadge(title: l("已停用", "Disabled"))
                     } else if !asset.available {
-                        Text(l("未接入", "Unavailable")).settingsNote()
+                        SettingsBadge(title: l("未接入", "Unavailable"), tone: .warning)
                     }
                     if asset.enabled {
                         Button(l("加入当前项目", "Add to project")) { hub.panel = .binding(nil, asset) }
@@ -437,23 +431,22 @@ struct TeamProjectPages: View {
     }
 
     private var templates: some View {
-        SettingsSection(title: l("团队模板", "Team templates"), symbol: "square.grid.3x2") {
-            HStack {
-                Text(l("复制角色和流程，资产权限在项目内单独设置。", "Copies roles and workflow. Grant access inside each project."))
-                    .settingsNote()
-                Spacer()
-                Button {
-                    hub.panel = .template(nil)
-                } label: {
-                    Label(l("新建模板", "New template"), systemImage: "plus")
-                }
-                .fixedSize().disabled(!hub.online)
+        SettingsSection(title: l("团队模板", "Team templates"), symbol: "square.grid.3x2", actions: {
+            Button {
+                hub.panel = .template(nil)
+            } label: {
+                Label(l("新建模板", "New template"), systemImage: "plus")
             }
+            .fixedSize().disabled(!hub.online)
+        }) {
+            Text(l("复制角色和流程，资产权限在项目内单独设置。", "Copies roles and workflow. Grant access inside each project."))
+                .settingsNote()
             ForEach(hub.workspace.templates) { item in
                 SettingsRow(
-                    title: item.name + " · v\(item.version)",
+                    title: item.name,
                     detail: item.roles.map(\.name).joined(separator: " · ")
                 ) {
+                    SettingsBadge(title: "v\(item.version)", tone: .info)
                     Button(l("新版本", "New version")) { hub.panel = .template(item) }
                         .buttonStyle(SettingsAction(kind: .text)).disabled(!hub.online)
                     Button(l("创建团队", "Create team")) { hub.panel = .team(item) }.disabled(!canEdit)
@@ -470,14 +463,23 @@ struct TeamProjectPages: View {
                 ) {
                     Button(l("管理项目", "Manage project")) { hub.panel = .project(p) }.disabled(!hub.online)
                 }
-                SettingsLink(title: l("授权记录", "Access history"), value: l("查看审计", "View audit")) {
-                    hub.panel = .audit
+                SettingsList {
+                    SettingsLink(title: l("授权记录", "Access history"), value: l("查看审计", "View audit")) {
+                        hub.panel = .audit
+                    }
+                    SettingsLink(
+                        title: l("项目授权资产", "Assets"), value: String(hub.workspace.details?.bindings.count ?? 0)
+                    ) { hub.section = .assets }
                 }
-                SettingsLink(
-                    title: l("项目授权资产", "Assets"), value: String(hub.workspace.details?.bindings.count ?? 0)
-                ) { hub.section = .assets }
             }
-            SettingsSection(title: l("工作资料", "Working notes"), symbol: "doc.text") {
+            SettingsSection(title: l("工作资料", "Working notes"), symbol: "doc.text", actions: {
+                Button { hub.panel = .note } label: {
+                    Label(l("添加资料", "Add note"), systemImage: "plus")
+                }.disabled(!canEdit)
+            }) {
+                if hub.workspace.details?.knowledge.isEmpty == true {
+                    SettingsEmptyState(l("暂无工作资料", "No working notes"), symbol: "doc.text")
+                }
                 ForEach(hub.workspace.details?.knowledge ?? []) { note in
                     SettingsRow(
                         title: note.restricted == true ? l("已隔离的资料", "Restricted note") : note.title,
@@ -496,7 +498,6 @@ struct TeamProjectPages: View {
                         Text(note.content).lineLimit(4).textSelection(.enabled).settingsNote()
                     }
                 }
-                Button(l("添加资料", "Add note")) { hub.panel = .note }.disabled(!canEdit)
             }.alert(
                 l("移除此资料并停止相关任务？", "Remove note and stop affected tasks?"),
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -513,17 +514,24 @@ struct TeamProjectPages: View {
                     }
                 }
             }
-            SettingsSection(title: l("Telegram 入口", "Telegram channels"), symbol: "paperplane") {
-                ForEach(hub.workspace.details?.channels ?? []) { item in
-                    SettingsLink(
-                        title: "\(item.chat) · \(item.topic)",
-                        value: teams.first { $0.id == item.teamId }?.name ?? ""
-                    ) {
-                        hub.panel = .channel(item)
-                    }.disabled(!canEdit)
+            SettingsSection(title: l("Telegram 入口", "Telegram channels"), symbol: "paperplane", actions: {
+                Button { hub.panel = .channel(nil) } label: {
+                    Label(l("绑定群和话题", "Bind chat and topic"), systemImage: "plus")
+                }.disabled(!canEdit || teams.isEmpty)
+            }) {
+                if hub.workspace.details?.channels.isEmpty == true {
+                    SettingsEmptyState(l("尚未绑定群和话题", "No chats or topics linked"), symbol: "paperplane")
                 }
-                Button(l("绑定群和话题", "Bind chat and topic")) { hub.panel = .channel(nil) }.disabled(
-                    !canEdit || teams.isEmpty)
+                SettingsList {
+                    ForEach(hub.workspace.details?.channels ?? []) { item in
+                        SettingsLink(
+                            title: "\(item.chat) · \(item.topic)",
+                            value: teams.first { $0.id == item.teamId }?.name ?? ""
+                        ) {
+                            hub.panel = .channel(item)
+                        }.disabled(!canEdit)
+                    }
+                }
             }
         }
     }

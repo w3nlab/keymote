@@ -38,7 +38,7 @@ struct TeamTaskDetail: View {
                 }
                 progress
                 if let reviews = task.reviews, !reviews.isEmpty { history(reviews) }
-                runDetails
+                runDetails.settingsCard()
             }
             .textSelection(.enabled)
             .padding(.bottom, 14)
@@ -119,8 +119,7 @@ struct TeamTaskDetail: View {
             }
             if let error = task.failureMessage(chinese: chinese) {
                 let step = task.failedStep.map { label($0) + " · " } ?? ""
-                Label(step + error, systemImage: "exclamationmark.triangle")
-                    .fixedSize(horizontal: false, vertical: true).notice()
+                SettingsNotice(text: step + error, tone: .error)
             }
         }
     }
@@ -138,14 +137,12 @@ struct TeamTaskDetail: View {
                 result(review.notes)
             }
             if let approval = task.approval {
-                SettingsRow(title: approval.decision == "approve" ? l("批准人", "Approved by") : l("拒绝人", "Rejected by")) {
-                    Text(approval.actor + " · " + stamp(approval.time)).foregroundStyle(.secondary)
-                }
+                SettingsMetadataRow(approval.decision == "approve" ? l("批准人", "Approved by") : l("拒绝人", "Rejected by"),
+                                    value: approval.actor + " · " + stamp(approval.time))
             }
             if let revocation = task.revocation {
-                SettingsRow(title: l("撤销人", "Revoked by")) {
-                    Text(revocation.actor + " · " + stamp(revocation.time)).foregroundStyle(.secondary)
-                }
+                SettingsMetadataRow(l("撤销人", "Revoked by"),
+                                    value: revocation.actor + " · " + stamp(revocation.time))
             }
             if let deployment = task.deployment {
                 if deployment.healthy {
@@ -263,7 +260,7 @@ struct TeamTaskDetail: View {
     }
 
     private var runDetails: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: KMTheme.sectionSpacing) {
             if let diff = task.diff {
                 DisclosureGroup(l("代码变更", "Changes")) { Text(diff).font(.caption.monospaced()) }
             }

@@ -20,10 +20,9 @@ struct WordEditor: View {
             })
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(l("确认词条", "Review term")).panelTitleStyle()
-            TextField(l("标准拼写", "Spelling"), text: $item.term).settingsField()
-            TextField(l("误识别别名，用逗号分隔", "Aliases separated by commas"), text: $item.aliases).settingsField()
+        SettingsSheet(l("确认词条", "Review term")) {
+            SettingsField(title: l("标准拼写", "Spelling"), text: $item.term)
+            SettingsField(title: l("误识别别名，用逗号分隔", "Aliases separated by commas"), text: $item.aliases)
             HStack {
                 Text(item.scope ?? l("全部应用", "All apps")).foregroundStyle(.secondary)
                 Button(l("选择应用", "Choose app")) {
@@ -45,6 +44,7 @@ struct WordEditor: View {
             if model.dictionaryError {
                 Text(l("词典读写失败，请检查钥匙串和磁盘。", "Check Keychain and disk access.")).foregroundStyle(KMTheme.warning)
             }
+        } footer: {
             HStack {
                 Spacer()
                 Button(l("取消", "Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
@@ -53,7 +53,7 @@ struct WordEditor: View {
                     if !model.dictionaryError { dismiss() }
                 }.buttonStyle(SettingsAction(kind: .primary)).disabled(conflict).keyboardShortcut(.defaultAction)
             }
-        }.padding(24).frame(width: 460).settingsControls()
+        }.frame(width: 460)
     }
 }
 
@@ -208,8 +208,7 @@ struct VocabularyView: View {
                 (0, l("全部", "All")), (1, l("待确认", "Pending")),
                 (2, l("手动", "Manual")), (3, l("自动学习", "Learned"))
             ])
-            HStack {
-                SettingsSearch(title: l("搜索词条", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search"))
+            SettingsFilterBar(title: l("搜索词条", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search")) {
                 Button(l("全选", "All")) { batch = Set(entries.map(\.id)) }
                 if !batch.isEmpty {
                     Button(l("启用", "Enable")) { batchEnable(true) }
@@ -218,8 +217,8 @@ struct VocabularyView: View {
                 }
             }
             if entries.isEmpty {
-                Label(query.isEmpty && filter == 0 ? l("暂无词条", "No terms yet") : l("没有匹配的词条", "No matching terms"),
-                      systemImage: "text.book.closed").settingsNote().notice()
+                SettingsEmptyState(query.isEmpty && filter == 0 ? l("暂无词条", "No terms yet") : l("没有匹配的词条", "No matching terms"),
+                                   symbol: "text.book.closed")
             }
             ForEach(entries) { word in
                 HStack {

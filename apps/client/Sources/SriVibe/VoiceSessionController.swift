@@ -378,7 +378,14 @@ final class VoiceSessionController {
         if let audio = recognizer as? VoiceTranscriptionService {
             trace(audio.processingActive ? "audio voiceProcessing" : "audio standard")
         }
+        let starting = session?.state != .recording
         update(.recording, title)
+        guard starting, !finishPending else { return }
+        let token = attempt
+        recognizer?.startPreview { [weak self] text in
+            guard let self, self.attempt == token, self.session?.state == .recording else { return }
+            self.hud.showLivePreview(text)
+        }
     }
     private func finish() {
         guard let recognizer, let id = session?.id else { return }
@@ -823,6 +830,9 @@ final class VoiceSessionController {
             remember(text, for: current, outcome:"noField")
             return
         }
+        let text = current.mode == .dictate && !target.terminalPaste
+            ? VoiceInsertion.inlineDictation(text, before: target.before, after: target.after)
+            : text
         update(.inserting, message("正在输入…","Inserting…"))
         task = Task {
             guard !Task.isCancelled, session?.id == current.id else { return }

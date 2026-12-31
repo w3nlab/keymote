@@ -7,6 +7,7 @@ struct TeamServerSettings: View {
     @State private var secret = ""
     @State private var busy = false
     @State private var showingDisconnect = false
+    @State private var showsStatistics = false
     private enum Field { case address, secret }
     @FocusState private var focused: Field?
 
@@ -65,7 +66,7 @@ struct TeamServerSettings: View {
                     .buttonStyle(SettingsAction(kind: .text))
                 }
                 Spacer()
-                if busy { ProgressView().controlSize(.small) }
+                if busy { SettingsLoading() }
                 Button(l("测试并连接", "Test & connect"), action: connect)
                     .buttonStyle(SettingsAction(kind: .primary)).disabled(!ready)
             }
@@ -117,9 +118,10 @@ struct TeamServerSettings: View {
                 }
             }
             if let stats = hub.statistics, hub.online {
-                DisclosureGroup(l("服务端统计", "Server statistics")) {
-                    statistics(stats)
+                SettingsDisclosureRow(expanded: $showsStatistics) {
+                    Text(l("服务端统计", "Server statistics"))
                 }
+                if showsStatistics { statistics(stats) }
             }
         }
         .task(id: "\(hub.online)/\(hub.workspace.projectID ?? "")") { await hub.refreshStatistics() }
@@ -127,39 +129,39 @@ struct TeamServerSettings: View {
 
     private func statistics(_ stats: TeamMetrics) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            LabeledContent(l("全部任务", "Total tasks"), value: String(stats.tasks))
-            LabeledContent(l("排队中", "Queued"), value: String(stats.queued))
-            LabeledContent(
+            SettingsMetadataRow(l("全部任务", "Total tasks"), value: String(stats.tasks))
+            SettingsMetadataRow(l("排队中", "Queued"), value: String(stats.queued))
+            SettingsMetadataRow(
                 l("待审批", "Pending approval"), value: String(stats.awaitingApproval))
-            LabeledContent(
+            SettingsMetadataRow(
                 l("最长待审批时间", "Oldest pending approval"),
                 value: stats.oldestApprovalSeconds.map {
                     Duration.seconds($0).formatted(.time(pattern: .hourMinuteSecond))
                 } ?? "—")
-            LabeledContent(
+            SettingsMetadataRow(
                 l("平均排队时间", "Mean queue time"),
                 value: stats.meanQueueMs.map { "\(Int($0)) ms" } ?? "—")
-            LabeledContent(l("返工次数", "Rework rounds"), value: String(stats.reworks))
-            LabeledContent(l("工具调用次数", "CLI calls"), value: String(stats.cliCalls))
+            SettingsMetadataRow(l("返工次数", "Rework rounds"), value: String(stats.reworks))
+            SettingsMetadataRow(l("工具调用次数", "CLI calls"), value: String(stats.cliCalls))
             if stats.cliCalls > 0 {
-                LabeledContent(
+                SettingsMetadataRow(
                     l("已记录的输入 Token", "Known CLI input tokens"),
                     value: stats.knownCLIInputTokens.map(String.init) ?? "—")
-                LabeledContent(
+                SettingsMetadataRow(
                     l("已记录的输出 Token", "Known CLI output tokens"),
                     value: stats.knownCLIOutputTokens.map(String.init) ?? "—")
-                LabeledContent(
+                SettingsMetadataRow(
                     l("用量不完整的调用", "Calls with incomplete usage"),
                     value: stats.unmeteredCalls.map(String.init) ?? "—")
             }
-            LabeledContent(
+            SettingsMetadataRow(
                 l("失败率", "Failure rate"),
                 value: stats.failureRate?.formatted(
                     .percent.precision(.fractionLength(1))) ?? "—")
-            LabeledContent(
+            SettingsMetadataRow(
                 l("待同步事件", "Events pending sync"),
                 value: stats.eventsAfterCursor.map(String.init) ?? "—")
-            LabeledContent(
+            SettingsMetadataRow(
                 l("可用磁盘空间", "Free disk space"),
                 value: ByteCountFormatter.string(
                     fromByteCount: stats.diskFreeBytes, countStyle: .file))

@@ -2,7 +2,9 @@
 
 ## P6 多项目试用
 
-在仓库根目录运行 `make preview-projects`，首次准备依赖用 `make server-install`。预览会打开独立 SwiftUI 窗口并连接临时服务。先用「电商系统 → 资产」核对团队权限，再到「品牌运营」创建无代码任务。详见[操作步骤、验收和限制](p6-local.md)。常规 App 连接新版服务后，在「AI 团队 → 全局管理 → 服务端」管理连接。旧服务保留「AI 团队 → 服务端」。
+在仓库根目录运行 `make preview-projects`，首次准备依赖用 `make server-install`。预览会打开独立 SwiftUI 窗口并连接临时服务。先用「电商系统 → 资产权限」核对团队权限，再到「品牌运营」创建无代码任务。详见[操作步骤、验收和限制](p6-local.md)。常规 App 连接新版服务后，在「AI 团队 → 全局管理 → 服务端」管理连接。旧服务保留「AI 团队 → 服务端」。
+
+日常服务的 `demo` 项目通过「新建任务 → 开发团队 → 版本页源码 → 创建候选提交」运行版本演练。`make smoke-demo` 用临时服务自动验证。下文保留旧协议的独立复现步骤。
 
 ## P1–P5 验收记录
 
@@ -13,10 +15,10 @@
 ### 兼容项目演练
 
 1. 首次安装需要 Python 3.11 至 3.13、Git 和 uv。在仓库根目录运行 `make server-install`、`make build-client`。本机已完成这两步。
-2. 运行 `make server-rehearsal` 并保持终端开启。等待服务就绪，打开 `apps/client/dist/Keymote.app`。在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。填入 `http://127.0.0.1:8765` 和首次启动生成的 `apps/server/.state/token` 文件内容，点击「测试并连接」。
+2. 运行 `KEYMOTE_PROJECT=v1-example KEYMOTE_STATE="$PWD/apps/server/.state/v1-example" KEYMOTE_PORT=8766 make server-rehearsal` 并保持终端开启。等待服务就绪，打开 `apps/client/dist/Keymote.app`。在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。填入 `http://127.0.0.1:8766` 和首次启动生成的 `apps/server/.state/v1-example/token` 文件内容，点击「测试并连接」。
 3. 在「工作台」新建“检查版本页面”。如果已配置助手及语音转写，在没有选中文本的情况下使用助手模式说“让开发团队检查版本页面”。普通听写会保留文字。试用文字入口无需开启麦克风。
 4. 在「任务」查看规划、分支、两次提交、独立审核及失败后返工。此模式始终使用固定版本页，输入不会写入业务项目。
-5. 在「审批」打开浏览器预览，核对页面显示 `Build version: 1.0`、提交与摘要。可以拒绝，或确认批准本地演练版本。批准后仅切换 `apps/server/.state/rehearsal/current.html`，待审批链接随即失效。
+5. 在「审批」打开浏览器预览，核对页面显示 `Build version: 1.0`、提交与摘要。可以拒绝，或确认批准本地演练版本。批准后仅切换 `apps/server/.state/v1-example/rehearsal/current.html`，待审批链接随即失效。
 6. 重新打开客户端可查看任务。停机用 Ctrl+C。「停用并清除连接」清除本机凭据和任务缓存，服务端保留历史记录。自动验收的临时服务均会在测试后关闭。
 
 只需要生成方案时，可改用 `make server-local-model` 调用 Mac 本机模型，或用 `make server-crew` 运行固定离线规划。两者的 plan 模式都不会改代码。需要切换服务时先停止当前实例。工作流、环境及权限详见[服务端说明](../apps/server/README.md)。

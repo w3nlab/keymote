@@ -186,16 +186,12 @@ struct VoiceHistoryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Text(l("语音历史记录", "Voice history")).panelTitleStyle()
-                Spacer()
-                Button(l("清空…", "Clear all…"), role: .destructive) { clearing = true }
-                    .disabled(history.entries.isEmpty && !history.failed)
-                Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
-            }
-            HStack {
-                SettingsSearch(title: l("搜索", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search"))
+        SettingsSheet(l("语音历史记录", "Voice history"), actions: {
+            Button(l("清空…", "Clear all…"), role: .destructive) { clearing = true }
+                .disabled(history.entries.isEmpty && !history.failed)
+            Button(l("完成", "Done")) { dismiss() }.buttonStyle(SettingsAction(kind: .primary)).keyboardShortcut(.cancelAction)
+        }) {
+            SettingsFilterBar(title: l("搜索", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search")) {
                 SettingsSelector(title: l("模式", "Mode"), selection: $mode,
                                  choices: ["", "dictate", "translate", "edit"]) { value in
                     switch value {
@@ -216,7 +212,10 @@ struct VoiceHistoryView: View {
             if history.audioSkipped { Text(l("最近一次录音超过空间上限，仅保存文字。","Latest recording exceeded the storage limit. Text only.")).foregroundStyle(KMTheme.warning) }
             if copyFailed { Text(l("复制失败，请重试", "Copy failed. Try again.")).foregroundStyle(KMTheme.warning) }
             if history.entries.isEmpty {
-                ContentUnavailableView(l("暂无记录", "No history"), systemImage: "clock")
+                SettingsEmptyState(l("暂无记录", "No history"), symbol: "clock").frame(maxHeight: .infinity)
+            } else if filtered.isEmpty {
+                SettingsEmptyState(l("没有匹配的记录", "No matching records"), symbol: "magnifyingglass")
+                    .frame(maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
@@ -231,7 +230,7 @@ struct VoiceHistoryView: View {
                 }
             }
         }
-        .padding(24).frame(width: 660, height: 510).settingsControls()
+        .frame(width: 660, height: 510)
         .onAppear { history.trim() }
         .sheet(item:$detail) { HistoryDetail(model:model,history:history,item:$0) }
         .alert(l("清空全部语音历史记录？", "Clear all voice history?"), isPresented: $clearing) {

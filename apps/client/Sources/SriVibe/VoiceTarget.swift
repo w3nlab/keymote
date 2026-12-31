@@ -256,8 +256,21 @@ final class VoiceTarget: VoiceDestination {
                 after = value.substring(with: NSRange(location: end, length: min(300, value.length - end)))
             } else {
                 before = String((prefix ?? "").suffix(left))
-                after = String((suffix ?? "").prefix(right))
+                if size == nil && r.location > 0 {
+                    // Some editors expose ranges but no AXNumberOfCharacters.
+                    // Probe the next character locally without sharing unverified context.
+                    after = f.string(at: end, length: 1) ?? ""
+                } else {
+                    after = String((suffix ?? "").prefix(right))
+                }
             }
+        } else if let r, let f, !terminal, r.location > 0, r.location + r.length < (size ?? Int.max) {
+            // Local punctuation check for quick dictation. These short boundaries
+            // never qualify as reliableContext for sharing with a processor.
+            let end = r.location + r.length
+            let left = min(8, r.location)
+            before = f.string(at: r.location - left, length: left) ?? ""
+            after = f.string(at: end, length: size.map { min(8, $0 - end) } ?? 1) ?? ""
         } else { before = ""; after = "" }
         var point = CGPoint.zero
         var dimensions = CGSize.zero

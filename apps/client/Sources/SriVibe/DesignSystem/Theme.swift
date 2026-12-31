@@ -35,15 +35,33 @@ enum KMTheme {
     static let danger = adaptive(0xffaaa7, 0xb52936)
 
     static let title = Font.system(size: 26, weight: .semibold, design: .rounded)
+    static let panelTitle = Font.system(size: 21, weight: .semibold, design: .rounded)
     static let heading = Font.system(size: 16, weight: .semibold, design: .rounded)
+    static let text = Font.system(size: 13)
     static let control = Font.system(size: 13, weight: .medium)
+    static let button = Font.system(size: 13, weight: .semibold)
+    static let badge = Font.system(size: 12, weight: .medium)
+    static func navigation(selected: Bool) -> Font {
+        .system(size: 14, weight: selected ? .semibold : .regular)
+    }
     static let note = Font.system(size: 12)
     static let controlHeight: CGFloat = 32
+    static let listRowInset: CGFloat = 12
+    static let denseRowSpacing: CGFloat = 4
+    static let sectionInset: CGFloat = 20
+    static let sectionSpacing: CGFloat = 16
+    static let panelInset: CGFloat = 24
     static let pageGap: CGFloat = 20
     static let inset: CGFloat = 40
     static let column: CGFloat = 760
     static let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
     static let fieldShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    static let rowShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+    static let sidebarWidth: CGFloat = 188
+    static let sidebarIconWidth: CGFloat = 64
+    static let sidebarBreakpoint: CGFloat = 1089
+    static let navigationHeight: CGFloat = 40
+    static let fieldInset: CGFloat = 12
 
     struct Signature: View {
         var body: some View {
@@ -58,6 +76,14 @@ enum KMTheme {
 }
 
 extension View {
+    func settingsCard() -> some View {
+        disclosureGroupStyle(SettingsDisclosureStyle())
+            .padding(.horizontal, KMTheme.sectionInset)
+            .padding(.vertical, KMTheme.sectionSpacing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .settingsSurface()
+    }
+
     func settingsSurface() -> some View {
         background {
             KMTheme.cardShape.fill(KMTheme.card)

@@ -25,7 +25,7 @@ struct ProjectTaskScope: View {
                 }
                 if let team = hub.activeTeam, !team.legacy {
                     if loading {
-                        ProgressView().controlSize(.small)
+                        SettingsLoading()
                     } else if failed {
                         Text(l("无法获取授权范围，只能提交文字。", "Unable to verify scope. Text only.")).settingsNote()
                     } else if available.isEmpty {
@@ -119,15 +119,17 @@ struct ProjectTaskScope: View {
             }.frame(minHeight: 40)
             if entry?.candidate != nil {
                 Text(l("候选文件全文 · 仅在隔离副本生成提交", "Full candidate file · isolated copy only")).settingsNote()
-                TextEditor(
+                SettingsField(
+                    title: l("候选文件全文", "Full candidate file"),
                     text: Binding(
                         get: { entry?.candidate ?? "" },
                         set: { value in
                             if let i = hub.taskAssets.firstIndex(where: { $0.bindingId == asset.id }) {
                                 hub.taskAssets[i].candidate = value
                             }
-                        })
-                ).font(.system(.body, design: .monospaced)).scrollContentBackground(.hidden).frame(height: 50).settingsField()
+                        }),
+                    kind: .multiline(height: 50)
+                ).font(.system(.body, design: .monospaced))
             }
         }
     }
@@ -170,11 +172,11 @@ struct ProjectOperationReview: View {
     var body: some View {
         SettingsSection(title: l("本次资产操作", "Task operations"), symbol: "lock.shield") {
             if task.handoff != nil {
-                Text(
-                    l(
+                SettingsNotice(
+                    text: l(
                         "本次仅接收获准的成品，以下操作用于核验来源权限。",
                         "Only the approved draft is shared. These checks confirm access to its sources.")
-                ).settingsNote().notice()
+                )
             }
             ForEach(task.operations ?? []) { op in
                 VStack(alignment: .leading, spacing: 7) {
@@ -182,8 +184,7 @@ struct ProjectOperationReview: View {
                         title: op.name + " · " + l.title(op.action),
                         detail: l.scope(op.scope, adapter: op.adapter) + " · " + op.roleName
                     ) {
-                        Text(state(op.state)).font(.callout).foregroundStyle(
-                            op.state == "pending" ? KMTheme.warning : KMTheme.body)
+                        SettingsBadge(title: state(op.state), tone: op.state == "pending" ? .warning : .neutral)
                     }
                     if let expires = op.expiresAt, ["pending", "approved"].contains(op.state) {
                         Text(

@@ -1,18 +1,5 @@
 import SwiftUI
 
-struct SettingsPage<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: KMTheme.pageGap, content: content)
-                .settingsColumn()
-                .padding(.vertical, KMTheme.inset)
-        }
-        .settingsControls()
-    }
-}
-
 extension View {
     // Keep pinned headers and split views aligned with scrolling settings pages.
     func settingsColumn() -> some View {
@@ -22,7 +9,7 @@ extension View {
     }
 
     func settingsControls() -> some View {
-        font(.system(size: 13))
+        font(KMTheme.text)
             .buttonStyle(SettingsAction())
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -47,48 +34,33 @@ extension View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    func notice() -> some View {
+    func notice(tone: SettingsTone = .info) -> some View {
         padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(KMTheme.raised.opacity(0.65), in: KMTheme.cardShape)
-    }
-}
-
-struct SettingsSection<Content: View>: View {
-    let title: String
-    let symbol: String
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
-                Text(title)
-            }
-            .sectionHeading()
-            content()
-        }
-        .padding(.horizontal, 20).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .settingsSurface()
+            .background(tone.background, in: KMTheme.cardShape)
     }
 }
 
 struct SettingsRow<Content: View>: View {
     let title: String
     var detail: String? = nil
+    var symbol: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: KMTheme.sectionSpacing) {
+            if let symbol {
+                Image(systemName: symbol).font(.system(size: 17)).frame(width: 24)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(KMTheme.control)
+                Text(title).font(KMTheme.control).foregroundStyle(KMTheme.ink)
                 if let detail { Text(detail).settingsNote() }
             }
             .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             content()
         }
-        .frame(minHeight: 28)
+        .frame(minHeight: KMTheme.controlHeight)
     }
 }
 
@@ -117,9 +89,9 @@ struct SettingsAction: ButtonStyle {
         let tint = destructive ? KMTheme.danger : KMTheme.link
         let fill = primary ? (active ? KMTheme.accentHover : KMTheme.accent) :
             active ? tint.opacity(0.09) : Color.clear
-        let shape = RoundedRectangle(cornerRadius: kind == .row ? 8 : 50, style: .continuous)
+        let shape = kind == .row ? AnyShape(KMTheme.rowShape) : AnyShape(Capsule())
         return configuration.label
-            .font(.system(size: 13, weight: kind == .row ? .medium : .semibold))
+            .font(kind == .row ? KMTheme.control : KMTheme.button)
             .foregroundStyle(primary ? Color.white : kind == .row && !destructive ? KMTheme.ink : tint)
             .underline(kind == .text && active)
             .padding(.horizontal, kind == .row ? 0 : kind == .icon ? 8 : 13)
@@ -127,7 +99,7 @@ struct SettingsAction: ButtonStyle {
             .background(fill, in: shape)
             .overlay {
                 if kind == .secondary || (kind == .primary && destructive) {
-                    shape.strokeBorder(tint).allowsHitTesting(false)
+                    Capsule().strokeBorder(tint).clipShape(Capsule()).allowsHitTesting(false)
                 }
             }
             .contentShape(shape)
@@ -160,10 +132,10 @@ struct SettingsSelector<Value: Hashable>: View {
     var body: some View {
         Button { highlighted = selection; showing = true } label: {
             HStack(spacing: 16) {
-                Text(verbatim: displayedName).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: displayedName).font(KMTheme.text).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium)).accessibilityHidden(true)
             }
-            .padding(.horizontal, 12).frame(height: KMTheme.controlHeight)
+            .padding(.horizontal, KMTheme.fieldInset).frame(height: KMTheme.controlHeight)
             .background(hovered || showing ? KMTheme.raised : KMTheme.card, in: KMTheme.fieldShape)
             .fieldBorder(focused: showing)
             .contentShape(Rectangle())
@@ -189,7 +161,7 @@ struct SettingsSelector<Value: Hashable>: View {
                     rows.frame(minWidth: 132, maxWidth: 420).fixedSize()
                 }
             }
-            .font(.system(size: 13)).padding(4).background(KMTheme.rail)
+            .font(KMTheme.text).padding(4).background(KMTheme.rail)
             .onExitCommand { showing = false }
             .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { key in
                 guard !choices.isEmpty else { return .ignored }
@@ -228,6 +200,16 @@ struct SettingsSelector<Value: Hashable>: View {
     private func choose(_ value: Value) {
         showing = false
         selection = value
+    }
+}
+
+extension SettingsSelector {
+    /// A selectable nil represents following the default, not a missing choice.
+    init<Option: Hashable>(title: String, selection: Binding<Option?>, choices: [Option],
+                           none: String, name: @escaping (Option) -> String) where Value == Option? {
+        self.init(title: title, selection: selection, choices: [nil] + choices.map { Optional.some($0) }) {
+            $0.map(name) ?? none
+        }
     }
 }
 
@@ -274,28 +256,9 @@ struct StatusLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(title).settingsNote()
+            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(title).monospacedDigit().settingsNote()
         }
-    }
-}
-
-struct SettingsLink: View {
-    let title: String
-    let value: String
-    var icon: NSImage? = nil
-    var leadingInset: CGFloat = 0
-    let open: () -> Void
-    var body: some View {
-        Button(action: open) {
-            SettingsRow(title: title) {
-                HStack(spacing: 8) {
-                    if let icon { Image(nsImage: icon).resizable().frame(width: 20, height: 20) }
-                    Text(value).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                }.padding(.trailing, 6)
-            }
-            .padding(.leading, leadingInset)
-        }.buttonStyle(SettingsAction(kind: .row))
+        .accessibilityElement(children: .combine)
     }
 }

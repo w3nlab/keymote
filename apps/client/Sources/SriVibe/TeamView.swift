@@ -62,43 +62,24 @@ struct TeamView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 16) {
-                header
-                if hub.enabled { navigation }
-                if let error = hub.error, !hub.composing {
-                    HStack {
-                        Label(error, systemImage: "exclamationmark.triangle").textSelection(.enabled)
-                        Spacer()
-                        Button { hub.error = nil } label: { Image(systemName: "xmark") }
-                            .buttonStyle(SettingsAction(kind: .icon))
-                            .accessibilityLabel(l("关闭提示", "Dismiss"))
-                    }
-                    .settingsNote().notice()
-                }
+        let browsing = hub.enabled && (hub.section == .tasks || hub.section == .approvals)
+        SettingsPage(scrolls: !browsing, scrollID: "\(hub.workspace.projectID ?? "")/\(hub.section)") {
+            header
+            if hub.enabled { navigation }
+            if let error = hub.error, !hub.composing {
+                SettingsNotice(text: error, tone: .error, dismiss: { hub.error = nil })
             }
-            .settingsColumn().padding(.top, KMTheme.inset).padding(.bottom, KMTheme.pageGap)
-
-            if hub.enabled && (hub.section == .tasks || hub.section == .approvals) {
-                taskBrowser.settingsColumn().padding(.bottom, 24)
+        } content: {
+            if browsing {
+                taskBrowser
+            } else if !hub.enabled || hub.section == .settings {
+                TeamServerSettings(hub: hub, chinese: chinese)
+            } else if hub.supportsProjects && hub.section != .overview {
+                TeamProjectPages(hub: hub, chinese: chinese)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: KMTheme.pageGap) {
-                        if !hub.enabled || hub.section == .settings {
-                            TeamServerSettings(hub: hub, chinese: chinese)
-                        } else if hub.supportsProjects && hub.section != .overview {
-                            TeamProjectPages(hub: hub, chinese: chinese)
-                        } else {
-                            overview
-                        }
-                    }
-                    .settingsColumn().padding(.bottom, KMTheme.inset)
-                }
-                .id("\(hub.workspace.projectID ?? "")/\(hub.section)")
+                overview
             }
         }
-        .settingsControls()
-        .background(KMTheme.canvas)
         .onAppear { hub.chinese = chinese }
         .onChange(of: chinese) { _, value in hub.chinese = value }
         .onChange(of: hub.navigation) { resetFilters() }
@@ -121,14 +102,13 @@ struct TeamView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            let global = hub.supportsProjects && hub.section.global
-            Text(global ? l("全局管理","Manage") : l("AI 团队", "AI Teams")).settingsTitle().fixedSize()
+        let global = hub.supportsProjects && hub.section.global
+        return SettingsPageHeader(global ? l("全局管理", "Manage") : l("AI 团队", "AI Teams")) {
             if hub.supportsProjects && !global {
                 Text("/").font(.title2.weight(.light)).foregroundStyle(.tertiary)
                 TeamProjectPicker(hub:hub, chinese:chinese)
             }
-            Spacer(minLength: 2)
+        } actions: {
             StatusLine(title: connection, active: hub.online)
             if hub.enabled {
                 Button { hub.reconnect() } label: { Image(systemName: "arrow.clockwise") }
@@ -156,25 +136,13 @@ struct TeamView: View {
     }
 
     private var navigation: some View {
-        ViewThatFits(in: .horizontal) {
-            navigationRow(icons:true)
-            navigationRow(icons:false)
-        }
-    }
-
-    private func navigationRow(icons:Bool) -> some View {
-        HStack(spacing: 4) {
-            ForEach(sections, id: \.page) { entry in
-                if icons {
-                    SidebarItem(title: entry.name, symbol: entry.symbol, selected: entry.page == hub.section,
-                                compact: false, horizontal: true) { hub.section = entry.page }
-                    .fixedSize()
-                } else {
-                    Button { hub.section = entry.page } label: {
-                        Text(entry.name).lineLimit(1).padding(.horizontal,10).frame(height:34)
-                    }.buttonStyle(SettingsSelectionStyle(selected: entry.page == hub.section, horizontal: true))
-                }
-            }
+        let items = sections
+        return HStack(spacing: 4) {
+            SettingsTabs(
+                title: l("团队导航", "Team navigation"), selection: $hub.section,
+                options: items.map { ($0.page, $0.name) },
+                symbols: Dictionary(uniqueKeysWithValues: items.map { ($0.page, $0.symbol) })
+            )
             Spacer(minLength: 8)
             if let info = hub.info, !hub.supportsProjects {
                 let detail = info.project + " · " + info.engineTitle(chinese: chinese)
@@ -188,46 +156,51 @@ struct TeamView: View {
             TeamProjectOverview(hub:hub, project:project, chinese:chinese)
         }
         SettingsSection(title: l("任务概览", "Task summary"), symbol: "list.bullet") {
-            SettingsLink(title: l("执行中", "Active"), value: String(hub.running.count)) {
-                filter = .active
-                hub.section = .tasks
-            }
-            SettingsLink(title: l("待审批", "Pending approval"), value: String(hub.approvals.count)) {
-                hub.section = .approvals
-            }
-            SettingsLink(title: l("已完成", "Completed"), value: String(completed.count)) {
-                filter = .completed
-                hub.section = .tasks
+            SettingsList {
+                SettingsLink(title: l("执行中", "Active"), value: String(hub.running.count)) {
+                    filter = .active
+                    hub.section = .tasks
+                }
+                SettingsLink(title: l("待审批", "Pending approval"), value: String(hub.approvals.count)) {
+                    hub.section = .approvals
+                }
+                SettingsLink(title: l("已完成", "Completed"), value: String(completed.count)) {
+                    filter = .completed
+                    hub.section = .tasks
+                }
             }
             if hub.next != nil {
                 Text(l("仅统计已加载的任务。", "Counts cover loaded tasks.")).settingsNote()
             }
             if let note = workflowNote {
-                Label(note, systemImage: "info.circle").settingsNote().notice()
+                SettingsNotice(text: note)
             }
         }
         SettingsSection(title: l("最近任务", "Recent tasks"), symbol: "clock.arrow.circlepath") {
             if hub.items.isEmpty {
-                Text(noTasks).settingsNote()
+                SettingsEmptyState(noTasks, symbol: "tray")
             }
-            ForEach(hub.items.prefix(8)) { task in
-                Button {
-                    resetFilters()
-                    hub.selection = task.id
-                    hub.section = .tasks
-                } label: {
-                    HStack(spacing: 12) {
-                        Text(task.displayTitle).fontWeight(.medium).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if let team = task.teamName { Text(team).settingsNote().lineLimit(1) }
-                        TeamTaskStatus(task: task, chinese: chinese)
-                        Text(teamTimestamp(task.updatedAt, chinese: chinese))
-                            .monospacedDigit().settingsNote()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+            SettingsList(compact: true) {
+                ForEach(hub.items.prefix(8)) { task in
+                    SettingsListRow(showsChevron: true) {
+                        resetFilters()
+                        hub.selection = task.id
+                        hub.section = .tasks
+                    } label: {
+                        HStack(spacing: 12) {
+                            Text(task.displayTitle).fontWeight(.medium).lineLimit(1)
+                                .truncationMode(.tail).help(task.displayTitle)
+                            Spacer(minLength: 0)
+                            if let team = task.teamName {
+                                Text(team).settingsNote().lineLimit(1).truncationMode(.middle)
+                                    .frame(maxWidth: 150, alignment: .trailing).help(team)
+                            }
+                            TeamTaskStatus(task: task, chinese: chinese)
+                            Text(teamTimestamp(task.updatedAt, chinese: chinese))
+                                .monospacedDigit().settingsNote().fixedSize()
+                        }
                     }
-                    .padding(.trailing, 6)
                 }
-                .buttonStyle(SettingsAction(kind: .row))
             }
         }
     }
@@ -294,15 +267,16 @@ struct TeamView: View {
         if isEmpty {
             SettingsSection(title: approvals ? l("待审批操作", "Approvals") : l("全部任务", "All tasks"),
                             symbol: approvals ? "checkmark.seal" : "list.bullet") {
-                Text(approvals ? l("暂无待审批操作。", "No pending approvals.") : noTasks)
-                    .settingsNote()
+                SettingsEmptyState(approvals ? l("暂无待审批操作。", "No pending approvals.") : noTasks,
+                                   symbol: approvals ? "checkmark.circle" : "tray")
             }
             .frame(maxHeight: .infinity, alignment: .top)
         } else {
-            HStack(alignment: .top, spacing: 20) {
+            SettingsSplitView(sidebarWidth: 236) {
                 VStack(spacing: 12) {
-                    HStack(spacing: 8) {
-                        searchField
+                    SettingsFilterBar(title: l("搜索任务", "Search tasks"), query: $hub.taskSearch,
+                                      clearLabel: l("清除搜索", "Clear search"),
+                                      searchHelp: l("在已加载的任务中搜索", "Search loaded tasks")) {
                         if !approvals {
                             SettingsSelector(title: l("状态", "Status"), selection: Binding(get:{filter},set:{filter=$0}), choices: Filter.allCases) {
                                 switch $0 {
@@ -320,7 +294,7 @@ struct TeamView: View {
                         }
                     }
                     ScrollView {
-                        LazyVStack(spacing: 4) {
+                        LazyVStack(spacing: KMTheme.denseRowSpacing) {
                             ForEach(visible) { task in
                                 taskRow(task, selected: task.id == active?.id)
                             }
@@ -332,41 +306,32 @@ struct TeamView: View {
                         }
                     }
                 }
-                .frame(width: 236)
-                KMTheme.line.frame(width: 1)
+            } detail: {
                 if let task = active {
                     TeamTaskDetail(hub: hub, task: task, chinese: chinese).id(task.id)
                 } else {
-                    SettingsSection(title: l("没有匹配的任务", "No matching tasks"), symbol: "magnifyingglass") {
+                    SettingsEmptyState(l("没有匹配的任务", "No matching tasks"), symbol: "magnifyingglass") {
                         Button(l("清除筛选", "Clear filters"), action: resetFilters)
                     }
+                    .frame(maxHeight: .infinity)
                 }
             }
         }
-    }
-
-    private var searchField: some View {
-        SettingsSearch(title: l("搜索任务", "Search tasks"), query: $hub.taskSearch,
-                       clearLabel: l("清除搜索", "Clear search"))
-            .help(l("在已加载的任务中搜索", "Search loaded tasks"))
     }
 
     private func taskRow(_ task: TeamTask, selected: Bool) -> some View {
-        Button { hub.selection = task.id } label: {
+        SettingsSelectableRow(selected: selected) { hub.selection = task.id } label: {
             VStack(alignment: .leading, spacing: 7) {
                 Text(task.displayTitle).fontWeight(selected ? .semibold : .medium)
                     .lineLimit(2).multilineTextAlignment(.leading)
-                if let team = task.teamName { Text(team).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                if let team = task.teamName { Text(team).font(KMTheme.note).foregroundStyle(KMTheme.body).lineLimit(1) }
                 HStack(spacing: 5) {
                     TeamTaskStatus(task: task, chinese: chinese)
                     Spacer(minLength: 0)
-                    Text("#" + task.shortID).monospaced().font(.caption).foregroundStyle(.secondary)
+                    Text("#" + task.shortID).monospaced().font(KMTheme.note).foregroundStyle(KMTheme.body)
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(SettingsSelectionStyle(selected: selected))
     }
 }
 
@@ -415,17 +380,14 @@ struct TeamTaskComposer: View {
     private func l(_ zh: String, _ en: String) -> String { chinese ? zh : en }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text(l("新建任务", "New task")).panelTitleStyle().fixedSize()
-                Spacer()
-                if let project = hub.project {
-                    Text(project.name).lineLimit(1).truncationMode(.middle).settingsNote()
-                } else if let info = hub.info {
-                    Text(info.project + " · " + info.engineTitle(chinese: chinese))
-                        .lineLimit(1).truncationMode(.middle).settingsNote()
-                }
+        SettingsSheet(l("新建任务", "New task"), actions: {
+            if let project = hub.project {
+                Text(project.name).lineLimit(1).truncationMode(.middle).settingsNote()
+            } else if let info = hub.info {
+                Text(info.project + " · " + info.engineTitle(chinese: chinese))
+                    .lineLimit(1).truncationMode(.middle).settingsNote()
             }
+        }) {
             if hub.supportsProjects {
                 ProjectTaskScope(hub:hub,chinese:chinese)
             }
@@ -437,25 +399,18 @@ struct TeamTaskComposer: View {
                        "Coding tools will commit to a separate branch. Model fees may apply.")).settingsNote()
             }
             let prompt = l("描述你希望团队完成的任务", "Describe the task for your team")
-            TextEditor(text: $hub.draft)
-                .scrollContentBackground(.hidden)
-                .focused($editing).disabled(hub.sending)
-                .accessibilityLabel(prompt)
-                .overlay(alignment: .topLeading) {
-                    if hub.draft.isEmpty {
-                        Text(prompt).foregroundStyle(.tertiary).padding(.horizontal, 5)
-                            .allowsHitTesting(false).accessibilityHidden(true)
-                    }
-                }
-                .frame(height: 128).settingsField(focused: editing)
+            SettingsField(title: prompt, text: $hub.draft, placeholder: prompt,
+                          kind: .multiline(height: 128), focus: $editing)
+                .disabled(hub.sending)
             if let error = hub.error {
-                Label(error, systemImage: "exclamationmark.triangle").settingsNote().notice()
+                SettingsNotice(text: error, tone: .error)
             }
+        } footer: {
             HStack(spacing: 10) {
-                Text("\(hub.draft.count) / 8000").font(.system(size: 12)).monospacedDigit()
+                Text("\(hub.draft.count) / 8000").font(KMTheme.note).monospacedDigit()
                     .foregroundStyle(hub.draft.count > 8000 ? KMTheme.danger : KMTheme.body)
                 Spacer()
-                if hub.sending { ProgressView().controlSize(.small) }
+                if hub.sending { SettingsLoading() }
                 Button(l("取消", "Cancel")) { hub.taskAssets = []; hub.composing = false }
                     .keyboardShortcut(.cancelAction).disabled(hub.sending)
                 Button(l("提交任务", "Submit")) {
@@ -481,8 +436,8 @@ struct TeamTaskComposer: View {
                             || hub.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .frame(width: hub.supportsProjects ? 540 : 460).padding(24)
-        .settingsControls().interactiveDismissDisabled(hub.sending)
+        .frame(width: hub.supportsProjects ? 588 : 508)
+        .interactiveDismissDisabled(hub.sending)
         .onAppear { editing = true }
     }
 }

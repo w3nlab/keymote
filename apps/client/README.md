@@ -67,7 +67,7 @@ voice account. See the [local walkthrough](../../docs/local-integration.md).
 
 Enable smart voice input in **Voice**. Allow microphone, input monitoring and accessibility access. The keyboard works without a paired remote.
 
-- **Models → Speech recognition** offers Qwen3-ASR 0.6B Q5_K (594 MB) or Q4_K (511 MB), SenseVoice Small INT8 (240 MB) and TinyASR Chinese (39 MB). Choose Download, or import the matching GGUF file or a folder containing the exact files shown by Import. Installation verifies SHA-256 before replacing an existing model. The model folder is under Application Support/Keymote/Models/ASR.
+- **Models → Speech recognition** offers Qwen3-ASR 0.6B Q5_K (594 MB), SenseVoice Small INT8 (240 MB) and TinyASR Chinese (39 MB). Choose Download, or import the matching GGUF file or a folder containing the exact files shown by Import. Installation verifies SHA-256 before replacing an existing model. The model folder is under Application Support/Keymote/Models/ASR.
 - Use **Test** or **Compare** to record once, import audio or synthesize an example on this Mac. Tests bypass history, AI polishing and cursor insertion. Only **Use** or **Use by default** changes the active model.
 - Qwen uses Metal by default and retries locally on CPU if the GPU fails. SenseVoice and TinyASR use CPU. TinyASR uses simplified Chinese even in automatic mode. GPU acceleration, preloading and TinyASR beam width are in Voice. Idle models unload after 30 minutes or on memory pressure.
 - Local recognition never falls back to cloud transcription. For offline dictation, select local polishing or disable polishing. Without a configured text service, local dictation returns the raw transcript. Translation and editing use the separate text service.
@@ -75,10 +75,17 @@ Enable smart voice input in **Voice**. Allow microphone, input monitoring and ac
 - Choose **Voice → Text polishing → Polishing source** and **Voice → Assistant and search → Assistant model** separately. Both default to existing cloud settings. Local processing requires the Apple Silicon helper. No model weights ship in the app. Failed local polishing lets you retry, copy or insert the transcript without cloud fallback. To keep audio local too, choose local speech recognition.
 - **Models → Cloud providers** retains OpenAI and OpenRouter settings. Select Cloud in Voice to send finished recordings to the selected provider.
 
-When voice input is configured, enabled and authorized, Keymote configures
-one stopped audio engine in advance. Each session installs a fresh input tap
-and buffer. Stopping removes the tap and stops the engine before reuse.
-Changes to the audio route or processing settings invalidate reuse.
+Model preloading leaves audio hardware idle. Each recording installs a fresh input tap
+and buffer. Stopping removes the tap, stops the engine and disables voice processing.
+Only a standard engine with a matching audio route can be reused.
+
+**Pause playback while recording** is on by default for voice input and model test recordings.
+Keymote checks active audio processes and tries explicit player menu actions using Accessibility,
+then the system Now Playing transport when macOS permits it. If a source cannot be paused,
+Keymote tries to temporarily mute the default output device. Such sources continue advancing.
+Stopping or cancelling releases the pause before transcription. Microphone level tests do not
+pause media. Turn off playback pausing in audio settings to use optional volume reduction instead.
+
 Pressing Fn prepares the device without starting a recording. For dictation, releasing Fn confirms the shortcut. Once the secure
 field and provider checks pass, capture can start while Keymote reads context.
 Recording follows the system input by default. You can pin a microphone in
@@ -207,7 +214,7 @@ still be transcribed. Saved audio uses the same signal as the upload.
 
 **Input, learning and statistics** includes microphone selection, an offline
 level test, sound and attenuation options, additional key/mouse bindings,
-quality presets and local metrics. Automatic quality, recording sounds, volume reduction, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
+quality presets and local metrics. Volume reduction is opt-in. Automatic quality, recording sounds, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
 Auto uses the configured enhanced model for edits, translations and dictations
 of at least 120 characters. **Assistant and search** offers a separate question
 and draft workflow. Press Fn + Space or double tap Siri, then finish with Fn or
@@ -405,7 +412,7 @@ Use `DotMatrixState.allCases` to enumerate the 20 patterns. Listening and speaki
 
 ## Native speech regression tests
 
-Use `make client` for a development run with the helpers, or `make build-client` for a signed app. See [runtime sources and build notes](Vendor/ASR/README.md). The optional regression test expects 0-0 through 0-13, 1-0 through 1-13 and 2-2 through 2-13 as WAV files, the two TinyASR gzip files at the corpus root, and Q5_K.gguf, Q4_K.gguf, model.int8.onnx and tokens.txt in its compare subfolder. Run from apps/client, setting ASR_CORPUS to that directory. Omit ASR_METAL on a CPU-only machine.
+Use `make client` for a development run with the helpers, or `make build-client` for a signed app. See [runtime sources and build notes](Vendor/ASR/README.md). The optional regression test expects 0-0 through 0-13, 1-0 through 1-13 and 2-2 through 2-13 as WAV files, the two TinyASR gzip files at the corpus root, and Q5_K.gguf, model.int8.onnx and tokens.txt in its compare subfolder. Run from apps/client, setting ASR_CORPUS to that directory. Omit ASR_METAL on a CPU-only machine.
 
 ```sh
 ASR_HELPERS="$PWD/dist/Keymote.app/Contents/Helpers" ASR_METAL=1 swift test --filter RecognitionTests

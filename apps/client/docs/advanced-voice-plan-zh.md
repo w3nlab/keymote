@@ -157,7 +157,7 @@
 |---|---|---|
 | SriVibeCore/Voice.swift、Models.swift、ConfigurationStore.swift | 增量配置、词条来源和权限、版本迁移 | 老字段缺失有默认值，新存储不向旧配置回写敏感内容 |
 | VoiceHistory.swift、VoiceSessionController.swift | 历史版本、原文可选保存、提交结果、重整入口 | 原始转写与整理结果分开，提交失败不冒充写入成功 |
-| VoiceSettingsView.swift、SettingsComponents.swift | 在现有个性化、历史和语言与模型分组增加入口 | 中英文、深浅色、键盘导航；不恢复录音条配置 |
+| VoiceSettingsView.swift、DesignSystem/SettingsRows.swift | 在现有个性化、历史和语言与模型分组增加入口 | 中英文、深浅色、键盘导航；不恢复录音条配置 |
 | VoiceTarget.swift、TerminalInput.swift | 可信写入凭据、范围读取、目标变更事件 | 只有 verified 可发起短时观察，TUI 完全排除 |
 | 新增 CorrectionObserver、CorrectionClassifier、LearnedDictionaryStore | 观察生命周期、纯函数分类、本机加密持久化 | 主线程处理 AX，文本比较异步执行，按会话取消，存储串行化 |
 | VoiceProcessing.swift、VoiceLanguageGuard.swift、VoiceFormattingResult.swift | 指令边界、AI 编程场景、语言和格式保护 | 业务规则独立于供应商，维持选区和光标插入语义 |

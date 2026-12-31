@@ -2,10 +2,30 @@ import XCTest
 @testable import KeymoteASR
 
 final class RecognitionTests: XCTestCase {
+    func testSimplifiedTranscript() {
+        let input = "錄音測試，請開啟 Metal 和 API。https://example.com/測試 `變數`"
+        XCTAssertEqual(RecognitionResult(text: input, device: "CPU").text,
+                       "录音测试，请开启 Metal 和 API。https://example.com/測試 `變數`")
+        XCTAssertEqual(ChineseTranscript.simplified("今日は電車です"), "今日は電車です")
+    }
+
+    func testRetiredQ4SettingsMigrateToQ5() throws {
+        let legacy = Data(#"{"model":"q4","local":true,"metal":false,"preload":false,"beam":3,"previewIntervalMS":300}"#.utf8)
+        let settings = try JSONDecoder().decode(RecognitionSettings.self, from: legacy)
+        XCTAssertEqual(settings.model, .q5)
+        XCTAssertTrue(settings.local)
+        XCTAssertFalse(settings.metal)
+        XCTAssertFalse(settings.preload)
+        XCTAssertEqual(settings.beam, 3)
+        XCTAssertEqual(settings.previewIntervalMS, 300)
+        XCTAssertNil(ASRModel(rawValue: "q4"))
+        XCTAssertEqual(try JSONEncoder().encode(settings.model), Data(#""q5""#.utf8))
+    }
+
     func testCatalog() throws {
-        XCTAssertEqual(ASRModel.allCases.count,4)
-        XCTAssertEqual(ASRModel.allCases.map(\.size),[593751680,511168128,239549735,39185302])
-        XCTAssertEqual(ASRModel.allCases.filter(\.supportsMetal),[.q5,.q4])
+        XCTAssertEqual(ASRModel.allCases, [.q5, .sense, .tiny])
+        XCTAssertEqual(ASRModel.allCases.map(\.size),[593751680,239549735,39185302])
+        XCTAssertEqual(ASRModel.allCases.filter(\.supportsMetal),[.q5])
         XCTAssertEqual(ASRModel.tiny.language(nil),"zh-Hans")
         XCTAssertEqual(ASRModel.sense.language(nil),"auto")
         for part in ASRModel.allCases.flatMap(\.files) {

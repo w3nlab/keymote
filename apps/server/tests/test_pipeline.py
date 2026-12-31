@@ -31,6 +31,7 @@ def cfg(tmp_path):
     return Settings(
         tmp_path,
         "m" * 32,
+        project="v1-test",
         workflow="rehearsal",
         gateway_token="g" * 32,
         telegram_users=("11", "42"),
@@ -54,7 +55,7 @@ def submit(c, expected="awaiting_approval"):
     task = (
         c.post(
             "/v1/tasks",
-            json={"prompt": "显示构建版本", "project": "demo"},
+            json={"prompt": "显示构建版本", "project": "v1-test"},
             headers={"Idempotency-Key": uuid4().hex},
         )
         .raise_for_status()

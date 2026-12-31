@@ -3,6 +3,58 @@ import KeymoteDotMatrix
 import SwiftUI
 import SriVibeCore
 
+// Replan from the visible characters whenever ASR revises its rolling window.
+// CollectionDifference orders removals back to front, then insertions in order.
+struct PreviewTyping {
+    private var visible: [Character] = []
+    private var target = ""
+    private var edits: ArraySlice<CollectionDifference<Character>.Change> = []
+    private var frames = 0
+
+    mutating func update(_ line: String, reduceMotion: Bool = false) -> String? {
+        guard line != target || (reduceMotion && !edits.isEmpty) else { return nil }
+        target = line
+        let characters = Array(line)
+        if reduceMotion {
+            edits = []
+            visible = characters
+            return line
+        }
+        edits = Array(characters.difference(from: visible))[...]
+        // Catch up within about a third of a second even after a large correction.
+        frames = 10
+        return advance()
+    }
+
+    mutating func advance() -> String? {
+        guard !edits.isEmpty else { return nil }
+        let count = (edits.count + frames - 1) / frames
+        frames -= 1
+        for _ in 0..<count {
+            switch edits.removeFirst() {
+            case .remove(let index, _, _): visible.remove(at: index)
+            case .insert(let index, let character, _): visible.insert(character, at: index)
+            }
+        }
+        return String(visible)
+    }
+}
+
+private struct PreviewCaption: View {
+    let line: String
+
+    var body: some View {
+        Text(verbatim: line)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .lineLimit(1).truncationMode(.head)
+            .frame(maxWidth: 420)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            .background(.black.opacity(0.60), in: Capsule())
+    }
+}
+
 struct VoiceOverlayPositioner {
     static func origin(frame: CGRect, visible: CGRect, size: CGSize, dockTop: CGFloat?) -> CGPoint {
         let bottom = max(visible.minY, dockTop ?? frame.minY)
@@ -131,6 +183,61 @@ final class VoiceOverlayController: ObservableObject {
         return p
     }()
 
+    private(set) var previewPanel: NSPanel?
+
+    private var typing = PreviewTyping()
+    private var captionHost: NSHostingView<PreviewCaption>?
+
+    func showLivePreview(_ text: String) {
+        guard state == .recording, tick != nil else { return }
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        guard !line.isEmpty else { clearLivePreview(); return }
+        if let frame = typing.update(line, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+            displayCaption(frame)
+        }
+    }
+
+    private func displayCaption(_ frame: String) {
+        let caption = PreviewCaption(line: frame)
+        if let captionHost {
+            captionHost.rootView = caption
+            positionPreview(size: captionHost.intrinsicContentSize)
+            return
+        }
+        let window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                             backing: .buffered, defer: false)
+        window.level = panel.level
+        window.collectionBehavior = panel.collectionBehavior
+        window.hidesOnDeactivate = false
+        window.isReleasedWhenClosed = false
+        window.ignoresMouseEvents = true
+        window.animationBehavior = .none
+        window.backgroundColor = .clear
+        window.isOpaque = false
+        previewPanel = window
+        let host = NSHostingView(rootView: caption)
+        host.sizingOptions = [.intrinsicContentSize]
+        captionHost = host
+        window.contentView = host
+        positionPreview(size: host.intrinsicContentSize)
+        window.orderFrontRegardless()
+    }
+
+    private func positionPreview(size: CGSize? = nil) {
+        guard let previewPanel else { return }
+        let size = size ?? previewPanel.frame.size
+        let origin = NSPoint(x: round(panel.frame.midX - size.width / 2), y: panel.frame.maxY + 8)
+        let frame = NSRect(origin: origin, size: size)
+        if previewPanel.frame != frame { previewPanel.setFrame(frame, display: true) }
+    }
+
+    private func clearLivePreview() {
+        typing = PreviewTyping()
+        captionHost = nil
+        previewPanel?.orderOut(nil)
+        previewPanel = nil
+    }
+
     private func displayID(_ screen: NSScreen) -> AnyHashable? {
         screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? AnyHashable
     }
@@ -159,10 +266,14 @@ final class VoiceOverlayController: ObservableObject {
         }
         let origin = VoiceOverlayPositioner.origin(frame: s.frame, visible: s.visibleFrame, size: size, dockTop: dockTop)
         let frame = CGRect(origin: origin, size: size)
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+            positionPreview()
+        }
     }
 
     func show(_ phase: VoiceSessionState, _ message: String, text: String = "", searching: Bool = false, failureDetail: String? = nil) {
+        if phase != .recording { clearLivePreview() }
         if phase == .cancelled {
             self.failureDetail = nil
             hide(animated: false)
@@ -241,6 +352,7 @@ final class VoiceOverlayController: ObservableObject {
         }
         if Date() >= nextMove { position(); nextMove = Date().addingTimeInterval(0.35) }
         guard state == .recording else { return }
+        if let frame = typing.advance() { displayCaption(frame) }
         let elapsed = Int(Date().timeIntervalSince(start))
         if seconds != elapsed { seconds = elapsed }
         let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
@@ -302,6 +414,7 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     func hide(animated: Bool = true, completion: (() -> Void)? = nil) {
+        clearLivePreview()
         preparationLabel = nil
         tick?.invalidate(); tick = nil
         panel.ignoresMouseEvents = true

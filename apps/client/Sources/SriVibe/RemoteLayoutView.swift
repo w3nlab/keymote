@@ -21,6 +21,9 @@ struct InteractiveRemoteLayout: View {
         let remoteWidth = min(max(210, layoutWidth * 0.30), 320)
         let scale = remoteWidth / 210
         let remoteHeight = 520 * scale
+        // Leave room for both the 210 pt remote and 300 pt editor when the
+        // sidebar is manually expanded at the minimum window width.
+        let inset = min(32, max(16, (layoutWidth - 210 - 24 - 300) / 2))
         HStack(alignment: .top, spacing: max(24, layoutWidth * 0.035)) {
             remoteBody
                 .frame(width: 210, height: 520)
@@ -30,7 +33,7 @@ struct InteractiveRemoteLayout: View {
                 .frame(minWidth: 300, maxWidth: .infinity, alignment: .leading)
                 .frame(height: remoteHeight, alignment: .topLeading)
         }
-        .padding(32)
+        .padding(.vertical, 32).padding(.horizontal, inset)
         .frame(maxWidth: .infinity, minHeight: 620, alignment: .topLeading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { layoutWidth = $0 }
     }
@@ -267,7 +270,9 @@ struct InteractiveRemoteLayout: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(model.supportedButtons, id: \.self) { button in
-                            Button { selectedButton = button } label: {
+                            SettingsSelectableRow(selected: button == selectedButton) {
+                                selectedButton = button
+                            } label: {
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: button.icon).frame(width: 16)
                                     VStack(alignment: .leading, spacing: 2) {
@@ -275,11 +280,7 @@ struct InteractiveRemoteLayout: View {
                                         Text(summary(for: button)).font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .buttonStyle(SettingsSelectionStyle(selected: button == selectedButton, inset: 8))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
                             .id(button)
                         }
                     }

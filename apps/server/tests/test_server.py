@@ -13,10 +13,14 @@ from keymote_server.app import create_app
 from keymote_server.config import Settings
 from keymote_server.store import Store
 
+V1_PROJECT = "v1-test"
+
 
 @pytest.fixture
 def config(tmp_path):
-    return Settings(tmp_path, "a" * 32, gateway_token="g" * 32, telegram_users=("42",))
+    return Settings(
+        tmp_path, "a" * 32, project=V1_PROJECT, gateway_token="g" * 32, telegram_users=("42",)
+    )
 
 
 def connect(config, planner=None):
@@ -29,7 +33,7 @@ def submit(client, key="one", prompt="显示构建版本", **extra):
     return client.post(
         "/v1/tasks",
         headers={"Idempotency-Key": key},
-        json={"project": "demo", "prompt": prompt, **extra},
+        json={"project": V1_PROJECT, "prompt": prompt, **extra},
     )
 
 
@@ -95,7 +99,7 @@ def test_subscriptions_replay_and_dedup(config):
 
 
 def test_active_tasks_older_than_first_page(config):
-    store = Store(config.root / "tasks.sqlite3")
+    store = Store(config.root / "tasks.sqlite3", config.project)
     try:
         active = []
         for i in range(57):
@@ -143,15 +147,15 @@ def test_failure_cancel_and_pagination(config):
 
 
 def test_recovery_and_cursors(config):
-    store = Store(config.root / "db")
-    a = store.create("mac", "key1", "demo", "a", "mac", "plan")
-    b = store.create("mac", "key2", "demo", "b", "mac", "plan")
+    store = Store(config.root / "db", config.project)
+    a = store.create("mac", "key1", V1_PROJECT, "a", "mac", "plan")
+    b = store.create("mac", "key2", V1_PROJECT, "b", "mac", "plan")
     store.update(a["id"], status="coding")
     store.recover()
     assert store.get(a["id"])["status"] == "needs_attention"
     assert store.get(b["id"])["status"] == "queued"
-    assert [e["id"] for e in store.events("demo", None, 1)] == [2, 3, 4]
-    assert [e["seq"] for e in store.events("demo", a["id"], 1)] == [2, 3]
+    assert [e["id"] for e in store.events(V1_PROJECT, None, 1)] == [2, 3, 4]
+    assert [e["seq"] for e in store.events(V1_PROJECT, a["id"], 1)] == [2, 3]
     assert not store.events("other", None, 0)
     store.db.close()
 
@@ -179,7 +183,7 @@ def test_queued_task_is_bound_to_original_execution_settings(config, change):
             client.post(
                 "/v1/tasks",
                 headers=gateway,
-                json={"project": "demo", "prompt": "queued input", "source": "telegram"},
+                json={"project": V1_PROJECT, "prompt": "queued input", "source": "telegram"},
             )
             .raise_for_status()
             .json()
@@ -336,7 +340,12 @@ def test_mac_credential_rotation_and_telegram_tool_denial(config):
         denied = c.post(
             "/v1/tasks",
             headers=gateway,
-            json={"source": "telegram", "project": "demo", "prompt": "test", "presentOnMac": True},
+            json={
+                "source": "telegram",
+                "project": V1_PROJECT,
+                "prompt": "test",
+                "presentOnMac": True,
+            },
         )
         assert denied.status_code == 403
         response = submit(c, untrusted="PRIVATE")
@@ -406,16 +415,16 @@ def test_database_snapshot_and_restore(config):
     import sqlite3
     from contextlib import closing
 
-    source = Store(config.root / "live")
-    t = source.create("mac", "dedup", "demo", "sample", "mac", "plan")
+    source = Store(config.root / "live", config.project)
+    t = source.create("mac", "dedup", V1_PROJECT, "sample", "mac", "plan")
     source.update(t["id"], status="succeeded")
     with closing(sqlite3.connect(config.root / "backup")) as snapshot:
         source.db.backup(snapshot)
     source.db.close()
-    restored = Store(config.root / "backup")
+    restored = Store(config.root / "backup", config.project)
     assert restored.db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     restored.recover()
     assert restored.get(t["id"])["status"] == "succeeded"
-    assert restored.create("mac", "dedup", "demo", "sample", "mac", "plan")["id"] == t["id"]
-    assert len(restored.events("demo", None, 0)) == 2
+    assert restored.create("mac", "dedup", V1_PROJECT, "sample", "mac", "plan")["id"] == t["id"]
+    assert len(restored.events(V1_PROJECT, None, 0)) == 2
     restored.db.close()

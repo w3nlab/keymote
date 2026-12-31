@@ -173,3 +173,22 @@ func compressOnlyStrictlyOverFiveSeconds(rate: Int) async throws {
     let prefix = Data(Array(repeating: [UInt8(255), 63], count: 1600).joined())
     #expect(wav[44..<3244] == prefix)
 }
+
+@Test func previewUsesRecentAudioWithoutConsumingRecording() throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+    buffer.frameLength = buffer.frameCapacity
+    let channel = try #require(buffer.floatChannelData?[0])
+    let sink = try AudioCaptureSink(format: format)
+    for second in 1...8 {
+        for index in 0..<16000 { channel[index] = Float(second) / 10 }
+        sink.append(buffer)
+    }
+    let draft = try #require(sink.previewAudio())
+    #expect(draft.count == 44 + 6 * 32000)
+    #expect(sink.previewAudio() == nil)
+    let final = try sink.close()
+    #expect(final.count == 44 + 8 * 32000)
+    #expect(draft.dropFirst(44) == final.suffix(6 * 32000))
+    #expect(sink.previewAudio() == nil)
+}

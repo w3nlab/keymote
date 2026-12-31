@@ -13,6 +13,27 @@ public struct RecognitionRequest: Sendable {
     }
 }
 
+public enum ChineseTranscript {
+    // Leave literal code and URLs intact. Only transform Han runs, never Latin text.
+    private static let tokens = try! NSRegularExpression(
+        pattern: #"(?is)\x60{3}.*?\x60{3}|\x60[^\x60]*\x60|(?:https?://|www\.)[^\s，。！？]+|(\p{sc=Han}+)"#)
+
+    public static func simplified(_ text: String) -> String {
+        guard !text.utf8.allSatisfy({ $0 < 128 }),
+              text.range(of: #"[\p{sc=Hira}\p{sc=Kana}\p{sc=Hang}]"#, options: .regularExpression) == nil else { return text }
+        let result = NSMutableString(string: text)
+        for match in tokens.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            let range = match.range(at: 1)
+            guard range.location != NSNotFound else { continue }
+            let run = result.substring(with: range)
+            if let converted = run.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false), converted != run {
+                result.replaceCharacters(in: range, with: converted)
+            }
+        }
+        return result as String
+    }
+}
+
 public struct RecognitionResult: Sendable {
     public let text: String
     public let device: String
@@ -20,7 +41,7 @@ public struct RecognitionResult: Sendable {
     public let warmup: Double
     public let inference: Double
     public init(text: String, device: String, load: Double = 0, warmup: Double = 0, inference: Double = 0) {
-        self.text = text
+        self.text = ChineseTranscript.simplified(text)
         self.device = device
         self.load = load
         self.warmup = warmup

@@ -24,23 +24,28 @@ Keymote 使用 monorepo 管理 macOS 客户端、Agent Server 和 IM 网关。AI
 | --- | --- |
 | `make client` | 启动客户端 |
 | `make test` | 运行客户端测试 |
-| `make build-client` | 构建并签名应用 |
+| `make build-client` | 构建并签名应用，直接覆盖旧版客户端，不保留旧版备份 |
 | `open apps/client/dist/Keymote.app` | 打开新构建的应用 |
 
 [客户端文档](apps/client/docs/)和打包脚本中的相对路径以 `apps/client/` 为基准。根目录旧的 `dist/` 不再更新。
 
 
-## AI 团队兼容项目联调
+## AI 团队与默认示例项目
 
 在仓库根目录准备 Python 3.11 至 3.13、uv 和 Git。首次运行 `make server-install`、`make build-client`，然后用 `make server-rehearsal` 启动本机服务。
 
-打开 `apps/client/dist/Keymote.app`，在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。地址填 `http://127.0.0.1:8765`，令牌使用首次启动生成的 `apps/server/.state/token` 文件内容。点击「测试并连接」，在「工作台」新建“检查版本页面”，或在已配置的助手模式下说“让开发团队检查版本页面”。
+打开 `apps/client/dist/Keymote.app`，在设置窗口按 ⌘7，进入「AI 团队 → 服务端」。地址填 `http://127.0.0.1:8765`，令牌使用首次启动生成的 `apps/server/.state/token` 文件内容。点击「测试并连接」。已有连接可直接在项目选择器中打开 `demo`。
 
-「任务」显示规划、独立审核、返工和 Git 差异。「审批」可以打开固定示例页预览，批准后仅切换本机隔离目录内的页面。服务用 Ctrl+C 停止。只想试规划时用 `make server-crew` 运行离线示例，支持 Apple 本机模型的 Mac 可用 `make server-local-model` 生成实际方案。三种启动方式任选一个。
+1. 在「资产权限」查看四项示例资产和三个团队的权限。点「团队视角」核对每个团队可见的范围。
+2. 点「新建任务」，选择「开发团队」。点「版本页源码」右侧的「不使用」，选「创建候选提交」，填写“在版本页显示构建版本 1.0”并提交。只提交文字会生成方案。
+3. 在「任务」检查审核和 Git 差异，再到「审批」预览或批准。演练固定使用 `index.html` 和版本 `1.0`，只切换本机项目的示例页面。
+
+`demo` 可以像其他项目一样改名、编辑团队和撤权。详见[项目试用与升级](docs/p6-local.md)。服务用 Ctrl+C 停止。
 
 | 命令 | 用途 |
 |---|---|
 | `make test-all` | Swift、Python 和 Go 全量单元测试 |
+| `make smoke-demo` | 临时启动默认项目，验证 Swift 客户端、离线 CrewAI、候选提交和报表审批 |
 | `make smoke-multiproject`、`make smoke-project-crew` | 单订阅、断线和重试，分别使用测试模型和离线 CrewAI |
 | `make smoke-asset-policy`、`make smoke-migration` | 团队资产策略、执行和旧库副本验证 |
 | `make smoke-project-telegram`、`make smoke-project-preview` | 多项目模拟群回调、临时 SwiftUI 窗口连接 |

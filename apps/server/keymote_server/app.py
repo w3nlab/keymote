@@ -2,7 +2,7 @@ import asyncio
 import fcntl
 import shutil
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from secrets import compare_digest
 from time import time
 from typing import Annotated, Literal
@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .config import Settings
+from .demo import initialize_demo
 from .project_routes import management
 from .registry import Registry
 from .store import TERMINAL, Conflict, Store, encode
@@ -65,22 +66,24 @@ def create_app(config: Settings | None = None, planner=None):
         with (config.root / "server.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             store = Store(config.root / "tasks.sqlite3", config.project, config.workflow)
-            app.state.store = store
-            app.state.registry = Registry(store, config)
-            store.recover()
-            worker = Worker(store, config, planner or demo_plan, app.state.registry)
-            app.state.worker = worker
-            runners = [asyncio.create_task(worker.run()), asyncio.create_task(worker.expirations())]
-            app.state.runners = runners
-            try:
-                yield
-            finally:
-                for runner in runners:
-                    runner.cancel()
+            with closing(store.db):
+                app.state.store = store
+                app.state.registry = Registry(store, config)
+                store.recover()
+                initialize_demo(app.state.registry)
+                worker = Worker(store, config, planner or demo_plan, app.state.registry)
+                app.state.worker = worker
+                runners = [
+                    asyncio.create_task(worker.run()),
+                    asyncio.create_task(worker.expirations()),
+                ]
+                app.state.runners = runners
                 try:
-                    await asyncio.gather(*runners, return_exceptions=True)
+                    yield
                 finally:
-                    store.db.close()
+                    for runner in runners:
+                        runner.cancel()
+                    await asyncio.gather(*runners, return_exceptions=True)
 
     app = FastAPI(
         title="Keymote Agent Server",

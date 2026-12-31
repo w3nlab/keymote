@@ -80,37 +80,39 @@ struct AssistantView: View {
                 ), choices: [PolishSource.cloud, .local]) { $0 == .local ? l("本地","Local") : l("云端","Cloud") }
             }
             if local {
-                Picker(l("本地助手模型","Local assistant model"), selection: Binding(
-                    get: { model.voiceOptions.localAssistantModel },
-                    set: { clearSession(); model.voiceOptions.localAssistantModel = $0 }
-                )) {
-                    Text(l("请选择已安装的模型","Select installed model")).tag(LanguageModel?.none)
-                    ForEach(LanguageModel.allCases.filter(downloads.installed.contains)) { Text($0.rawValue).tag(Optional($0)) }
+                let title = l("本地助手模型", "Local assistant model")
+                SettingsRow(title: title) {
+                    SettingsSelector(title: title, selection: Binding(
+                        get: { model.voiceOptions.localAssistantModel },
+                        set: { clearSession(); model.voiceOptions.localAssistantModel = $0 }
+                    ), choices: LanguageModel.allCases.filter(downloads.installed.contains),
+                       none: l("请选择已安装的模型", "Select installed model")) { $0.rawValue }
                 }
                 Text(l("在「模型管理 → 内容处理模型」下载。助手在本机处理选文、网页正文和对话，不联网搜索。语音识别来源单独设置。",
                        "Download under Models → Text processing. Selections, page text and conversation stay local. Web search is off. Speech recognition is configured separately.")).settingsNote()
             } else {
-                Picker(l("云端模型供应商","Cloud provider"), selection: Binding(
-                    get: { model.voiceOptions.assistantProvider }, set: { value in
-                        clearSession()
-                        var settings = model.voiceOptions
-                        settings.assistantProvider = value
-                        settings.assistantCloudModel = nil
-                        model.voiceOptions = settings
-                    }
-                )) {
-                    Text(l("跟随云端文本设置","Follow cloud text settings")).tag(CloudProvider?.none)
-                    ForEach(CloudProvider.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+                let title = l("云端模型供应商", "Cloud provider")
+                SettingsRow(title: title) {
+                    SettingsSelector(title: title, selection: Binding(
+                        get: { model.voiceOptions.assistantProvider },
+                        set: { value in
+                            clearSession()
+                            var settings = model.voiceOptions
+                            settings.assistantProvider = value
+                            settings.assistantCloudModel = nil
+                            model.voiceOptions = settings
+                        }
+                    ), choices: CloudProvider.allCases,
+                       none: l("跟随云端文本设置", "Follow cloud text settings")) { $0.title }
                 }
                 if model.voiceOptions.assistantProvider != nil {
-                    Picker(l("助手文本模型","Assistant text model"), selection: Binding(
-                        get: { model.voiceOptions.assistantCloudModel },
-                        set: { clearSession(); model.voiceOptions.assistantCloudModel = $0 }
-                    )) {
-                        Text(l("供应商默认模型","Provider default")).tag(String?.none)
-                        ForEach(provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider)), id: \.self) {
-                            Text($0).tag(Optional($0))
-                        }
+                    let label = l("助手文本模型", "Assistant text model")
+                    let options = provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider))
+                    SettingsRow(title: label) {
+                        SettingsSelector(title: label, selection: Binding(
+                            get: { model.voiceOptions.assistantCloudModel },
+                            set: { clearSession(); model.voiceOptions.assistantCloudModel = $0 }
+                        ), choices: options, none: l("供应商默认模型", "Provider default")) { $0 }
                     }
                 }
             }
@@ -227,12 +229,12 @@ struct AssistantView: View {
                         choices: ["google", "bing"]) { $0.capitalized }
                 }
             }
-            TextField(
-                !continuing ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
+            SettingsField(
+                title: !continuing ? l("输入问题或写作要求", "Question or writing instructions") : l("继续追问", "Follow up"),
                 text: $question
-            ).settingsField()
-            .disabled(busy)
-            TextField(l("可选材料，手动粘贴", "Optional pasted material"), text: $material, axis: .vertical).lineLimit(2...5).settingsField()
+            ).disabled(busy)
+            SettingsField(title: l("可选材料，手动粘贴", "Optional pasted material"),
+                          text: $material, kind: .expanding(lines: 2...5))
                 .disabled(busy)
             HStack {
                 Button(l("提问", "Ask")) { run() }.buttonStyle(SettingsAction(kind: .primary)).disabled(
@@ -262,7 +264,7 @@ struct AssistantView: View {
             if !error.isEmpty { Text(error).foregroundStyle(KMTheme.warning) }
             if enabled {
                 KMTheme.line.frame(height: 1)
-                TextField(l("仅发送此检索词", "Only this query will be sent"), text: $query).settingsField()
+                SettingsField(title: l("仅发送此检索词", "Only this query will be sent"), text: $query)
                 HStack {
                     Button(l("查询 ", "Search ") + wiki) {
                         if let url = SearchProvider.url(query, host: wiki, api: true) { run(url) }

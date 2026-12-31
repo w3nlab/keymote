@@ -103,8 +103,23 @@ final class AudioCaptureSink: @unchecked Sendable {
                 }
             }
             recent = min(1,sqrt(sum/Double(count))*16)
+            if recent > 0.01 { lastSound = pcm.count }
             hasSound = hasSound || recent > 0.0001
         }
+    }
+
+    private var lastSound = 0
+    private var lastPreview = 0
+
+    func previewAudio() -> Data? {
+        let samples: Data? = lock.withLock {
+            guard !closed, failure == nil, lastSound > lastPreview,
+                  pcm.count - lastPreview >= Int(rate) / 2 else { return nil }
+            lastPreview = pcm.count
+            // Six seconds of mono signed 16-bit PCM, independent of the final recording.
+            return pcm.subdata(in: max(0, pcm.count - Int(rate) * 12)..<pcm.count)
+        }
+        return samples.map(wav)
     }
 
     func close(keepValidAudio: Bool = false) throws -> Data {
@@ -112,18 +127,22 @@ final class AudioCaptureSink: @unchecked Sendable {
             closed = true
             if let failure, !keepValidAudio || failure as? VoiceTranscriptionError != .deviceChanged { throw failure }
             guard hasSound else { throw VoiceTranscriptionError.emptyRecording }
-            var data = Data("RIFF".utf8)
-            func append<T:FixedWidthInteger>(_ value:T) {
-                withUnsafeBytes(of:value.littleEndian) { data.append(contentsOf:$0) }
-            }
-            append(UInt32(36+pcm.count))
-            data.append(contentsOf:"WAVEfmt ".utf8)
-            append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
-            append(rate); append(rate*2); append(UInt16(2)); append(UInt16(16))
-            data.append(contentsOf:"data".utf8)
-            append(UInt32(pcm.count)); data.append(pcm)
-            return data
+            return wav(pcm)
         }
+    }
+
+    private func wav(_ pcm: Data) -> Data {
+        var data = Data("RIFF".utf8)
+        func append<T:FixedWidthInteger>(_ value:T) {
+            withUnsafeBytes(of:value.littleEndian) { data.append(contentsOf:$0) }
+        }
+        append(UInt32(36+pcm.count))
+        data.append(contentsOf:"WAVEfmt ".utf8)
+        append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
+        append(rate); append(rate*2); append(UInt16(2)); append(UInt16(16))
+        data.append(contentsOf:"data".utf8)
+        append(UInt32(pcm.count)); data.append(pcm)
+        return data
     }
 }
 
@@ -185,7 +204,13 @@ fileprivate final class PreparedInput: @unchecked Sendable {
         detached = true
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        if recycle && !fallback && !engine.isRunning { VoiceEngine.cache.put(lease) }
+        if enhanced {
+            // A stopped voice-processing unit can keep the output in ducking mode.
+            // Release it even when a cancelled warmup still holds the lease.
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        } else if recycle && !fallback && !engine.isRunning {
+            VoiceEngine.cache.put(lease)
+        }
     }
 
     deinit {
@@ -230,6 +255,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     @MainActor final class Warmup {
         let options: AdvancedVoice
         fileprivate let task: Task<PreparedInput, Error>
+        fileprivate var playback: RecordingPlayback.Lease?
         fileprivate private(set) var worker: Task<PreparedInput, Error>?
         fileprivate init(_ options: AdvancedVoice) {
             self.options = options
@@ -241,6 +267,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
 
         func beginCapture() {
             guard worker == nil, VoiceTranscriptionService.recording == nil else { return }
+            if options.pausesPlayback { playback = RecordingPlayback.Lease() }
             worker = VoiceTranscriptionService.launch(options, prepared: task)
         }
         deinit { task.cancel(); worker?.cancel() }
@@ -293,7 +320,6 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         }
     }
 
-    private static var preloadOptions: AdvancedVoice?
     private static let monitorInputs: Void = {
         for selector in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
@@ -301,30 +327,11 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                 Task { @MainActor in
                     if let service = recording, let input = service.runningInput {
                         service.checkRoute(input, devicesChanged: selector == kAudioHardwarePropertyDevices)
-                    } else if recording == nil, let preloadOptions {
-                        prepareEngine(preloadOptions, refreshIdleOnly: true)
                     }
                 }
             }
         }
     }()
-
-    static func preloadEngine(_ options: AdvancedVoice?) {
-        _ = monitorInputs
-        preloadOptions = options
-        VoiceEngine.cache.clear()
-        guard recording == nil, let options, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
-        prepareEngine(options, refreshIdleOnly: false)
-    }
-
-    private static func prepareEngine(_ options: AdvancedVoice, refreshIdleOnly: Bool) {
-        let enhanced = options.usesLocalVoiceProcessing
-        VoiceEngine.cache.preload(refreshIdleOnly: refreshIdleOnly, key: { VoiceEngineKey.current(options, enhanced: enhanced) }) { route in
-            var resolved = options
-            resolved.microphone = route.microphone
-            return try VoiceEngine(options: resolved, enhanced: enhanced)
-        }
-    }
 
     static func prewarm(_ options: AdvancedVoice) -> Warmup? {
         guard recording == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return nil }
@@ -334,6 +341,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var warmup: Warmup?
     private var startup: Task<PreparedInput, Error>?
     private let options: AdvancedVoice
+    private var playback: RecordingPlayback.Lease?
     private var attenuation: VoiceAudio.Attenuation?
     private var recovery: Task<Void, Never>?
     private var runningInput: PreparedInput?
@@ -379,7 +387,12 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard Self.recording == nil else { throw VoiceTranscriptionError.busy }
         _ = Self.monitorInputs
         Self.recording = self
+        if !metering && options.pausesPlayback {
+            playback = warmup?.playback ?? RecordingPlayback.Lease()
+            warmup?.playback = nil
+        }
         defer {
+            if sink == nil { playback = nil }
             if recovery == nil { startup = nil }
             warmup = nil
             if sink == nil && Self.recording === self { Self.recording = nil }
@@ -401,7 +414,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         runningInput = input
         sink = input.capture
         processingActive = input.enhanced
-        if options.duck && !processingActive { attenuation = VoiceAudio.Attenuation.start() }
+        if options.ducksOutput && !processingActive { attenuation = VoiceAudio.Attenuation.start() }
         deviceObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
             object: input.engine, queue: nil) { [weak self, weak input] _ in
             Task { @MainActor in
@@ -473,7 +486,36 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         return false
     }
 
+    private var previewTask: Task<Void, Never>?
+
+    func startPreview(_ publish: @escaping @MainActor (String) -> Void) {
+        guard !metering, let local = engine as? LocalRecognizer, let sink, previewTask == nil else { return }
+        let interval = local.settings.previewIntervalMS ?? 500
+        guard interval > 0 else { return }
+        previewTask = Task { [language, keywords] in
+            do {
+                while !Task.isCancelled {
+                    try await Task.sleep(for: .milliseconds(max(300, interval)))
+                    guard let audio = sink.previewAudio() else { continue }
+                    let request = RecognitionRequest(audio: audio, language: language, keywords: keywords)
+                    // Only one preview in flight. Cancelling the worker itself would
+                    // unload the warm model just before the full recording arrives.
+                    let text = try await Task.detached(priority: .utility) {
+                        try await local.transcribe(request).text
+                    }.value
+                    try Task.checkCancellation()
+                    publish(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            } catch {
+                // Preview is optional. The full pass handles recognition errors.
+            }
+        }
+    }
+
     private func endCapture(discard:Bool) throws {
+        defer { playback = nil }
+        previewTask?.cancel()
+        previewTask = nil
         removeObserver()
         recovery?.cancel()
         recovery = nil
