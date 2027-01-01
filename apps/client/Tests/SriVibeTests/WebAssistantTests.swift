@@ -6,6 +6,89 @@ import Testing
 
 @testable import SriVibe
 
+@Test func assistantReadsTheLocalClockWithoutSourcesOrAModel() async throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: 5 * 3600))
+    let now = Date(timeIntervalSince1970: 19 * 3600 + 5 * 60)
+    for (question, expected) in [
+        ("现在几点了？", "本地时间是 00:05。"),
+        ("请问，现在是几点钟了？", "本地时间是 00:05。"),
+        ("現在幾點了？", "本地时间是 00:05。"),
+        ("帮我查一下现在几点。", "本地时间是 00:05。"),
+        ("What time is it right now?", "The local time is 00:05."),
+    ] {
+        let plan = AssistantTurnPlan(question, now: now, calendar: calendar)
+        #expect(plan.policy == .never, "\(question)")
+        let request = TextProcessingRequest(mode: .edit, transcript: question, targetLanguage: nil,
+            selectedText: nil, style: .general, subject: false, dictionary: [], assistant: true)
+        let answer = try await WebAssistant().respond(request, intent: plan.intent, enabled: true,
+            openAI: nil, processor: nil, autoSearch: true, engine: "google", plan: plan)
+        #expect(answer.text == expected)
+        #expect(answer.sources.isEmpty && answer.browser == nil && answer.date == nil)
+    }
+}
+
+@Test func assistantReadsSystemTimeZoneOffline() async throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "Asia/Samarkand"))
+    var settings = VoiceConfiguration()
+    settings.assistantSource = .local
+    for question in ["现在是什么时区？", "我现在在哪个时区", "當前是什麼時區？", "本机时区是什么？",
+                     "我现在所在的时区是什么？", "不用联网，查一下我的时区。", "不要联网搜索我的时区",
+                     "What time zone am I in?", "What's my current timezone?"] {
+        let plan = AssistantTurnPlan(question, material: "unrelated selection", calendar: calendar)
+        #expect(plan.policy == .never && !plan.intent.requiresSearch, "\(question)")
+        let request = TextProcessingRequest(mode: .edit, transcript: question, targetLanguage: nil,
+            selectedText: nil, style: .general, subject: false, dictionary: [], assistant: true)
+        let answer = try await WebAssistant().respond(request, intent: plan.intent, enabled: false,
+            openAI: nil, processor: LocalAssistantProcessor(settings: settings), autoSearch: false,
+            engine: "google", plan: plan)
+        #expect(answer.text.contains("Asia/Samarkand") && answer.text.contains("UTC+05:00"))
+        #expect(answer.sources.isEmpty && answer.browser == nil && plan.context.material == nil)
+    }
+}
+
+@Test func deviceTimeZoneIsDistinctFromLocationsAndDefinitions() throws {
+    #expect(WebAssistant.reportedOffset("**UTC−03:30** [1]") == "UTC-03:30")
+    for text in ["无法确认是否为 UTC+05:00", "UTC+01:00 或 UTC+02:00", "UTC+00:60", "UTC+20:00"] {
+        #expect(WebAssistant.reportedOffset(text) == nil)
+    }
+    for q in ["什么是时区？", "时区是什么意思", "伦敦现在是什么时区？", "把现在是什么时区翻译成英文",
+              "What is a timezone?", "What time zone is Tokyo in?", "帮我把系统时区改成北京"] {
+        #expect(!AssistantIntent.parse(q).isClockQuery, "\(q)")
+    }
+    for q in ["联网核实我现在的时区", "上网查一下现在是什么时区？", "Verify my time zone online"] {
+        #expect(AssistantIntent.parse(q) == .timeZone(verifyOnline: true), "\(q)")
+    }
+    let winter = Date(timeIntervalSince1970: 1736942400)
+    let summer = Date(timeIntervalSince1970: 1752580800)
+    for (id, date, offset) in [("America/New_York", winter, "UTC-05:00"),
+                               ("America/New_York", summer, "UTC-04:00"),
+                               ("Asia/Kathmandu", summer, "UTC+05:45"),
+                               ("America/St_Johns", winter, "UTC-03:30")] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: id))
+        let plan = AssistantTurnPlan("我现在的时区是什么？", now: date, calendar: calendar)
+        #expect(plan.clockAnswer.text.contains(offset))
+    }
+}
+
+@Test func localClockRequiresAStandaloneQuestion() {
+    for question in ["几点了？", "现在是几点几分", "当前时间", "现在几点了呀", "What's the time?", "Tell me the current time."] {
+        #expect(AssistantIntent.parse(question) == .localTime, "\(question)")
+    }
+    for question in ["北京现在几点了？", "明天的会议几点？", "翻译成英文：现在几点了？",
+                     "现在几点了，天气怎么样？", "What time is it in Tokyo?", "What time is the meeting?"] {
+        #expect(AssistantIntent.parse(question) != .localTime, "\(question)")
+    }
+    #expect(AssistantTurnPlan("现在天气怎么样？").policy == .required)
+    #expect(AssistantTurnPlan("联网搜索现在几点了").intent == .web)
+    guard case .browse = AssistantIntent.parse("用谷歌搜索现在几点了") else {
+        Issue.record("Explicit browser search should still open the browser")
+        return
+    }
+}
+
 @Test func spokenSearchCommandsAndNetworkGuards() throws {
     for (speech, host, query) in [
         ("谷歌搜索 SwiftUI 开发教程。", "www.google.com", "SwiftUI 开发教程"),
@@ -81,12 +164,19 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
         }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let input = json?["input"] as? String ?? ""
-        let tool = (json?["tools"] as? [[String: String]])?.first?["type"]
+        let search = (json?["tools"] as? [[String: Any]])?.first
+        let tool = search?["type"] as? String
+        let location = search?["user_location"] as? [String: String]
         let fields = (try? JSONDecoder().decode([String:String].self, from: Data(input.utf8))) ?? [:]
         let prior = fields["previousAnswer"] ?? ""
         let question = fields["question"] ?? ""
         let weather = question == "风速如何？" || question == "湿度呢？"
-        let valid =
+        let zone = location?["timezone"]
+        let validZone = zone.map {
+            location == ["type": "approximate", "timezone": $0] && fields.count == 1 && question.contains($0)
+                && question.contains("UTC") && !question.contains("PRIVATE")
+        } ?? (search?["user_location"] == nil)
+        let valid = validZone &&
             (!weather || (prior.contains("查询明天安曼的天气") && prior.contains("晴天")
                 && !prior.contains("://") && (question != "湿度呢？" || prior.contains("风速如何？")))) &&
             request.url?.absoluteString == "https://api.openai.com/v1/responses"
@@ -102,7 +192,7 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
                 url: request.url!, statusCode: valid ? 200 : 400, httpVersion: nil, headerFields: nil)!,
             cacheStoragePolicy: .notAllowed)
         let response = String(decoding: answerData, as: UTF8.self)
-            .replacingOccurrences(of: "晴天。", with: "晴天。安曼2026-12-21，风速 10 km/h。")
+            .replacingOccurrences(of: "晴天。", with: zone == nil ? "晴天。安曼2026-12-21，风速 10 km/h。" : "UTC+05:00")
         client?.urlProtocol(self, didLoad: Data(response.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
@@ -113,6 +203,35 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
         return WebAssistant(
             gateway: CloudModelGateway(
                 makeSession: { URLSession(configuration: config) }, decrypt: { _ in "synthetic" }))
+    }
+}
+
+@Test func timeZoneVerificationNeedsExplicitSearchAndKeepsTheDeviceValue() async throws {
+    let service = AssistantFixture.service()
+    let cloud = CloudProviderConfiguration(isEnabled: true, encryptedAPIKey: "mock", textModel: "test")
+    let question = "联网核实一下"
+    let request = TextProcessingRequest(mode: .edit, transcript: question, targetLanguage: nil,
+        selectedText: "PRIVATE", style: .general, subject: false, dictionary: [], assistant: true)
+    for (zone, offset, note) in [("Asia/Samarkand", "UTC+05:00", "一致"), ("Asia/Tokyo", "UTC+09:00", "不同")] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: zone))
+        let time = AssistantTurnPlan("几点了？", calendar: calendar)
+        let zonePlan = AssistantTurnPlan("那时区呢？", prior: time.committing(time.clockAnswer), calendar: calendar)
+        #expect(zonePlan.intent == .timeZone(verifyOnline: false))
+        let plan = AssistantTurnPlan(question, prior: zonePlan.committing(zonePlan.clockAnswer), calendar: calendar)
+        #expect(plan.intent == .timeZone(verifyOnline: true))
+        for enabled in [false, true] {
+            let answer = try await service.respond(request, intent: plan.intent, enabled: enabled,
+                openAI: cloud, processor: nil, autoSearch: true, engine: "google", plan: plan)
+            #expect(answer.text.contains(zone) && answer.text.contains(offset))
+            #expect(answer.text.contains(enabled ? note : "已关闭"))
+            #expect(answer.sources.isEmpty == !enabled)
+            let committed = plan.committing(answer)
+            #expect(committed.last?.text == answer.text && !committed.restricted)
+            let next = AssistantTurnPlan("帮我写一封信", prior: committed, calendar: calendar)
+            #expect(try next.history(selected: nil) == nil)
+            #expect(next.sources.isEmpty)
+        }
     }
 }
 
@@ -165,9 +284,13 @@ final class AssistantFixture: URLProtocol, @unchecked Sendable {
     defer { hud.hide() }
     hud.answer = try AssistantAnswer.decode(answerData, required: true)
     hud.show(.preview, "", text: hud.answer?.text ?? "")
-    #expect(!hud.showsResultTitle && hud.panel.frame.height == 350)
+    #expect(!hud.showsResultTitle && hud.panel.frame.height > 100 && hud.panel.frame.height < 350)
     #expect(hud.answer?.sources.count == 1)
     #expect(!hud.panel.ignoresMouseEvents && NSApplication.shared.keyWindow === previous)
+    let long = String(repeating: "A long forecast with sources. ", count: 100)
+    hud.answer = AssistantAnswer(text: long, sources: hud.answer?.sources ?? [], date: Date())
+    hud.show(.preview, "", text: long)
+    #expect(hud.panel.frame.size == CGSize(width: 490, height: 350))
     hud.answer = nil
     hud.show(.preview, "", text: "plain text")
     #expect(hud.panel.frame.height == 176)

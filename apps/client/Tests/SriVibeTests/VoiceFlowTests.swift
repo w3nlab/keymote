@@ -164,12 +164,14 @@ private final class InterruptedRecognition: SpeechRecognizer {
 
 @Test @MainActor func explicitRetryReusesRecordingAndWritesOnce() async throws {
     let capture = InterruptedRecognition()
+    var usage = [UsageEvent]()
     var cues: [VoiceSound] = []
     let field = TestDestination()
     var config = configuration()
     config.smartVoice?.ai = false
     let controller = VoiceSessionController(makeRecognizer: { _ in capture }, destination: { _ in field })
     controller.onSound = { cues.append($0) }
+    controller.onUsage = { usage.append($0) }
     defer { controller.stop() }
     controller.handle(.start(.dictate), configuration: config, remote: true)
     controller.handle(.finish, configuration: config, remote: false)
@@ -179,6 +181,7 @@ private final class InterruptedRecognition: SpeechRecognizer {
     try await waitUntil { !controller.active }
     #expect(capture.starts == 1)
     #expect(capture.submissions == 2)
+    #expect(usage.count == 1 && usage.first?.retried == true)
     #expect(field.writes == ["recovered"])
     #expect(cues == [.recognitionFailed, .inserted])
 }
@@ -1252,6 +1255,32 @@ private actor LateAssistantProcessor: VoiceTextProcessor {
     #expect(!controller.active && hud.answer == nil)
 }
 
+private struct NoSourceProcessor: VoiceTextProcessor {
+    func process(_ request: TextProcessingRequest) async throws -> String {
+        throw AssistantProblem.noSources
+    }
+}
+
+@Test @MainActor func assistantNoSourcesClosesWithoutInsertingText() async throws {
+    let audio = SampleRecognition(), field = TestDestination(), hud = VoiceOverlayController()
+    var config = configuration()
+    config.interfaceLanguage = .chinese
+    field.selected = ""
+    audio.spoken = "帮我写一封信"
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field },
+        processor: { _, _ in NoSourceProcessor() })
+    defer { controller.stop() }
+    controller.onIntent = { [weak controller] in controller?.handle($0, configuration: config, remote: false) }
+    controller.handle(.start(.edit), configuration: config, remote: false)
+    try await waitUntil { controller.session?.state == .recording }
+    controller.handle(.finish, configuration: config, remote: false)
+    try await waitUntil { controller.session?.state == .failed }
+    #expect(hud.title == "未找到可核实的来源")
+    #expect(hud.showsAssistantError && hud.retry == nil && hud.actionWidth == 32)
+    hud.send?(.cancel)
+    #expect(!controller.active && field.writes.isEmpty)
+}
+
 private actor RetryingAssistant: VoiceTextProcessor {
     private(set) var requests = [TextProcessingRequest]()
     func process(_ request: TextProcessingRequest) async throws -> String {
@@ -1263,9 +1292,10 @@ private actor RetryingAssistant: VoiceTextProcessor {
 
 @Test @MainActor func retryOnlyCommitsSuccessfulAssistantTurns() async throws {
     let audio = SampleRecognition(), field = TestDestination(), processor = RetryingAssistant()
+    let hud = VoiceOverlayController()
     let config = configuration()
     field.selected = ""
-    let controller = VoiceSessionController(makeRecognizer: { _ in audio }, destination: { _ in field },
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field },
         processor: { _,_ in processor })
     defer { controller.stop() }
     func ask(_ question: String) async throws {
@@ -1276,8 +1306,10 @@ private actor RetryingAssistant: VoiceTextProcessor {
         try await waitUntil { controller.preview }
     }
     try await ask("帮我写一封信")
+    #expect(hud.showsResultCard && hud.panel.frame.size == CGSize(width: 490, height: 100))
     try await ask("正式一点")
     #expect(controller.session?.state == .failed)
+    #expect(hud.showsAssistantError && hud.actionWidth == 64)
     controller.retry()
     controller.retry()
     try await waitUntil { controller.hasAssistantAnswer }
@@ -1288,6 +1320,90 @@ private actor RetryingAssistant: VoiceTextProcessor {
     let history = try #require(requests.last?.previousAnswer)
     #expect(history.components(separatedBy: "正式一点").count == 2)
     #expect(history.contains("成功第3次") && !history.contains("503"))
+}
+
+@Test @MainActor func dictationAndAssistantShareSpeechButUseIndependentTextModels() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), processor = TestProcessor()
+    let hud = VoiceOverlayController()
+    field.selected = ""
+    field.before = ""
+    field.after = ""
+    var config = configuration()
+    config.cloudProviders?[.openAI]?.textModel = "default-text"
+    config.cloudTranscriptionModel = "shared-speech"
+    config.smartVoice?.textProvider = .openAI
+    config.smartVoice?.polishingCloudModel = "dictation-text"
+    config.smartVoice?.assistantCloudModel = "assistant-text"
+    config.smartVoice?.preferences.search = false
+    var speech = [String](), models = [String](), providers = [CloudProvider]()
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { settings in
+        speech.append(settings.speechCloudConfiguration.transcriptionModel)
+        return audio
+    }, destination: { _ in field }, processor: { provider, settings in
+        providers.append(provider)
+        models.append(settings.textModel)
+        return processor
+    })
+    defer { controller.stop() }
+    func speak(_ mode: VoiceMode, _ question: String) async throws {
+        audio.spoken = question
+        controller.handle(.start(mode), configuration: config, remote: false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active || controller.preview }
+    }
+    try await speak(.dictate, "please shorten")
+    config.smartVoice?.preferences.enhanced[.openAI] = "enhanced-editing"
+    try await speak(.edit, "帮我写一封信")
+    try await speak(.edit, "正式一点")
+    #expect(speech == Array(repeating: "shared-speech", count: 3))
+    #expect(models == ["dictation-text", "assistant-text", "assistant-text"])
+    #expect(await processor.requests.map(\.assistant) == [false, true, true])
+    #expect(field.writes == ["Please shorten."] && hud.answer?.text == "final edit")
+
+    // A different assistant provider must work without a configured polishing model.
+    controller.cancel()
+    config.smartVoice?.ai = false
+    config.smartVoice?.polishingCloudModel = nil
+    config.cloudProviders?[.openAI]?.textModel = ""
+    config.smartVoice?.selectAssistantProvider(.anthropic)
+    config.smartVoice?.assistantCloudModel = "separate-provider"
+    try await speak(.edit, "帮我写个邀请函")
+    #expect(providers == [.openAI, .openAI, .openAI, .anthropic])
+    #expect(models.last == "separate-provider" && hud.answer?.text == "final edit")
+    #expect(speech.last == "shared-speech" && field.writes.count == 1)
+}
+
+@Test @MainActor func timeQuestionOnlyAnswersInAssistantMode() async throws {
+    let field = TestDestination(), audio = SampleRecognition(), hud = VoiceOverlayController()
+    field.selected = ""
+    field.before = ""
+    field.after = ""
+    audio.spoken = "现在几点了？"
+    var config = configuration()
+    config.smartVoice?.preferences.search = false
+    config.smartVoice?.ai = false
+    config.cloudProviders?[.anthropic] = nil
+    let controller = VoiceSessionController(hud: hud, makeRecognizer: { _ in audio }, destination: { _ in field })
+    defer { controller.stop() }
+    func speak(_ mode: VoiceMode) async throws {
+        controller.handle(.start(mode), configuration: config, remote: false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active || controller.preview }
+    }
+
+    try await speak(.dictate)
+    #expect(field.writes == [audio.spoken])
+    try await speak(.edit)
+    let answer = try #require(hud.answer)
+    #expect(answer.text.wholeMatch(of: /本地时间是 \d{2}:\d{2}。/) != nil)
+    #expect(hud.showsResultCard && !hud.isWebResult && !hud.isSearching)
+    #expect(field.writes == [audio.spoken])
+    audio.spoken = "那时区呢？"
+    try await speak(.edit)
+    #expect(hud.answer?.text.contains(TimeZone.current.identifier) == true)
+    #expect(!hud.isWebResult && !hud.isSearching && field.writes == ["现在几点了？"])
 }
 
 @Test @MainActor func localAssistantActionsDoNotRequireSearchOrTextModel() async throws {
@@ -1486,6 +1602,7 @@ private actor RetryingAssistant: VoiceTextProcessor {
     }
     try await say("打开 Sindy")
     let stale = try #require(hud.suggestedApp)
+    #expect(hud.showsResultCard && !hud.showsAssistantError)
     #expect(stale.name == "Cindy" && opened.isEmpty)
     controller.cancel()
     stale.open()

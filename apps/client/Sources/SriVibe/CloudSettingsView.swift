@@ -19,6 +19,76 @@ extension CloudProvider {
     }
 }
 
+extension CloudProviderConfiguration {
+    func modelLabel(_ id: String, kind: ModelKind, language: AppLanguage) -> String {
+        guard !id.isEmpty, let openAIModels, !openAIModels[kind].contains(id) else { return id }
+        return id + (language == .chinese ? " · 未列出" : " · Not listed")
+    }
+}
+
+struct OpenAIModelRefresh: View {
+    @ObservedObject var model: AppModel
+    var compact = false
+    var pendingChanges = false
+    @State private var failure: String?
+
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+    private var saved: CloudProviderConfiguration { model.cloudConfiguration(for: .openAI) }
+    private var ready: Bool { !pendingChanges && saved.isEnabled && saved.encryptedAPIKey?.isEmpty == false }
+    private var detail: String {
+        guard ready else {
+            return l("请先启用 OpenAI 并保存 API 密钥。", "Enable OpenAI and save your API key first.")
+        }
+        guard let catalog = saved.openAIModels else {
+            return l("当前为内置预设。刷新仅查询模型列表。", "Showing presets. Refresh only requests the model list.")
+        }
+        let date = catalog.fetchedAt.formatted(Date.FormatStyle(date: .numeric, time: .shortened).locale(model.language.locale))
+        return l("文本 \(catalog.text.count) 个，转写 \(catalog.transcription.count) 个 · \(date)",
+                 "\(catalog.text.count) text, \(catalog.transcription.count) speech · \(date)")
+    }
+
+    private func refresh() {
+        Task {
+            do { try await model.refreshOpenAIModels() }
+            catch is CancellationError { return }
+            catch CloudModelError.http(401) { failure = l("密钥无效，请检查 OpenAI API 密钥。", "Check your OpenAI API key.") }
+            catch CloudModelError.http(403) { failure = l("当前密钥没有读取模型列表的权限。", "This key lacks permission to list models.") }
+            catch { failure = L10n.error(error, model.language) }
+        }
+    }
+
+    private var button: some View {
+        let title = l("刷新账号模型", "Refresh models")
+        return Button(action: refresh) {
+            if model.refreshingOpenAIModels {
+                SettingsLoading()
+            } else if compact {
+                Image(systemName: "arrow.clockwise")
+            } else {
+                Label(title, systemImage: "arrow.clockwise")
+            }
+        }
+        .buttonStyle(SettingsAction(kind: compact ? .icon : .secondary))
+        .accessibilityLabel(title)
+        .help(title + " · " + detail)
+        .disabled(!ready || model.refreshingOpenAIModels)
+        .alert(l("无法刷新 OpenAI 模型", "Could not refresh OpenAI models"), isPresented: Binding(
+            get: { failure != nil }, set: { if !$0 { failure = nil } }
+        )) {
+            Button(l("好", "OK")) { failure = nil }
+        } message: {
+            Text((failure ?? "") + l(" 已保留原列表和选择。", " Your previous list and selections were kept."))
+        }
+    }
+
+    var body: some View {
+        if compact { button }
+        else {
+            SettingsRow(title: l("账号模型", "Account models"), detail: detail) { button }
+        }
+    }
+}
+
 struct CloudProviderCard: View {
     @ObservedObject var model: AppModel
     let provider: CloudProvider
@@ -71,6 +141,10 @@ struct CloudProviderCard: View {
                 }
                 SettingsRow(title: localized("API 地址", "API endpoint")) {
                     Text(verbatim: endpoint).settingsNote().textSelection(.enabled)
+                }
+                if provider == .openAI {
+                    OpenAIModelRefresh(model: model, pendingChanges: !apiKey.isEmpty || !enabled)
+                        .disabled(testing)
                 }
                 if provider.supportsTranscription {
                     modelPicker(localized("转写模型", "Transcription model"), kind: .transcription, selection: $transcriptionModel)
@@ -128,8 +202,8 @@ struct CloudProviderCard: View {
         let saved = model.cloudConfiguration(for: provider)
         let choices = provider.modelChoices(kind, saved: saved)
         return SettingsRow(title: title) {
-            SettingsSelector(title: title, selection: selection, choices: choices) {
-                $0.isEmpty ? localized("选择模型", "Select model") : $0
+            SettingsSelector(title: title, selection: selection, choices: choices, filterable: provider == .openAI) {
+                $0.isEmpty ? localized("选择模型", "Select model") : saved.modelLabel($0, kind: kind, language: model.language)
             }
             .disabled(testing)
             .onChange(of: selection.wrappedValue) { report = "" }

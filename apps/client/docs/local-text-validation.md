@@ -4,10 +4,13 @@
 
 在「模型管理 → 内容处理模型」下载 Qwen3 8B、Qwen3 14B 或 Gemma 4 E2B。也可从「管理 → 模型来源」获取指定的 Q4_K_M GGUF 文件后导入。Gemma 4 E2B 使用 Unsloth 的文本权重。两种用途共享一份安装文件。切换模型会释放旧的推理进程。语音识别使用独立的模型和进程。
 
-- 「语音输入 → 内容整理 → 整理方式」选择本地模型。快速模式跳过整理。失败时选择插入原文、重试或复制。
-- 「语音输入 → 个性化 → 助手与联网查询 → 助手模型」默认跟随云端文本设置。可以另选云端供应商和模型，也可选本地。切换助手配置会结束当前会话。
+- 「语音输入 → 语音识别」为听写和助手选择共用的识别模型。选择云端识别时，录音会发送到所选服务。
+- 「语音输入 → 内容整理」选择本地或云端整理模型。快速模式跳过整理。失败时选择插入原文、重试或复制。
+- 「语音输入 → 助手配置」位于「内容整理」下方。选择本地已安装的模型，或单独选择云端供应商和助手模型。点「试用助手」可直接输入问题。切换助手模型会结束当前助手会话。
+- 在「模型管理 → 内容处理模型」点「用于整理」或「用于助手」可分别指定用途。云端可以使用供应商默认模型，也可以为同一供应商的不同用途分别指定模型。
+- 使用 OpenAI 时，在「模型管理 → 云端模型供应商 → OpenAI API」启用并保存密钥，点「刷新账号模型」。也可以点「语音输入 → 语音识别」中 OpenAI 识别模型旁的刷新图标。「内容整理」和「助手配置」共用刷新后的列表。刷新只请求[账号模型列表](https://developers.openai.com/api/reference/resources/models/methods/list/)，不发送录音或文字。列表按用途筛选，超过 10 项时可搜索。「未列出」表示上次刷新没有在该用途下列出此模型。刷新保留现有选择，更换或清除密钥会清除本机缓存的模型列表。
 - 本地助手支持语音与手动提问、选文、草稿、页面摘要和追问。模型只能生成文本。明确的系统操作仍走原有指令处理。助手本地模式不进行联网搜索、仓库查询或团队提交。
-- 语音识别单独配置。选用云端识别仍会发送音频。翻译和选区修改指令仍使用云端文本服务。
+- 翻译和选区修改指令仍使用云端文本服务。
 - 对比测试会顺序运行选定模型。普通听写可以中断本地对比测试。显式选择云端测试时会要求确认发送。
 
 ### Gemma 听写验证
@@ -44,6 +47,8 @@ swift test
 scripts/build-language.sh .build/lm/test -
 KEYMOTE_HF_PROBE="$PWD/.build/lm" KEYMOTE_ASR_DOWNLOAD_PROBE=1 swift test --filter KeymoteDownloadsTests
 KEYMOTE_ASSISTANT_PROBE="$PWD/.build/lm" swift test --filter offlineAssistantWorkerSmoke
+# 直接读取已安装的 Qwen3-8B。若同时装有 Gemma 4 E2B，还会在助手问答前后测试本地整理。
+KEYMOTE_INSTALLED_ASSISTANT_HELPER="$PWD/dist/Keymote.app/Contents/Helpers/keymote-language" swift test --filter offlineAssistantWorkerSmoke
 for size in 8 14; do
   KEYMOTE_LANGUAGE_BENCH="$PWD/.build/lm" KEYMOTE_LANGUAGE_SIZE="$size" KEYMOTE_LANGUAGE_REPEATS=10 swift test --filter languageWorkerBenchmark
 done

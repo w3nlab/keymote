@@ -122,6 +122,54 @@ import SriVibeCore
     #expect(saved.assistantCloudModel == "example")
 }
 
+@Test func speechPolishingAndAssistantKeepSeparateModels() throws {
+    let provider = CloudProviderConfiguration(isEnabled: true, encryptedAPIKey: "fixture",
+        transcriptionModel: "default-speech", textModel: "default-text")
+    var config = AppConfiguration(cloudProviders: [.openAI: provider])
+    config.smartVoice = VoiceConfiguration()
+    config.recognitionSettings = RecognitionSettings()
+    // An existing installation without overrides still uses its provider defaults.
+    let old = try JSONDecoder().decode(AppConfiguration.self, from: JSONEncoder().encode(config))
+    #expect(old.speechCloudConfiguration.transcriptionModel == "default-speech")
+    #expect(old.polishingCloudConfiguration.textModel == "default-text")
+    #expect(old.assistantCloudConfiguration.textModel == "default-text")
+    config.cloudTranscriptionModel = "speech"
+    config.smartVoice?.polishingCloudModel = "polish"
+    config.smartVoice?.assistantCloudModel = "answer"
+    config.smartVoice?.localPolishingModel = .qwen8
+    config.smartVoice?.localAssistantModel = .qwen14
+    for localSpeech in [false, true] {
+        for polish in [PolishSource.cloud, .local] {
+            for assistant in [PolishSource.cloud, .local] {
+                config.recognitionSettings?.local = localSpeech
+                config.smartVoice?.polishingSource = polish
+                config.smartVoice?.assistantSource = assistant
+                let saved = try JSONDecoder().decode(AppConfiguration.self, from: JSONEncoder().encode(config))
+                let voice = try #require(saved.smartVoice)
+                #expect((saved.recognizer() is LocalRecognizer) == localSpeech)
+                #expect(voice.usesLocalPolish == (polish == .local))
+                #expect(voice.usesLocalAssistant == (assistant == .local))
+                #expect(voice.localPolishingModel == .qwen8 && voice.localAssistantModel == .qwen14)
+                #expect(saved.speechCloudConfiguration.transcriptionModel == "speech")
+                #expect(saved.polishingCloudConfiguration.textModel == "polish")
+                #expect(saved.assistantCloudConfiguration.textModel == "answer")
+                #expect(saved.cloudProviders?[.openAI] == provider)
+            }
+        }
+    }
+    // Changing a provider invalidates only that role's model identifier.
+    var voice = try #require(config.smartVoice)
+    voice.selectTextProvider(.anthropic)
+    #expect(voice.resolvedAssistantProvider == .openAI && voice.assistantCloudModel == "answer")
+    #expect(voice.polishingCloudModel == nil)
+    voice.polishingCloudModel = "new-polish"
+    voice.selectAssistantProvider(.openAI)
+    #expect(voice.assistantCloudModel == "answer")
+    voice.selectAssistantProvider(.openRouter)
+    #expect(voice.assistantCloudModel == nil && voice.resolvedAssistantProvider == .openRouter)
+    #expect(voice.textProvider == .anthropic && voice.polishingCloudModel == "new-polish")
+}
+
 @Test func localAssistantPromptRetainsDraftAndMaterial() throws {
     let prior = AssistantTurnPlan("帮我回复邮件", material: "项目周五评审").committing(.init(text: "周五四点可以参加"))
     let plan = AssistantTurnPlan("对照原文再短一点", prior: prior)
@@ -152,19 +200,38 @@ import SriVibeCore
 }
 
 @Test @MainActor func offlineAssistantWorkerSmoke() async throws {
-    guard let folder = ProcessInfo.processInfo.environment["KEYMOTE_ASSISTANT_PROBE"] else { return }
-    let root = URL(fileURLWithPath: folder)
-    let temp = root.appending(path: UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: temp) }
-    let store = LanguageModelStore(root: temp.appending(path: "Language"))
-    try store.prepare(.qwen8, importing: true)
-    try store.install(.qwen8, importing: root.appending(path: "8.gguf"))
-    let runtime = LanguageRuntime(store: store, executable: root.appending(path: "test/Helpers/keymote-language"))
+    let env = ProcessInfo.processInfo.environment
+    let runtime: LanguageRuntime
+    var staged: URL?
+    defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
+    if let helper = env["KEYMOTE_INSTALLED_ASSISTANT_HELPER"] {
+        // Explicit opt-in. Read the installed model in place, without importing or changing it.
+        runtime = LanguageRuntime(store: .shared, executable: URL(fileURLWithPath: helper))
+    } else if let folder = env["KEYMOTE_ASSISTANT_PROBE"] {
+        let root = URL(fileURLWithPath: folder)
+        let temp = root.appending(path: UUID().uuidString)
+        staged = temp
+        let store = LanguageModelStore(root: temp.appending(path: "Language"))
+        try store.prepare(.qwen8, importing: true)
+        try store.install(.qwen8, importing: root.appending(path: "8.gguf"))
+        runtime = LanguageRuntime(store: store, executable: root.appending(path: "test/Helpers/keymote-language"))
+    } else { return }
     defer { runtime.unload() }
     var settings = VoiceConfiguration()
+    settings.polishingSource = .local
     settings.assistantSource = .local
     settings.localAssistantModel = .qwen8
-    settings.localPolishingModel = .qwen14
+    let switchModels = staged == nil && LanguageModelStore.shared.installed(.gemma4)
+    settings.localPolishingModel = switchModels ? .gemma4 : .qwen14
+    func checkPolishing() async throws {
+        let request = TextProcessingRequest(mode: .dictate, transcript: "我们明天下午三点开会",
+            targetLanguage: nil, selectedText: nil, style: .general, subject: false, dictionary: [])
+        let prompt = try LocalTextProcessor.prompt(request, model: .gemma4)
+        let result = try await runtime.run(settings, prompt: prompt)
+        #expect(runtime.loaded == .gemma4)
+        #expect(result.text?.contains("开会") == true)
+    }
+    if switchModels { try await checkPolishing() }
     let email = "周四下午三点开评审会，可线上参会。"
     var request = TextProcessingRequest(mode: .edit, transcript: "回复邮件，说明我只能四点参加，询问能否改时间。只输出邮件正文。",
         targetLanguage: nil, selectedText: email, style: .general, subject: false, dictionary: [], assistant: true)
@@ -177,6 +244,7 @@ import SriVibeCore
         style: .general, subject: false, dictionary: [], assistant: true, previousAnswer: try next.history(selected: nil))
     let answer = try await runtime.run(settings, prompt: LocalAssistantProcessor.prompt(request), assistant: true)
     let revised = try #require(answer.text)
+    #expect(runtime.loaded == .qwen8)
     print("Synthetic assistant conversation", draft, revised)
     #expect(revised.contains("线上"))
     #expect(revised.contains("四点") || revised.contains("4") || revised.contains("16:00"))
@@ -185,4 +253,5 @@ import SriVibeCore
     pending.cancel()
     do { _ = try await pending.value; Issue.record("Cancelled request returned a result") } catch is CancellationError {}
     #expect(!runtime.busy)
+    if switchModels { try await checkPolishing() }
 }

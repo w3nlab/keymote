@@ -4,6 +4,7 @@ import SwiftUI
 struct AdvancedSettings: View {
     @ObservedObject var model: AppModel
     @ObservedObject var metrics: VoiceMetrics
+    @State private var confirmClear = false
     @State private var inputs = VoiceAudio.inputs
     @State private var test: VoiceTranscriptionService?
     @State private var task: Task<Void, Never>?
@@ -139,7 +140,7 @@ struct AdvancedSettings: View {
         }.onDisappear { stopTest() }
     }
     private var quality: some View {
-        let config = model.cloudConfiguration(for: provider)
+        let config = model.configuration.polishingCloudConfiguration
         let enhanced = values.enhanced[provider] ?? config.textModel
         let local = model.voiceOptions.usesLocalPolish
         let selectedName = local ? model.voiceOptions.localPolishingModel?.rawValue ?? "" :
@@ -156,7 +157,9 @@ struct AdvancedSettings: View {
                 SettingsRow(title: title) {
                     SettingsSelector(title: title, selection: Binding(
                         get: { enhanced }, set: { model.voiceOptions.preferences.enhanced[provider] = $0 }),
-                        choices: provider.modelChoices(.text, saved: config)) { $0 }
+                        choices: provider.modelChoices(.text, saved: config), filterable: provider == .openAI) {
+                            config.modelLabel($0, kind: .text, language: model.language)
+                        }
                 }
             }
             if local {
@@ -231,10 +234,16 @@ struct AdvancedSettings: View {
         let items = metrics.samples
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Toggle(l("本机统计 · 最近 500 次", "Local metrics · last 500"), isOn: prefs.statistics)
+                Toggle(l("本机统计与数据总览", "Local metrics and overview"), isOn: prefs.statistics)
                 Spacer()
-                Button(l("清空统计", "Clear metrics")) { metrics.clear() }
+                Button(l("清空统计", "Clear metrics")) { confirmClear = true }
+                    .confirmationDialog(l("清空累计统计和性能样本？", "Clear all usage and performance data?"),
+                                        isPresented: $confirmClear, titleVisibility: .visible) {
+                        Button(l("清空统计", "Clear metrics"), role: .destructive) { metrics.clear() }
+                    }
             }
+            Text(l("本机按日保存使用量、模型和耗时。开启历史记录时还统计应用分布。以下为最近 500 次性能样本。",
+                   "Daily usage, models and timings stay on this Mac. App counts require history. Performance samples below cover the last 500 attempts.")).settingsNote()
             if !items.isEmpty {
                 Text(
                     "\(items.count) · \(items.reduce(0) { $0+$1.recording }/1000)s · " + l("失败", "Failed")

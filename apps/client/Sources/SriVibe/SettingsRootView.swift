@@ -10,20 +10,23 @@ struct SettingsRootView: View {
     @State private var profileLinkError: String?
     private enum ModelTab { case speech, language, cloud }
     @State private var modelTab = ModelTab.speech
-    @State private var selectedTab: SettingsTab = .device
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var selectedTab: SettingsTab = .overview
 
-    init(model: AppModel, tab: SettingsTab = .device, localModels: Bool = true) {
+    init(model: AppModel, tab: SettingsTab = .overview, localModels: Bool = true) {
         self.model = model
         _selectedTab = State(initialValue: tab)
         _modelTab = State(initialValue: localModels ? .speech : .cloud)
     }
 
     enum SettingsTab: String, CaseIterable {
-        case device, mappings, voice, cloud, team, permissions, diagnostics
+        case overview, device, mappings, voice, cloud, team, permissions, diagnostics
 
         // Preserve the six existing shortcuts even though Teams is displayed before Permissions.
         var shortcut: KeyEquivalent {
             switch self {
+            case .overview: "0"
             case .device: "1"
             case .mappings: "2"
             case .voice: "3"
@@ -37,6 +40,7 @@ struct SettingsRootView: View {
         var symbol: String {
             switch self {
             case .voice: "waveform"
+            case .overview: "chart.bar.xaxis"
             case .device: "gearshape"
             case .mappings: "rectangle.3.group"
             case .cloud: "square.stack.3d.up"
@@ -49,6 +53,7 @@ struct SettingsRootView: View {
 
     private func title(for tab: SettingsTab) -> String {
         switch tab {
+        case .overview: localized("数据总览", "Overview")
         case .voice: localized("语音输入", "Voice")
         case .cloud: localized("模型管理", "Models")
         case .team: localized("AI 团队", "AI Teams")
@@ -61,15 +66,16 @@ struct SettingsRootView: View {
             get: { model.configuration.sidebarCollapsed }, set: model.setSidebarCollapsed
         )) { compact in
             ForEach(SettingsTab.allCases, id: \.self) { tab in
-                if tab == .permissions {
+                if tab == .team || tab == .permissions {
                     Color.white.opacity(0.16).frame(height: 1).padding(10)
                 }
                 SidebarItem(title: title(for: tab), symbol: tab.symbol,
-                            selected: selectedTab == tab, compact: compact) {
+                            selected: selectedTab == tab, compact: compact, namespace: selection) {
                     selectedTab = tab
                 }
                 .keyboardShortcut(tab.shortcut, modifiers: .command)
             }
+            .animation(reduced ? nil : .smooth(duration: 0.24), value: selectedTab)
         } footer: { compact in
             HStack(spacing: 8) {
                 Image(systemName: model.statusSymbol).font(.system(size: 19))
@@ -112,6 +118,11 @@ struct SettingsRootView: View {
     // Retain local edits and scroll position across navigation.
     private var pages: some View {
         ZStack {
+            tabPage(.overview) {
+                OverviewView(metrics: model.metrics, chinese: model.language == .chinese,
+                             enabled: model.voiceOptions.preferences.statistics,
+                             learned: model.voiceOptions.words.filter { $0.source == "learned" && !$0.pending }.count) { selectedTab = .voice }
+            }
             tabPage(.device) { deviceView }
             tabPage(.mappings) {
                 mappingsView.padding(.top, 32)
@@ -135,6 +146,8 @@ struct SettingsRootView: View {
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(selectedTab == tab ? 1 : 0)
+            .offset(y: reduced || selectedTab == tab ? 0 : 8)
+            .animation(reduced ? nil : .easeOut(duration: selectedTab == tab ? 0.24 : 0.12), value: selectedTab == tab)
             .allowsHitTesting(selectedTab == tab)
             .disabled(selectedTab != tab)
             .accessibilityHidden(selectedTab != tab)
@@ -203,9 +216,29 @@ struct SettingsRootView: View {
                 SettingsSelector(title: t("appearance"), selection: Binding(get: { model.appearance }, set: model.setAppearance),
                                  choices: AppAppearance.allCases) { $0.title(model.language) }
             }
+            waveformRow(for: .default)
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: model.configuration.tvApplicationBundleIdentifier ?? "com.openai.chat")
             SettingsLink(title: localized("启动目标应用", "Launch target app"), value: model.tvApplicationName,
                          icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) }) { model.chooseTVApplication() }
+        }
+    }
+
+    private func waveformRow(for profile: AppProfile) -> some View {
+        let title = localized("胶囊波形", "Capsule waveform")
+        let preset = model.configuration.waveform(for: profile)
+        let options: [CapsuleWaveform?] = (profile == .default ? [] : [nil]) + CapsuleWaveform.allCases.map { Optional($0) }
+        return SettingsRow(title: title) {
+            WaveformPreview(preset: preset)
+            SettingsSelector(title: title, selection: Binding(
+                get: { profile == .default ? preset : model.configuration.waveformOverride(for: profile) },
+                set: { model.setWaveform($0, for: profile) }
+            ), choices: options) { choice in
+                switch choice {
+                case .none: localized("跟随默认", "Use default")
+                case .bars: localized("条形", "Bars")
+                case .line: localized("线条", "Line")
+                }
+            }
         }
     }
 
@@ -290,6 +323,8 @@ struct SettingsRootView: View {
                     }
                 }
                 .padding([.horizontal, .top])
+                waveformRow(for: selectedProfile)
+                    .padding(.horizontal)
                 layoutEditor
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }

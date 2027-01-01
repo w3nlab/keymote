@@ -21,7 +21,7 @@ enum L10n {
         ]
         let chinese: [String: String] = [
             "searchingRemotes": "正在查找已配对的遥控器", "remoteReady": "遥控器输入已就绪", "selectRemote": "请选择遥控器", "remoteDisconnected": "遥控器已断开", "remoteUnavailable": "遥控器不可用或需要输入监控权限", "mircIsolationFailed": "无法隔离 MIRC 原生按键，请检查辅助功能权限后重新连接",
-            "device": "设置", "mappings": "按键映射", "permissions": "权限", "diagnostics": "诊断",
+            "device": "应用设置", "mappings": "按键映射", "permissions": "权限", "diagnostics": "诊断",
             "supportedRemote": "支持的遥控器", "activeRemote": "当前遥控器", "noRemote": "未选择遥控器", "reconnect": "重新连接当前遥控器",
             "application": "应用", "showInDock": "在 Dock 中显示 Keymote", "language": "语言", "appearance": "外观",
             "hold": "长按", "longPress": "长按：%lld 毫秒", "doubleTapInterval": "双击间隔：%lld 毫秒", "doubleTap": "双击", "status": "状态",

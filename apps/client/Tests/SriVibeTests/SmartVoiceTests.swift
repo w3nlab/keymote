@@ -141,7 +141,7 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     #expect(panel.level == .floating)
     #expect(app.keyWindow === previous)
     #expect(!panel.ignoresMouseEvents)
-    #expect(panel.frame.size == CGSize(width: 128, height: 32))
+    #expect(panel.frame.size == CGSize(width: 168, height: 32))
     #expect(abs(panel.frame.midX - screen.frame.midX) <= 1)
     #expect(panel.frame.minY >= screen.visibleFrame.minY + 20)
     #expect(panel.alphaValue > 0.9)

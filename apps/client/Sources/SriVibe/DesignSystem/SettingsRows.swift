@@ -85,14 +85,15 @@ struct SettingsSelectableRow<Label: View>: View {
 
 struct SettingsDisclosureRow<Label: View>: View {
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Binding var expanded: Bool
     @ViewBuilder let label: () -> Label
 
     var body: some View {
-        SettingsListRow(action: { expanded.toggle() }) {
+        SettingsListRow(action: { withAnimation(reduced ? nil : .smooth(duration: 0.22)) { expanded.toggle() } }) {
             HStack(spacing: 8) {
                 HStack(spacing: 10) { label() }.frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                Image(systemName: "chevron.right").rotationEffect(.degrees(expanded ? 90 : 0))
                     .font(.caption).foregroundStyle(KMTheme.body).frame(width: 14)
                     .accessibilityHidden(true)
             }

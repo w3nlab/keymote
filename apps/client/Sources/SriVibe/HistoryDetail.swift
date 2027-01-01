@@ -7,6 +7,8 @@ struct HistoryDetail: View {
     @ObservedObject var history: VoiceHistory
     @State var item: VoiceHistory.Entry
     @State private var draft = ""
+    @State private var copied = false
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @ObservedObject private var downloads = LanguageDownloads.shared
     @State private var local = false
     @State private var processedBy: String?
@@ -22,7 +24,10 @@ struct HistoryDetail: View {
     @Environment(\.dismiss) private var dismiss
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private var audioProvider: CloudProvider { model.cloudTranscriptionProvider }
-    private var choices: [String] { provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider)) }
+    private var choices: [String] {
+        let saved = provider == model.voiceOptions.textProvider ? model.configuration.polishingCloudConfiguration : model.cloudConfiguration(for: provider)
+        return provider.modelChoices(.text, saved: saved)
+    }
     private func run(audio: Bool) {
         busy = true
         processedBy = nil
@@ -159,7 +164,21 @@ struct HistoryDetail: View {
             SettingsField(title: l("编辑结果", "Edit result"), text: $draft, kind: .multiline(height: 96))
             if draft != item.text { highlight(item.text, draft).textSelection(.enabled) }
             HStack {
-                Button(l("复制", "Copy")) { _ = VoiceHistory.copy(draft) }
+                Button {
+                    copied = VoiceHistory.copy(draft)
+                    if !copied { status = l("复制失败", "Copy failed") }
+                } label: {
+                    Label(copied ? l("已复制", "Copied") : l("复制", "Copy"),
+                          systemImage: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(reduced ? .identity : .symbolEffect(.replace))
+                        .animation(reduced ? nil : .easeOut(duration: 0.16), value: copied)
+                }
+                .onChange(of: draft) { copied = false }
+                .task(id: copied) {
+                    guard copied else { return }
+                    do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+                    copied = false
+                }
                 Button(l("纠正并学习…", "Learn correction…"), action: learn)
                 Button(l("保存版本", "Save version")) { commit(undo: false) }.disabled(
                     draft.isEmpty || draft == item.text || busy)
@@ -177,7 +196,10 @@ struct HistoryDetail: View {
                 } else {
                     SettingsSelector(title: l("服务商", "Provider"), selection: $provider,
                                      choices: CloudProvider.allCases) { $0.title }
-                    SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices) { $0 }
+                    SettingsSelector(title: l("模型", "Model"), selection: $name, choices: choices,
+                                     filterable: provider == .openAI) {
+                        model.cloudConfiguration(for: provider).modelLabel($0, kind: .text, language: model.language)
+                    }
                 }
                 SettingsSelector(title: l("格式", "Format"), selection: $format,
                                  choices: VoiceFormatting.allCases) { $0.title(model.language) }
@@ -189,7 +211,7 @@ struct HistoryDetail: View {
                     Button(l("下载 WAV", "Export WAV")) { download(data) }
                     Button(
                         model.configuration.recognition.local ? l("本地重转写", "Retranscribe locally") + " · " + model.configuration.recognition.model.title : l("发送录音重转写", "Retranscribe audio") + " · " + audioProvider.title + " / "
-                            + model.cloudConfiguration(for: audioProvider).transcriptionModel
+                            + model.configuration.speechCloudConfiguration.transcriptionModel
                     ) { run(audio: true) }.disabled(busy)
                     Button(l("删除录音", "Delete audio"), role: .destructive) {
                         var copy = item

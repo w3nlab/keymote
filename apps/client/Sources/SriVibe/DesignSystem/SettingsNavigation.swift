@@ -5,6 +5,8 @@ struct SettingsTabs<Value: Hashable>: View {
     @Binding var selection: Value
     let options: [(Value, String)]
     var symbols: [Value: String] = [:]
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @FocusState private var focused: Value?
 
     var body: some View {
@@ -32,7 +34,7 @@ struct SettingsTabs<Value: Hashable>: View {
                     }
                 }
                 .accessibilityLabel(name)
-                .buttonStyle(SettingsSelectionStyle(selected: selection == value, horizontal: true))
+                .buttonStyle(SettingsSelectionStyle(selected: selection == value, horizontal: true, namespace: highlight))
                 .focused($focused, equals: value)
                 .onKeyPress(keys: [.leftArrow, .rightArrow]) { key in
                     guard let index = options.firstIndex(where: { $0.0 == value }) else { return .ignored }
@@ -43,6 +45,7 @@ struct SettingsTabs<Value: Hashable>: View {
                 }
             }
         }
+        .animation(reduced ? nil : .smooth(duration: 0.22), value: selection)
         .padding(symbols.isEmpty ? 4 : 0)
         .background(symbols.isEmpty ? KMTheme.card : Color.clear, in: Capsule())
         .accessibilityElement(children: .contain).accessibilityLabel(title)
@@ -53,6 +56,8 @@ struct SettingsSelectionStyle: ButtonStyle {
     let selected: Bool
     var horizontal = false
     var sidebar = false
+    var namespace: Namespace.ID?
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.isEnabled) private var enabled
     @State private var hovered = false
 
@@ -61,7 +66,15 @@ struct SettingsSelectionStyle: ButtonStyle {
         let hover = sidebar ? Color.white.opacity(0.1) : KMTheme.raised.opacity(0.5)
         let shape = horizontal || sidebar ? AnyShape(Capsule()) : AnyShape(KMTheme.rowShape)
         return configuration.label
-            .background(selected ? active : enabled && hovered ? hover : Color.clear, in: shape)
+            .background(!selected && enabled && hovered ? hover : Color.clear, in: shape)
+            .animation(reduced ? nil : .easeOut(duration: 0.13), value: hovered)
+            .background {
+                if selected {
+                    if let namespace, !reduced {
+                        shape.fill(active).matchedGeometryEffect(id: "selection", in: namespace)
+                    } else { shape.fill(active) }
+                }
+            }
             .contentShape(Rectangle())
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.7 : 1)
             .onHover { hovered = $0 }
@@ -88,25 +101,23 @@ struct SettingsSidebar<Items: View, Footer: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: KMTheme.denseRowSpacing) {
-            HStack(spacing: 8) {
-                KMTheme.Signature().accessibilityHidden(true)
-                if !compact {
-                    Text("Keymote")
-                        .font(.system(size: 20, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white).lineLimit(1)
+            Button { setCollapsed(!compact) } label: {
+                HStack(spacing: 8) {
+                    KMTheme.Signature()
+                    if !compact {
+                        Text("Keymote")
+                            .font(.system(size: 20, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white).lineLimit(1)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
+                .padding(.horizontal, compact ? 0 : 6)
+                .frame(height: KMTheme.navigationHeight)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
-            .padding(.horizontal, compact ? 0 : 6)
-            .frame(height: KMTheme.controlHeight)
-            .padding(.bottom, KMTheme.panelInset)
-
-            items(compact)
-            Spacer(minLength: 8)
-            SidebarItem(title: toggleTitle, symbol: compact ? "chevron.right.2" : "chevron.left.2",
-                        selected: false, compact: compact) {
-                setCollapsed(!compact)
-            }
+            .buttonStyle(SettingsSelectionStyle(selected: false, sidebar: true))
+            .accessibilityLabel("Keymote · " + toggleTitle)
+            .help(toggleTitle + "  ⌃⌘S")
             .accessibilityIdentifier("settings.sidebar.toggle")
             .keyboardShortcut("s", modifiers: [.command, .control])
             .contextMenu {
@@ -116,6 +127,10 @@ struct SettingsSidebar<Items: View, Footer: View>: View {
                     else { Text(title) }
                 }
             }
+            .padding(.bottom, KMTheme.panelInset - (KMTheme.navigationHeight - KMTheme.controlHeight))
+
+            items(compact)
+            Spacer(minLength: 8)
             footer(compact)
                 .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
                 .padding(.horizontal, compact ? 0 : 10)
@@ -140,6 +155,7 @@ struct SidebarItem: View {
     let symbol: String
     let selected: Bool
     let compact: Bool
+    var namespace: Namespace.ID? = nil
     let action: () -> Void
 
     var body: some View {
@@ -156,7 +172,7 @@ struct SidebarItem: View {
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .frame(height: KMTheme.navigationHeight)
         }
-        .buttonStyle(SettingsSelectionStyle(selected: selected, sidebar: true))
+        .buttonStyle(SettingsSelectionStyle(selected: selected, sidebar: true, namespace: namespace))
         .accessibilityLabel(title)
         .help(title)
     }

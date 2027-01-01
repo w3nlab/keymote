@@ -12,6 +12,13 @@ extension AppModel {
         if value.preferences.quality == "quick" { value.preferences.quality = "auto" }
         voiceOptions = value
     }
+
+    func useAssistantLanguage(_ item: LanguageModel) {
+        var value = voiceOptions
+        value.assistantSource = .local
+        value.localAssistantModel = item
+        voiceOptions = value
+    }
 }
 
 struct LanguageModelsView: View {
@@ -88,13 +95,14 @@ struct LanguageModelsView: View {
         let installed = downloads.installed.contains(item)
         let partial = store.downloaded(item)
         let selected = model.voiceOptions.usesLocalPolish && model.voiceOptions.localPolishingModel == item
+        let assistant = model.voiceOptions.usesLocalAssistant && model.voiceOptions.localAssistantModel == item
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(item.rawValue).font(KMTheme.heading).help(String(item.revision.prefix(8)))
                 if installed {
-                    SettingsBadge(title: selected ? l("已选用", "Selected") : l("已安装", "Installed"), tone: .success)
+                    SettingsBadge(title: selected ? l("整理", "Polishing") : l("已安装", "Installed"), tone: .success)
                 }
-                if installed && model.voiceOptions.usesLocalAssistant && model.voiceOptions.localAssistantModel == item {
+                if installed && assistant {
                     SettingsBadge(title: l("助手", "Assistant"), tone: .info)
                 }
                 if runtime.loaded == item { Text(runtime.device) }
@@ -112,6 +120,7 @@ struct LanguageModelsView: View {
                     if installed {
                         Button(l("测试","Test")) { test = item; testing = true }
                         if !selected { Button(l("用于整理","Use for polishing")) { model.useLanguage(item) } }
+                        if !assistant { Button(l("用于助手","Use for assistant")) { model.useAssistantLanguage(item) } }
                         Button(l("删除","Delete"), role: .destructive) { deleting = true; pending = item }.disabled(runtime.busy)
                     }
                     if partial > 0 {

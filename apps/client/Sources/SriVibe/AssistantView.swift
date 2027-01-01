@@ -50,7 +50,6 @@ struct AssistantView: View {
     @State private var lastContext: AssistantContext?
     @State private var query = ""
     private var engine: String { model.voiceOptions.preferences.browserEngine ?? "google" }
-    @ObservedObject private var downloads = LanguageDownloads.shared
     private var local: Bool { model.voiceOptions.usesLocalAssistant }
     private var enabled: Bool { !local && model.voiceOptions.preferences.search }
     @State private var results = [URL]()
@@ -63,61 +62,7 @@ struct AssistantView: View {
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private var wiki: String { l("zh.wikipedia.org", "en.wikipedia.org") }
     private var provider: CloudProvider { model.voiceOptions.resolvedAssistantProvider }
-    private var assistantConfig: CloudProviderConfiguration {
-        var config = model.cloudConfiguration(for: provider)
-        if model.voiceOptions.assistantProvider != nil, let name = model.voiceOptions.assistantCloudModel, !name.isEmpty {
-            config.textModel = name
-        }
-        return config
-    }
-
-    private var assistantSettings: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SettingsRow(title: l("助手模型", "Assistant model")) {
-                SettingsSelector(title: l("来源","Source"), selection: Binding(
-                    get: { model.voiceOptions.assistantSource ?? .cloud },
-                    set: { clearSession(); model.voiceOptions.assistantSource = $0 }
-                ), choices: [PolishSource.cloud, .local]) { $0 == .local ? l("本地","Local") : l("云端","Cloud") }
-            }
-            if local {
-                let title = l("本地助手模型", "Local assistant model")
-                SettingsRow(title: title) {
-                    SettingsSelector(title: title, selection: Binding(
-                        get: { model.voiceOptions.localAssistantModel },
-                        set: { clearSession(); model.voiceOptions.localAssistantModel = $0 }
-                    ), choices: LanguageModel.allCases.filter(downloads.installed.contains),
-                       none: l("请选择已安装的模型", "Select installed model")) { $0.rawValue }
-                }
-                Text(l("在「模型管理 → 内容处理模型」下载。助手在本机处理选文、网页正文和对话，不联网搜索。语音识别来源单独设置。",
-                       "Download under Models → Text processing. Selections, page text and conversation stay local. Web search is off. Speech recognition is configured separately.")).settingsNote()
-            } else {
-                let title = l("云端模型供应商", "Cloud provider")
-                SettingsRow(title: title) {
-                    SettingsSelector(title: title, selection: Binding(
-                        get: { model.voiceOptions.assistantProvider },
-                        set: { value in
-                            clearSession()
-                            var settings = model.voiceOptions
-                            settings.assistantProvider = value
-                            settings.assistantCloudModel = nil
-                            model.voiceOptions = settings
-                        }
-                    ), choices: CloudProvider.allCases,
-                       none: l("跟随云端文本设置", "Follow cloud text settings")) { $0.title }
-                }
-                if model.voiceOptions.assistantProvider != nil {
-                    let label = l("助手文本模型", "Assistant text model")
-                    let options = provider.modelChoices(.text, saved: model.cloudConfiguration(for: provider))
-                    SettingsRow(title: label) {
-                        SettingsSelector(title: label, selection: Binding(
-                            get: { model.voiceOptions.assistantCloudModel },
-                            set: { clearSession(); model.voiceOptions.assistantCloudModel = $0 }
-                        ), choices: options, none: l("供应商默认模型", "Provider default")) { $0 }
-                    }
-                }
-            }
-        }.disabled(busy)
-    }
+    private var assistantConfig: CloudProviderConfiguration { model.configuration.assistantCloudConfiguration }
     private func clearSession() {
         task?.cancel()
         teamTaskID = nil
@@ -200,10 +145,6 @@ struct AssistantView: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            assistantSettings
-            Toggle(
-                l("用 Fn + Space 或双击 Siri 提问和写作", "Ask or draft with Fn + Space or double Siri"),
-                isOn: $model.voiceOptions.preferences.assistant)
             Text(
                 l(
                     "启用后，无选区或选中只读文字时进入助手。选区提问使用选文，回答仅展示。普通听写仍输入原指令。",
@@ -214,7 +155,6 @@ struct AssistantView: View {
                 Text(l("试试“打开 Telegram”“音量调到 30%”。在浏览器按 Fn + 空格说“总结当前页面”，会将可读取的网页正文发给文本模型，不截屏。",
                        "Try “Open Telegram” or “Set volume to 30%”. In a browser, press Fn + Space and say “Summarize this page” to send accessible page text to your text model without screenshots.")).settingsNote()
             }
-            if !local { Toggle(l("助手联网搜索", "Assistant web search"), isOn: $model.voiceOptions.preferences.search) }
             if enabled {
                 Text(
                     l(

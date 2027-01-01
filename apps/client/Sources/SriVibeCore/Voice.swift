@@ -70,12 +70,27 @@ public struct VoiceConfiguration: Codable, Hashable, Sendable {
     public var ai = true
     public var polishingSource: PolishSource?
     public var localPolishingModel: LanguageModel?
+    public var polishingCloudModel: String?
     public var assistantSource: PolishSource?
     public var localAssistantModel: LanguageModel?
     public var assistantProvider: CloudProvider?
     public var assistantCloudModel: String?
     public var usesLocalAssistant: Bool { assistantSource == .local }
     public var resolvedAssistantProvider: CloudProvider { assistantProvider ?? textProvider }
+
+    public mutating func selectTextProvider(_ provider: CloudProvider) {
+        guard provider != textProvider else { return }
+        // Older settings followed the text provider. Preserve the current assistant
+        // when the user changes the provider for polishing and editing.
+        if assistantProvider == nil { assistantProvider = textProvider }
+        textProvider = provider
+        polishingCloudModel = nil
+    }
+
+    public mutating func selectAssistantProvider(_ provider: CloudProvider) {
+        if resolvedAssistantProvider != provider { assistantCloudModel = nil }
+        assistantProvider = provider
+    }
     public var languageModelLoadPolicy: LanguageLoadPolicy?
     public var languageModelIdleTimeout: Int?
     public var languageModelMetal: Bool?

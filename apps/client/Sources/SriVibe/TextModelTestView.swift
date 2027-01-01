@@ -28,11 +28,11 @@ struct TextModelTestView: View {
                             "Keymote 不要修改 ASR 这部分可以吗"]
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
     private var available: [LanguageModel] { LanguageModel.allCases.filter(LanguageModelStore.shared.installed) }
+    private func polishingConfig(_ provider: CloudProvider) -> CloudProviderConfiguration {
+        provider == model.voiceOptions.textProvider ? model.configuration.polishingCloudConfiguration : model.cloudConfiguration(for: provider)
+    }
     private var providers: [CloudProvider] {
-        CloudProvider.allCases.filter {
-            let c = model.cloudConfiguration(for: $0)
-            return c.isEnabled && c.encryptedAPIKey?.isEmpty == false && !c.textModel.isEmpty
-        }
+        CloudProvider.allCases.filter { polishingConfig($0).isReadyForText }
     }
     private func toggle<T: Hashable>(_ value: T, in set: Binding<Set<T>>) -> Binding<Bool> {
         Binding(get: { set.wrappedValue.contains(value) }, set: {
@@ -65,7 +65,7 @@ struct TextModelTestView: View {
                     if available.isEmpty { Text(l("尚未安装模型","No installed model")).settingsNote() }
                 }
                 ForEach(providers, id: \.self) { p in
-                    Toggle(l("云端 · ","Cloud · ") + p.title + " / " + model.cloudConfiguration(for: p).textModel,
+                    Toggle(l("云端 · ","Cloud · ") + p.title + " / " + polishingConfig(p).textModel,
                            isOn: toggle(p, in: $cloud))
                 }
             }.disabled(task != nil || confirm)
@@ -167,7 +167,7 @@ struct TextModelTestView: View {
             }
             for provider in providers where cloud.contains(provider) {
                 if Task.isCancelled { return }
-                let config = model.cloudConfiguration(for: provider)
+                let config = polishingConfig(provider)
                 current = provider.title + " / " + config.textModel
                 let start = Date()
                 do {

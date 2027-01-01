@@ -7,7 +7,7 @@ import SriVibeCore
 @Test @MainActor func capsuleMorphTracksWaveAndLabel() {
     let bar = CapsulePose.target(.recording, title: "Listening")
     let status = CapsulePose.target(.recognizing, title: "正在识别…")
-    #expect(bar.width == 128 && bar.height == 32 && bar.wave == 1)
+    #expect(bar.width == 168 && bar.height == 32 && bar.wave == 1)
     let early = bar.toward(status, progress: 0.35)
     #expect(early.iconX == 0 && early.label == 0 && early.wave > 0 && early.wave < 1)
     let late = bar.toward(status, progress: 0.85)
@@ -31,7 +31,7 @@ import SriVibeCore
     try await Task.sleep(for: .milliseconds(400))
     #expect(hud.panel.isVisible && !hud.panel.ignoresMouseEvents)
     #expect(hud.state == .recording && hud.pose?.wave == 1)
-    #expect(hud.panel.frame.size == CGSize(width: 128, height: 32))
+    #expect(hud.panel.frame.size == CGSize(width: 168, height: 32))
 }
 
 @Test func statusDecodeKeepsPrefixAndFinishesWithoutBlinking() throws {
@@ -138,7 +138,7 @@ import SriVibeCore
             let pose = start.openRecording(progress: CGFloat(step) / 100)
             let layout = RecordingLayout(width: pose.width)
             #expect(pose.width > previous.width && pose.width <= RecordingLayout.width)
-            #expect(abs(layout.gap + 2 * RecordingLayout.buttonWidth - pose.width) < 0.001)
+            #expect(abs(layout.gap + layout.modeSpace + 2 * RecordingLayout.buttonWidth - pose.width) < 0.001)
             #expect(layout.buttonOpacity > RecordingLayout(width: previous.width).buttonOpacity)
             #expect(pose.iconX == 0 && pose.wave == 1)
             previous = pose
@@ -169,18 +169,18 @@ import SriVibeCore
     let initial = RecordingLayout(width: RecordingLayout.initialWidth)
     let middle = RecordingLayout(width: (RecordingLayout.initialWidth + RecordingLayout.width) / 2)
     let final = RecordingLayout(width: RecordingLayout.width)
-    for index in 0..<10 {
+    for index in 0..<RecordingLayout.barCount {
         #expect(initial.formation(at: index) == 0)
-        #expect(middle.formation(at: index) == middle.formation(at: 9 - index))
+        #expect(middle.formation(at: index) == middle.formation(at: RecordingLayout.barCount - 1 - index))
         #expect(final.formation(at: index) == 1)
         for live: CGFloat in [2, 8, 22] {
             #expect(final.height(at: index, live: live) == live)
         }
     }
-    #expect(middle.formation(at: 4) == 1)
-    #expect(middle.formation(at: 2) > 0 && middle.formation(at: 2) < 1)
+    #expect(middle.formation(at: RecordingLayout.barCount / 2) == 1)
+    #expect(middle.formation(at: 5) > 0 && middle.formation(at: 5) < 1)
     #expect(middle.formation(at: 0) == 0)
-    #expect(middle.height(at: 2, live: 2) > 2)
+    #expect(middle.height(at: 5, live: 2) > 2)
 }
 
 @Test @MainActor func cancellationImmediatelyDismissesEveryCapsule() {

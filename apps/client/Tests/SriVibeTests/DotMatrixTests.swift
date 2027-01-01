@@ -36,7 +36,7 @@ import SwiftUI
     hud.show(.preparing, "…")
     #expect(hud.indicator == .connecting)
     hud.show(.recording, "…")
-    #expect(hud.levels.count == 10)
+    #expect(hud.levels.count == 24)
     hud.show(.recognizing, "…")
     #expect(hud.indicator == .loading)
     hud.show(.processing, "…", searching: true)

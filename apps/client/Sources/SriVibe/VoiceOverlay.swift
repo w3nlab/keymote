@@ -64,23 +64,27 @@ struct VoiceOverlayPositioner {
 }
 
 struct RecordingLayout {
-    static let waveformWidth: CGFloat = 64
-    static let barWidth = waveformWidth / 24
+    static let waveformWidth: CGFloat = 80
+    static let barCount = 24
+    static let barCenter = CGFloat(barCount - 1) / 2
+    static let barWidth: CGFloat = 1
+    static let barPitch: CGFloat = 3
     static let buttonWidth: CGFloat = 32
-    static let width = waveformWidth + 2 * buttonWidth
+    static let modeWidth: CGFloat = 24
+    static let width = waveformWidth + modeWidth + 2 * buttonWidth
     // Leave two central bars visible between the buttons at the start.
-    static let initialGap = 4 * barWidth
+    static let initialGap = 2 * barPitch
     static let initialWidth = initialGap + 2 * buttonWidth
 
+    let modeSpace: CGFloat
     let gap: CGFloat
     let progress: CGFloat
     let buttonOpacity: Double
 
-    // Ten bars form five pairs. Each pair lifts out of the light as the
-    // expanding gap reaches it. At rest the original waveform is unchanged.
+    // Reveal mirrored pairs from the center as the capsule opens.
     func formation(at index: Int) -> CGFloat {
-        let pair = abs(CGFloat(index) - 4.5) - 0.5
-        let fraction = min(1, max(0, (progress - pair * 0.17) / 0.32))
+        let pair = (abs(CGFloat(index) - Self.barCenter) - 0.5) / (Self.barCenter - 0.5)
+        let fraction = min(1, max(0, (progress - pair * 0.68) / 0.32))
         return fraction * fraction * (3 - 2 * fraction)
     }
 
@@ -91,8 +95,9 @@ struct RecordingLayout {
     }
 
     init(width: CGFloat) {
-        gap = min(Self.waveformWidth, max(Self.initialGap, width - 2 * Self.buttonWidth))
         progress = min(1, max(0, (width - Self.initialWidth) / (Self.width - Self.initialWidth)))
+        modeSpace = Self.modeWidth * progress
+        gap = Self.initialGap + (Self.waveformWidth - Self.initialGap) * progress
         // Hide the controls until both circles fit inside the forming capsule.
         let reveal = min(1, max(0, (width - 2 * Self.buttonWidth) / Self.initialGap))
         buttonOpacity = Double(reveal) * (0.45 + 0.55 * Double(progress))
@@ -109,10 +114,21 @@ final class VoiceOverlayController: ObservableObject {
     @Published var title = ""
     @Published var result = ""
     @Published private(set) var failureDetail: String?
-    var showsResultCard: Bool { state == .preview || (state == .failed && failureDetail == nil) }
-    var actionWidth: CGFloat { failureDetail == nil ? 0 : (retry == nil ? 32 : 64) }
+    static let assistantErrorMaxWidth: CGFloat = 380
+    var showsAssistantError: Bool {
+        state == .failed && asking && result.isEmpty && failureDetail == nil &&
+            suggestedApp == nil && chooseAction == nil && answer == nil && insertRaw == nil && insertDraft == nil
+    }
+    var showsResultCard: Bool {
+        state == .preview || (state == .failed && failureDetail == nil && !showsAssistantError)
+    }
+    var actionWidth: CGFloat {
+        guard failureDetail != nil || showsAssistantError else { return 0 }
+        return retry == nil ? 32 : 64
+    }
     var capsuleTarget: CapsulePose {
-        var target = CapsulePose.target(state, title: title)
+        let width = showsAssistantError ? Self.assistantErrorMaxWidth - actionWidth : 320
+        var target = CapsulePose.target(state, title: title, maxWidth: width)
         target.width += actionWidth
         target.iconX -= actionWidth / 2
         return target
@@ -120,13 +136,20 @@ final class VoiceOverlayController: ObservableObject {
     @Published private(set) var pose: CapsulePose?
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
-    @Published var levels = Array(repeating: 0.0, count: 10)
+    @Published var waveform: CapsuleWaveform = .bars
+    private(set) var waveformPhase = 0.0
+    @Published var levels = Array(repeating: 0.0, count: RecordingLayout.barCount)
     @Published private(set) var searching = false
 
     var isTextResult: Bool { state == .preview && answer == nil && chooseAction == nil && !result.isEmpty }
 
+    fileprivate static let answerWidth: CGFloat = 490
+    fileprivate var showsAssistantAnswer: Bool { state == .preview && answer != nil }
     var isWebResult: Bool { state == .preview && answer?.sources.isEmpty == false }
-    var showsResultTitle: Bool { !isTextResult && !(state == .preview && answer != nil) }
+    var showsResultTitle: Bool { showsResultCard && !isTextResult && !showsAssistantAnswer }
+    var closeHint: String {
+        (settings.keyboard ? " · Esc" : "") + (settings.remote ? (chinese ? " · 返回键" : " · Back") : "")
+    }
 
     var indicator: DotMatrixState {
         switch state {
@@ -145,6 +168,14 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     @Published var mode = VoiceMode.dictate
+    var recordingIndicator: (symbol: String, color: Color, label: String) {
+        switch mode {
+        case .dictate: ("mic.fill", .blue, chinese ? "转录" : "Dictation")
+        case .translate: ("translate", .green, chinese ? "翻译" : "Translation")
+        case .edit: ("sparkles", .purple, asking ? (chinese ? "助手" : "Assistant")
+                                                : (chinese ? "修改选区" : "Edit selection"))
+        }
+    }
     @Published var settings = VoiceConfiguration()
     var chinese = false
     var send: ((VoiceIntent) -> Void)?
@@ -167,6 +198,7 @@ final class VoiceOverlayController: ObservableObject {
     private var size = CGSize.zero
     private var nextMove = Date()
     var volume: (() -> Double)?
+    private lazy var hosting = OverlayHostingView(rootView: VoiceOverlayView(hud: self))
     private(set) lazy var panel: NSPanel = {
         let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .floating
@@ -177,7 +209,6 @@ final class VoiceOverlayController: ObservableObject {
         p.isOpaque = false
         p.hasShadow = true
         p.isReleasedWhenClosed = false
-        let hosting = OverlayHostingView(rootView: VoiceOverlayView(hud: self))
         hosting.sizingOptions = []
         p.contentView = hosting
         return p
@@ -250,6 +281,12 @@ final class VoiceOverlayController: ObservableObject {
     }
 
     private func position() {
+        // The intrinsic size includes the toolbar, Markdown and sources. It can
+        // change while the card is open, for example when hourly data expands.
+        if showsAssistantAnswer {
+            let height = ceil(hosting.intrinsicContentSize.height)
+            size = CGSize(width: Self.answerWidth, height: min(isWebResult ? 350 : 292, max(100, height)))
+        }
         guard let s = NSScreen.screens.first(where: { displayID($0) == screenNumber }) ?? mouseScreen else { return }
         var dockTop: CGFloat?
         // An auto-hidden Dock may be visible without changing visibleFrame.
@@ -281,6 +318,7 @@ final class VoiceOverlayController: ObservableObject {
         }
         if !panel.hasShadow { panel.hasShadow = true }
         let previousTitle = title
+        let previousWidth = size.width
         let visibleTitle = (state == .recording || showsResultCard || tick == nil) ? "" : (pose?.decode?.visible ?? title)
         let entering = tick == nil
         let changed = phase != state || searching != self.searching
@@ -289,15 +327,23 @@ final class VoiceOverlayController: ObservableObject {
         self.failureDetail = phase == .failed ? failureDetail : nil
         if phase == .recording && state != .recording {
             start = Date(); seconds = 0
-            levels = Array(repeating: 0, count: 10)
+            waveformPhase = 0
+            levels = Array(repeating: 0, count: RecordingLayout.barCount)
         }
         state = phase
         preparationLabel = phase == .preparing ? (.now + .milliseconds(500), message) : nil
-        title = phase == .preparing ? "" : message
         result = text
-        if showsResultCard {
-            size = answer == nil ? CGSize(width: 380, height: text.isEmpty ? 108 : (isTextResult ? 176 : 202)) :
-                CGSize(width: 490, height: isWebResult ? 350 : 292)
+        title = showsAssistantError ? message.split(whereSeparator: \.isNewline).joined(separator: " ")
+            : (phase == .preparing ? "" : message)
+        hosting.sizingOptions = showsAssistantAnswer ? [.intrinsicContentSize] : []
+        if showsAssistantAnswer {
+            // Resolve the new answer before reading its height, even on consecutive turns.
+            hosting.needsLayout = true
+            hosting.layoutSubtreeIfNeeded()
+        } else if showsResultCard {
+            size = CGSize(width: 380, height: text.isEmpty ? 108 : (isTextResult ? 176 : 202))
+        } else if showsAssistantError {
+            size = CGSize(width: capsuleTarget.width, height: 32)
         } else if let detail = self.failureDetail {
             let font = NSFont.systemFont(ofSize: 12, weight: .medium)
             let width = ceil((detail as NSString).size(withAttributes: [.font: font]).width)
@@ -315,12 +361,13 @@ final class VoiceOverlayController: ObservableObject {
             let width = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
             size = CGSize(width: max(152, min(320, ceil(width) + 56)), height: 32)
         }
-        panel.ignoresMouseEvents = !showsResultCard && phase != .recording && self.failureDetail == nil
+        panel.ignoresMouseEvents = !showsResultCard && phase != .recording && actionWidth == 0
         if showsResultCard {
             motion?.cancel()
             motion = nil
             pose = nil
-        } else if entering || changed || (phase != .recording && title != previousTitle) {
+        } else if entering || changed || (phase != .recording && title != previousTitle)
+                    || (showsAssistantError && size.width != previousWidth) {
             transition(to: phase, previousTitle: visibleTitle)
         }
         position()
@@ -337,10 +384,7 @@ final class VoiceOverlayController: ObservableObject {
 
     // Boost soft speech visually while retaining headroom for louder syllables.
     func waveformHeight(at index: Int) -> CGFloat {
-        let level = min(1, max(0, levels[index]))
-        let amplitude = level * (1.35 - 0.35 * level)
-        let weight = 1 - abs(Double(index) - 4.5) / 6
-        return 2 + 20 * weight * amplitude
+        RecordingWaveform.height(levels: levels, at: index)
     }
 
     private func refresh() {
@@ -356,6 +400,7 @@ final class VoiceOverlayController: ObservableObject {
         let elapsed = Int(Date().timeIntervalSince(start))
         if seconds != elapsed { seconds = elapsed }
         let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
+        waveformPhase = (waveformPhase + 0.42).truncatingRemainder(dividingBy: 2 * .pi)
         levels = Array(levels.dropFirst()) + [value]
     }
 
@@ -465,6 +510,7 @@ private struct RecordingBar: View {
 
     var body: some View {
         let layout = RecordingLayout(width: hud.pose?.width ?? RecordingLayout.width)
+        let indicator = hud.recordingIndicator
         VStack(spacing: 6) {
             if hud.state == .recording && hud.mode == .translate {
                 HStack(spacing: 5) {
@@ -498,21 +544,22 @@ private struct RecordingBar: View {
             HStack(spacing: 0) {
                 action(.cancel, symbol: "xmark", label: hud.chinese ? "取消录音" : "Cancel recording")
                     .opacity(layout.buttonOpacity)
+                Image(systemName: indicator.symbol)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(indicator.color)
+                    .fixedSize()
+                    .frame(width: layout.modeSpace, height: 24)
+                    .clipped()
+                    .opacity(Double(layout.progress))
+                    .accessibilityLabel(indicator.label)
+                    .help(indicator.label)
                 Group {
                     if layout.progress == 1 && hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     } else {
-                        HStack(spacing: 0) {
-                            ForEach(hud.levels.indices, id: \.self) { i in
-                                let amount = layout.formation(at: i)
-                                Capsule()
-                                    .frame(width: RecordingLayout.barWidth * (2 - amount),
-                                           height: layout.height(at: i, live: hud.waveformHeight(at: i)))
-                                    .opacity(Double(min(1, amount * 2)))
-                                    .frame(width: RecordingLayout.barWidth * 2)
-                            }
-                        }
+                        RecordingWaveform(preset: hud.waveform, levels: hud.levels,
+                                          phase: hud.waveformPhase, layout: layout)
                     }
                 }
                 .frame(width: RecordingLayout.waveformWidth, height: 24)
@@ -571,23 +618,29 @@ struct VoiceOverlayView: View {
                     if let pose = hud.pose, let shutdown = pose.shutdown {
                         ShutdownLight(frame: shutdown, width: pose.width).frame(height: 32)
                     }
-                    if let detail = hud.failureDetail {
+                    if hud.actionWidth > 0 {
                         VStack(spacing: 6) {
-                            Text(verbatim: detail)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white)
-                                .lineLimit(1).truncationMode(.middle)
-                                .padding(.horizontal, 10).frame(height: 28)
-                                .background(KMTheme.card, in: KMTheme.fieldShape)
-                                .help(detail)
+                            if let detail = hud.failureDetail {
+                                Text(verbatim: detail)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1).truncationMode(.middle)
+                                    .padding(.horizontal, 10).frame(height: 28)
+                                    .background(KMTheme.card, in: KMTheme.fieldShape)
+                                    .help(detail)
+                            }
                             HStack(spacing: 0) {
+                                if hud.showsAssistantError {
+                                    Color.clear.frame(height: 32).contentShape(Rectangle()).help(hud.title)
+                                }
                                 if let insert = hud.insertRaw {
                                     failureButton("text.insert", hud.chinese ? "插入原文" : "Insert raw", action: insert)
                                 }
                                 if let retry = hud.retry {
                                     failureButton("arrow.clockwise", hud.chinese ? "重试" : "Retry", action: retry)
                                 }
-                                failureButton("xmark", hud.chinese ? "取消" : "Cancel") { hud.send?(.cancel) }
+                                let close = hud.showsAssistantError ? (hud.chinese ? "关闭" : "Close") : (hud.chinese ? "取消" : "Cancel")
+                                failureButton("xmark", close, hint: hud.showsAssistantError ? hud.closeHint : "") { hud.send?(.cancel) }
                             }
                             .frame(width: hud.capsuleTarget.width, alignment: .trailing)
                             .opacity(Double(hud.pose?.sweep ?? 1))
@@ -602,7 +655,7 @@ struct VoiceOverlayView: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func failureButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func failureButton(_ symbol: String, _ label: String, hint: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .semibold))
@@ -614,7 +667,7 @@ struct VoiceOverlayView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
-        .help(label)
+        .help(label + hint)
     }
 
     private var resultCard: some View {
@@ -650,6 +703,7 @@ struct VoiceOverlayView: View {
         .padding(.horizontal, 12)
         .padding(.top, 12)
         .padding(.bottom, 5)
+        .frame(width: hud.showsAssistantAnswer ? VoiceOverlayController.answerWidth : nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(KMTheme.canvas, in: KMTheme.cardShape)
         .overlay(KMTheme.cardShape.strokeBorder(KMTheme.line).allowsHitTesting(false))
@@ -736,8 +790,7 @@ struct ResultToolbar: View {
             if let insert = hud.insertDraft {
                 icon("text.insert", l("插入", "Insert"), action: insert)
             }
-            icon("xmark", l("关闭", "Close"), hint: (hud.settings.keyboard ? " · Esc" : "")
-                 + (hud.settings.remote ? l(" · 返回键", " · Back") : "")) { hud.send?(.cancel) }
+            icon("xmark", l("关闭", "Close"), hint: hud.closeHint) { hud.send?(.cancel) }
         }
         .font(.system(size: 14, weight: .medium))
         .buttonStyle(.plain)

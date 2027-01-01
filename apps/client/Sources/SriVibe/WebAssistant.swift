@@ -1,4 +1,5 @@
 import Foundation
+import KeymoteASR
 import SriVibeCore
 
 enum AssistantProblem: LocalizedError {
@@ -20,13 +21,84 @@ enum AssistantProblem: LocalizedError {
 enum AssistantIntent: Equatable, Sendable {
     case browse(URL)
     case repositories(String)
-    case web, answer, invalid, blocked
+    case timeZone(verifyOnline: Bool)
+    case web, answer, localTime, invalid, blocked
+
+    var isClockQuery: Bool {
+        switch self {
+        case .localTime, .timeZone: true
+        default: false
+        }
+    }
+    var requiresSearch: Bool { self != .answer && self != .localTime && self != .timeZone(verifyOnline: false) }
+
+    func clockFollowUp(_ text: String) -> Self? {
+        let q = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "。？！.?!"))).lowercased()
+        if q.wholeMatch(of: /(?:那?时区呢|什么时区|哪个时区|时区|(?:and )?(?:what )?time ?zone)/) != nil {
+            return .timeZone(verifyOnline: false)
+        }
+        if case .timeZone = self,
+           q.wholeMatch(of: /(?:(?:请|帮我)?(?:联网|上网|网上)(?:核实|查|核对|确认|验证)(?:一下|下)?|(?:verify|check)(?: it| that)? online)/) != nil {
+            return .timeZone(verifyOnline: true)
+        }
+        return nil
+    }
+
+    // Only a complete clock question can bypass search. A city, event, or quoted
+    // question needs the normal assistant route even when it contains "现在".
+    private static func clockIntent(_ command: String) -> Self? {
+        let question = command.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "？?.")))
+            .lowercased()
+        if question.contains("time") {
+            if let match = question.wholeMatch(of: #/
+                (?:(?:can|could)\s+you\s+)? (?:tell\s+me\s+)?
+                (?:(search\s+(?:the\s+)?web\s+for|check\s+online|verify\s+online|look\s+up)\s+|(?:check|verify)\s+)?
+                (?: (?:what|which)\s+time\s*zone\s+(?:am\s+i|are\s+we|is\s+my\s+mac)\s+in
+                  | (?:what(?:['’]s|\s+is)\s+)? (?:my|our|the|my\s+mac['’]s)\s+ (?:current\s+|local\s+|system\s+)?time\s*zone
+                  | (?:current|local|system)\s+time\s*zone )
+                (?:\s+(?:right\s+)?now)? (\s+online)?
+                /#) {
+                return .timeZone(verifyOnline: match.1 != nil || match.2 != nil)
+            }
+            return question.wholeMatch(of: #/
+                (?:(?:can|could)\s+you\s+)? (?:tell\s+me\s+)?
+                (?: what\s+time\s+(?:is\s+it|it\s+is)
+                  | (?:what(?:['’]s|\s+is)\s+)?the\s+(?:(?:current|local)\s+)?time
+                  | (?:current|local)\s+time )
+                (?:\s+(?:right\s+)?now)?
+                /#) != nil ? .localTime : nil
+        }
+        guard question.contains("点") || question.contains("點") || question.contains("时") || question.contains("時")
+        else { return nil }
+        let compact = question.filter { !$0.isWhitespace && $0 != "，" && $0 != "," }
+        let simplified = compact.contains("點") || compact.contains("時") ? ChineseTranscript.simplified(compact) : compact
+        if let match = simplified.wholeMatch(of: #/
+            (?:请?问(?:一下)?|我想知道|告诉我)?
+            ((?:不要|不用|无需|不)(?:联网|上网|搜索))?
+            (联网|上网|在网上|网上|搜索|搜一下)?
+            (?:查询|查一查|查查|查|搜索|搜|核实|核对|确认|验证|看看|看)? (?:一下|下)?
+            (?:我(?:的(?:电脑|mac))?|我们|这里|这台电脑|电脑|本机|系统|mac|现在|当前|目前|本地)
+            (?:现在|目前|当前)? (?:系统|所在|使用|用)? 的?
+            (?: (?:是|在|处于|处在|属于)? (?:什么|哪一?个|啥) 时区
+              | 时区 (?:是(?:什么|哪一?个|多少))? )
+            (?:啊|呀|呢|吗)?
+            /#) {
+            return .timeZone(verifyOnline: match.1 == nil && match.2 != nil)
+        }
+        return simplified.wholeMatch(of: #/
+            (?:请?问(?:一下)?|我想知道|告诉我|查一下|查下|查查|看一下|看看|报一下)?
+            (?: (?:现在|当前|此刻|本地|这会儿)? 是?几点 (?:钟|几分)? 了?
+              | (?:现在|当前|本地) (?:的?时间(?:是(?:多少|几点))?|是?什么时间) )
+            (?:啊|呀|呢|吗)?
+            /#) != nil ? .localTime : nil
+    }
 
     static func parse(_ speech: String, engine: String = "google") -> Self {
         let text = speech.trimmingCharacters(
             in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "。！!，,、")))
         let command = text.replacingOccurrences(
             of: #"(?i)^(?:(?:请|帮我|麻烦|给我|可以帮我|能不能帮我|please\s+)\s*)+"#, with: "", options: .regularExpression)
+        if let clock = clockIntent(command) { return clock }
         let site = #"(google|谷歌|bing|必应|you\s*tube|油管|git\s*hub|github\.com)"#
         func match(_ pattern: String) -> [String]? {
             guard let re = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
@@ -139,15 +211,14 @@ struct WebAssistant: Sendable {
         var request = request
         let plan = plan ?? AssistantTurnPlan(request.transcript, material: request.selectedText, parsed: intent)
         let intent = plan.intent
-        if let local = processor as? LocalAssistantProcessor {
-            // Return before any gateway, including automatic web search and repository lookup.
-            guard intent == .answer else { throw AssistantProblem.disabled }
-            request.previousAnswer = try plan.history(selected: request.selectedText)
-            return AssistantAnswer(text: try await local.process(request), sources: plan.sources)
-        }
-        if intent != .answer && !enabled { throw AssistantProblem.disabled }
+        let local = processor as? LocalAssistantProcessor
+        let canSearch = enabled && local == nil
+        if intent.requiresSearch && !intent.isClockQuery && !canSearch { throw AssistantProblem.disabled }
         let query = request.transcript
         switch intent {
+        case .localTime, .timeZone(verifyOnline: false): return plan.clockAnswer
+        case .timeZone(verifyOnline: true):
+            return try await verifyTimeZone(plan, enabled: canSearch, openAI: openAI, engine: engine)
         case .invalid: throw AssistantProblem.missingQuery
         case .blocked: throw AssistantProblem.privateQuery
         case .browse: throw AssistantProblem.openFailed  // Only a local, explicit gesture can open a URL.
@@ -157,6 +228,10 @@ struct WebAssistant: Sendable {
         case .web, .answer: break
         }
         request.previousAnswer = try plan.history(selected: request.selectedText)
+        if let local {
+            // A local model never goes through automatic web search.
+            return AssistantAnswer(text: try await local.process(request), sources: plan.sources)
+        }
         let explicit = intent == .web
         let privateData = plan.context.restricted || [query, request.selectedText ?? "", request.previousAnswer ?? ""].contains {
             $0.count > 6000 || VoiceLearning.sensitive($0)
@@ -180,6 +255,53 @@ struct WebAssistant: Sendable {
         let text = try await processor.process(request)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CloudModelError.invalidResponse }
         return AssistantAnswer(text: text, sources: plan.sources)
+    }
+
+    // Verify the public zone's offset, never the user's physical location. Keep
+    // unrelated selections, conversation history and other device data out.
+    private func verifyTimeZone(_ plan: AssistantTurnPlan, enabled: Bool,
+                                openAI: CloudProviderConfiguration?, engine: String) async throws -> AssistantAnswer {
+        let local = plan.clockAnswer.text
+        let zh = plan.clockChinese
+        let zone = plan.timeZoneIdentifier
+        let query = zh ? "\(zone) 当前的 UTC 偏移是多少？" : "What is the current UTC offset for \(zone)?"
+        do {
+            guard enabled else { throw AssistantProblem.disabled }
+            guard let openAI else { throw AssistantProblem.missingProvider }
+            let format = zh ? "请只给出 UTC±HH:MM 和来源引用。" : "Return only UTC±HH:MM and citations."
+            let input = try JSONEncoder().encode(["question": query + " " + format])
+            let result = try await gateway.webAnswer(String(decoding: input, as: UTF8.self),
+                configuration: openAI, required: true, timeZone: zone)
+            try Task.checkCancellation()
+            let offset = Self.reportedOffset(result.text)
+            let note: String
+            if offset == plan.utcOffset {
+                note = zh ? "联网资料与本机偏移一致。" : "The online offset matches the system setting."
+            } else if let offset {
+                note = zh ? "联网资料显示 \(offset)，与本机设置不同。" : "Online sources report \(offset), which differs from the system setting."
+            } else {
+                note = zh ? "联网资料未能确认当前偏移。" : "Online sources did not confirm the current offset."
+            }
+            return AssistantAnswer(text: local + "\n\n" + note, sources: result.sources, date: result.date,
+                                   browser: AssistantIntent.browserURL(query, engine: engine))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            let reason = L10n.error(error, zh ? .chinese : .english)
+            let note = zh ? "未能联网核实（\(reason)）。" : "Online verification unavailable (\(reason))."
+            return AssistantAnswer(text: local + "\n\n" + note)
+        }
+    }
+
+    // Only accept an unambiguous, leading UTC offset. A reference to an offset
+    // in a disclaimer or a seasonal comparison does not verify it.
+    static func reportedOffset(_ text: String) -> String? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "*_")))
+            .replacingOccurrences(of: "−", with: "-")
+        guard let result = value.prefixMatch(of: /UTC[+\-](?:(?:0\d|1[0-3]):[0-5]\d|14:00)(?!\d)/),
+              value.matches(of: /UTC[+\-]\d/).count == 1 else { return nil }
+        return String(result.output)
     }
 }
 

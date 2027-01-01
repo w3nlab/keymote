@@ -72,7 +72,12 @@ final class VoiceSessionController {
     private var processingStart = Date()
     private var sample = VoiceSample()
     var onSample: ((VoiceSample) -> Void)?
-    var onVerified: ((VoiceTarget,String) -> Void)?
+    var onUsage: ((UsageEvent) -> Void)?
+    private var retried = false
+    private var polishChanged: Bool?
+    private var dictionaryChanged = false
+    private var usageModel = ""
+    var onVerified: ((VoiceTarget,String,UUID) -> Void)?
     var stopObservation: (() -> Void)?
     var bindings: [String:VoiceMode] {
         get { keyboard.bindings }
@@ -222,8 +227,9 @@ final class VoiceSessionController {
             let provider = configuration.cloudTranscriptionProvider ?? .openAI
             let asrReady = configuration.recognitionReady
             let canAct = mode == .edit && settings.preferences.assistant
-            let configuredText = configuration.cloudProviders?[settings.textProvider]
-            let textReady = configuredText?.isEnabled == true && configuredText?.encryptedAPIKey?.isEmpty == false && configuredText?.textModel.isEmpty == false
+            let configuredText = mode == .dictate ? configuration.polishingCloudConfiguration
+                : configuration.cloudProviders?[settings.textProvider] ?? .init()
+            let textReady = configuredText.isReadyForText
             let localPolish = mode == .dictate && settings.usesLocalPolish
             let rawLocal = !localPolish && configuration.recognition.local && !textReady && mode == .dictate
             let needsText = !localPolish && !rawLocal && ((settings.ai && settings.preferences.quality != "quick") || mode != .dictate) && (textReady || !canAct)
@@ -244,6 +250,7 @@ final class VoiceSessionController {
             }
             let current = VoiceSession(mode: mode, settings: config.smartVoice ?? settings)
             started = Date(); processingStart = started; sample = VoiceSample()
+            retried = false; polishChanged = nil; dictionaryChanged = false
             original = nil; audioData = nil; enhancedProcessor = nil; models = ""
             let bundle = (input as? VoiceTarget)?.bundle.lowercased()
             sample.category = bundle == "com.superlogical.rex" ? "rex" : bundle == "io.appmakes.otty" ? "otty" : "field"
@@ -253,6 +260,8 @@ final class VoiceSessionController {
             capturedTeamID = teamContextID()
             keyboard.active = true
             keyboard.translating = mode == .translate
+            let profile = configuration.profile(forBundleIdentifier: (input as? VoiceTarget)?.bundle)
+            hud.waveform = configuration.waveform(for: profile)
             hud.mode = mode
             fromRemote = remote
             finishPending = false
@@ -272,7 +281,7 @@ final class VoiceSessionController {
                     ? message("请检查本地模型和推理引擎","Check the local model and engine")
                     : message("请在云端模型供应商中配置识别服务","Configure transcription in Cloud providers")); return
             }
-            let asr = configuration.cloudProviders?[provider]?.transcriptionModel ?? ""
+            let asr = configuration.speechCloudConfiguration.transcriptionModel
             if configuration.recognition.local {
                 models = "Local/" + configuration.recognition.model.title
                 trace("ASR " + models)
@@ -280,15 +289,18 @@ final class VoiceSessionController {
                 models = provider.rawValue + "/" + asr
                 trace("ASR " + VoicePolicy.safeModel(asr,provider:provider,kind:.transcription))
             }
+            usageModel = configuration.recognition.local ? models :
+                provider.rawValue + "/" + VoicePolicy.safeModel(asr, provider: provider, kind: .transcription)
             if localPolish {
                 textModel = settings.localPolishingModel?.rawValue ?? "—"
                 models += " · Local/" + textModel
                 processor = LocalTextProcessor(settings: current.settings)
                 LanguageRuntime.shared.warm(current.settings)
-            } else if needsText {
-                guard textReady, let cloud = configuredText else {
+            } else if needsText && !(canAct && input.selected.isEmpty) {
+                guard textReady else {
                     fail(message("请在云端模型供应商中配置文本服务","Configure a text model in Cloud providers")); return
                 }
+                let cloud = configuredText
                 let prefix = models + " · " + settings.textProvider.rawValue + "/"
                 textModel = cloud.textModel
                 models = prefix + textModel
@@ -448,6 +460,7 @@ final class VoiceSessionController {
         let token = attempt
         hud.retry = { [weak self] in
             guard let self, attempt == token, session?.state == .failed else { return }
+            retried = true
             finish()
         }
         expireRecording = Task { [weak self] in
@@ -467,13 +480,15 @@ final class VoiceSessionController {
         began = Date()
     }
     private func runCommand(_ command: AssistantCommand, text: String, current: VoiceSession, target: any VoiceDestination) {
+        hud.asking = true
         let token = nextAttempt()
         let reading = command == .summarizePage
         update(.processing, reading ? message("正在读取网页…","Reading page…") : message("正在执行…","Working…"))
         task = Task { [self] in
             guard !Task.isCancelled, attempt == token else { return }
             if reading {
-                guard processor != nil || current.settings.usesLocalAssistant || current.settings.assistantProvider != nil else { fail(message("请配置文本模型","Configure a text model")); return }
+                guard current.settings.usesLocalAssistant || assistantConfig?.assistantCloudConfiguration.isReadyForText == true
+                else { fail(message("请配置助手模型","Configure an assistant model")); return }
                 guard conversation == nil else {
                     fail(message("请先关闭助手，再对新页面提问","Close the assistant before reading a new page"))
                     return
@@ -577,6 +592,7 @@ final class VoiceSessionController {
         }
         let asking = canAsk && (choice ?? (conversation != nil || (!explicitEdit &&
             (parsed != .answer || VoicePolicy.assistant(text,editableSelection:replacing)))))
+        hud.asking = asking
         let plan = asking ? AssistantTurnPlan(text, prior: conversation, material: selected, parsed: parsed, pageSession: page != nil) : nil
         let intent = plan?.intent ?? parsed
         if asking, case .browse(let url) = intent {
@@ -605,7 +621,12 @@ final class VoiceSessionController {
                 }
             }
         }
-        if current.mode == .dictate && current.settings.usesLocalPolish { trace("AI local") }
+        if let plan {
+            let provider = current.settings.resolvedAssistantProvider
+            if plan.intent.isClockQuery { trace("Assistant clock") }
+            else if current.settings.usesLocalAssistant { trace("Assistant local") }
+            else { trace("Assistant " + VoicePolicy.safeModel(assistantConfig?.assistantCloudConfiguration.textModel ?? "", provider: provider, kind: .text)) }
+        } else if current.mode == .dictate && current.settings.usesLocalPolish { trace("AI local") }
         else { trace("AI " + VoicePolicy.safeModel(textModel,provider:current.settings.textProvider,kind:.text)) }
         let title = switch current.mode {
         case .dictate:
@@ -614,7 +635,7 @@ final class VoiceSessionController {
         case .edit: asking ? message("助手处理中…","Thinking…") : message("正在修改…","Editing…")
         case .translate: message("正在翻译…","Translating…")
         }
-        let searching = asking && !current.settings.usesLocalAssistant && intent != .answer
+        let searching = asking && prefs.search && !current.settings.usesLocalAssistant && intent.requiresSearch
         update(.processing, searching ? message("正在联网查询…","Searching…") : title, searching: searching)
         let processor = self.processor
         let token = nextAttempt()
@@ -628,14 +649,10 @@ final class VoiceSessionController {
                     if settings.usesLocalAssistant {
                         assistant = LocalAssistantProcessor(settings: settings)
                         cloud = nil
-                    } else if settings.assistantProvider != nil {
-                        var selected = assistantConfig?.cloudProviders?[provider]
-                        if let name = settings.assistantCloudModel, !name.isEmpty { selected?.textModel = name }
-                        assistant = selected.map { makeProcessor(provider, $0) }
-                        if provider == .openAI { cloud = selected }
                     } else {
-                        assistant = processor
-                        if provider == .openAI && !textModel.isEmpty { cloud?.textModel = textModel }
+                        let selected = assistantConfig?.assistantCloudConfiguration ?? .init()
+                        assistant = intent.isClockQuery ? nil : makeProcessor(provider, selected)
+                        if provider == .openAI { cloud = selected }
                     }
                     var answer = try await assistantService.respond(request, intent: intent,
                         enabled: prefs.search && !settings.usesLocalAssistant, openAI: cloud, processor: assistant,
@@ -664,7 +681,12 @@ final class VoiceSessionController {
                 if changedLanguage { trace("AI languageFallback") }
                 var output = VoiceFormattingResult.resolve(changedLanguage ? text : generated, for: request)
                 elapsed("AI")
-                if current.mode == .dictate { output = VoiceLearning.apply(output,settings:current.settings) }
+                if current.mode == .dictate {
+                    polishChanged = output != text
+                    let before = output
+                    output = VoiceLearning.apply(output,settings:current.settings)
+                    dictionaryChanged = before != output
+                }
                 let fragment: String?
                 if VoicePolicy.echoes(output,transcript:text,context:request.context) {
                     fragment = nil
@@ -687,7 +709,7 @@ final class VoiceSessionController {
             } catch {
                 guard session?.id == current.id, attempt == token else { return }
                 if asking {
-                    let reason = failure(error,stage:"Assistant",label:message("助手","Assistant"))
+                    let reason = failure(error, stage: "Assistant")
                     if !(error is AssistantProblem) { setRetry(text,choice:choice) }
                     update(.failed,reason)
                     return
@@ -760,11 +782,18 @@ final class VoiceSessionController {
     }
 
     private func setRetry(_ text: String,choice:Bool?) {
-        hud.retry = { [weak self] in self?.began = Date(); self?.process(text,choice:choice) }
+        hud.retry = { [weak self] in self?.retried = true; self?.began = Date(); self?.process(text,choice:choice) }
     }
 
     private func remember(_ text: String, for current: VoiceSession, outcome: String) {
         report(outcome,failed:outcome == "attempted" || outcome == "unsafe")
+        if current.settings.preferences.statistics {
+            let field = target as? VoiceTarget
+            let app = current.settings.saveHistory != false && field?.secure == false ? field?.bundle : nil
+            onUsage?(UsageEvent(id: current.id, mode: current.mode, characters: text.count,
+                outcome: outcome, sample: sample, app: app, model: usageModel, retried: retried,
+                polishChanged: polishChanged, dictionaryChanged: dictionaryChanged))
+        }
         if savedPendingID == current.id, let updateDelivery {
             updateDelivery(current.id, outcome)
             savedPendingID = nil
@@ -844,7 +873,7 @@ final class VoiceSessionController {
             remember(text, for: current, outcome:String(describing:outcome))
             if case .verified = outcome, target.isForeground, current.mode == .dictate,
                let field = target as? VoiceTarget, current.settings.preferences.allowsCorrection(in: field.bundle) {
-                onVerified?(field,text)
+                onVerified?(field,text,current.id)
             }
             switch outcome {
             case .reviewTerminal:
@@ -856,7 +885,7 @@ final class VoiceSessionController {
                 cue(.inserted)
                 if !target.isForeground, let app = target.returnAppName {
                     done(message("已输入到 \(app)", "Inserted in \(app)"))
-                } else { done(message("已输入","Inserted")) }
+                } else { done(message("已输入 \(text.count) 字","Inserted \(text.count) characters")) }
             case .attempted:
                 // Retrying automatically could duplicate a successful but unreadable paste.
                 update(.preview, message("无法确认写入，请检查后按回车复制","Insertion unconfirmed. Check before copying with Return."), text: text)

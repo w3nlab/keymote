@@ -62,9 +62,13 @@ public struct CloudProviderConfiguration: Codable, Hashable, Sendable {
     public var isReadyForTranscription: Bool {
         isEnabled && encryptedAPIKey?.isEmpty == false && !transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+    public var isReadyForText: Bool {
+        isEnabled && encryptedAPIKey?.isEmpty == false && !textModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     public var transcriptionModel: String
     public var textModel: String
+    public var openAIModels: OpenAIModelCatalog?
 
     public init(isEnabled: Bool = false, encryptedAPIKey: String? = nil, transcriptionModel: String = "", textModel: String = "") {
         self.isEnabled = isEnabled
@@ -171,6 +175,10 @@ public struct ProfileMappings: Codable, Hashable, Sendable {
     }
 }
 
+public enum CapsuleWaveform: String, CaseIterable, Sendable {
+    case bars, line
+}
+
 public struct AppConfiguration: Codable, Hashable, Sendable {
     public var holdThresholdMilliseconds: Int
     /// Nil is retained for configurations saved before double-click support.
@@ -185,12 +193,30 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     /// Nil is retained for configurations saved before language and theme preferences existed.
     public var interfaceLanguage: AppLanguage?
     public var appearance: AppAppearance?
+    // Store stable IDs so an unknown future preset cannot invalidate the configuration.
+    private var waveformIDs: [String: String]?
+
+    public func waveformOverride(for profile: AppProfile) -> CapsuleWaveform? {
+        waveformIDs?[profile.rawValue].flatMap(CapsuleWaveform.init(rawValue:))
+    }
+
+    public func waveform(for profile: AppProfile) -> CapsuleWaveform {
+        waveformOverride(for: profile) ?? waveformOverride(for: .default) ?? .bars
+    }
+
+    public mutating func setWaveform(_ preset: CapsuleWaveform?, for profile: AppProfile) {
+        var ids = waveformIDs ?? [:]
+        ids[profile.rawValue] = preset?.rawValue
+        waveformIDs = ids.isEmpty ? nil : ids
+    }
+
     public var tvApplicationBundleIdentifier: String?
     public var tvApplicationName: String?
     public var smartVoice: VoiceConfiguration?
     public var speechRecognitionLanguage: SpeechRecognitionLanguage?
     public var recognitionSettings: RecognitionSettings?
     public var cloudTranscriptionProvider: CloudProvider?
+    public var cloudTranscriptionModel: String?
     public var cloudProviders: [CloudProvider: CloudProviderConfiguration]?
     public var mappings: [AppProfile: ProfileMappings]
     /// Additive storage: legacy mappings remain the Apple configuration.
@@ -237,6 +263,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
             }
             modelMappings?[modelID]?[id] = ProfileMappings(bindings: bindings)
         }
+        if source != .default { setWaveform(waveformOverride(for: source), for: id) }
         let shortcutProfile = executionProfile(for: source)
         if customProfiles == nil { customProfiles = [] }
         customProfiles?.append(CustomProfile(id: id, name: name, bundleIdentifier: bundleIdentifier,
@@ -248,6 +275,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     @discardableResult
     public mutating func deleteProfile(_ profile: AppProfile) -> Bool {
         guard profile != .default, profiles.contains(profile) else { return false }
+        setWaveform(nil, for: profile)
         customProfiles?.removeAll { $0.id == profile }
         if !profile.isCustom {
             if deletedProfiles == nil { deletedProfiles = [] }

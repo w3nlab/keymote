@@ -67,11 +67,11 @@ struct CapsulePose {
 
     static let seed = CapsulePose(width: 6, height: 6, content: 0, label: 0, opacity: 0)
 
-    static func target(_ phase: VoiceSessionState, title: String) -> Self {
+    static func target(_ phase: VoiceSessionState, title: String, maxWidth: CGFloat = 320) -> Self {
         if phase == .recording { return Self(width: RecordingLayout.width, wave: 1, label: 0) }
         let font = NSFont.systemFont(ofSize: 12, weight: .medium)
-        let width = min(271, ceil((title as NSString).size(withAttributes: [.font: font]).width))
-        let extra = title.isEmpty ? 0 : width + 5
+        let width = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        let extra = title.isEmpty ? 0 : min(maxWidth - 44, width + 5)
         return Self(width: 44 + extra, iconX: -extra / 2, label: title.isEmpty ? 0 : 1)
     }
 
@@ -145,7 +145,11 @@ struct VoiceCapsule: View {
         let lighting = !reduced && ((hud.state == .preparing && hud.title.isEmpty)
             || (hud.state == .recording && (pose.wave < 1 || pose.width < RecordingLayout.width)))
         ZStack {
-            Capsule().fill(.black)
+            Capsule().fill(.ultraThinMaterial)
+            Capsule().fill(.black.opacity(0.87))
+            Capsule().fill(LinearGradient(colors: [tint.opacity(0.14 + level * 0.12), .clear],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
+                .animation(reduced ? nil : .easeOut(duration: 0.18), value: tint)
             if !reduced && !lighting && pose.sweep < 1 {
                 LinearGradient(colors: [.clear, tint.opacity(0.055), .white.opacity(0.14), .clear],
                                startPoint: .leading, endPoint: .trailing)
@@ -157,12 +161,20 @@ struct VoiceCapsule: View {
                 let layout = RecordingLayout(width: pose.wave < 1 ? 0 : pose.width)
                 recordingLight(layout)
             } else if pose.wave < 1 {
-                DotMatrix(hud.indicator, size: 18)
+                Group {
+                    if hud.state == .completed {
+                        CompletionMark(tint: tint)
+                    } else {
+                        DotMatrix(hud.indicator, size: 18)
+                    }
+                }
                     .offset(x: pose.iconX)
                     .opacity((1 - min(1, pose.wave * 3)) * pose.content)
             }
             if pose.wave > 0 && hud.state != .recording {
-                particles(pose).opacity(pose.content)
+                RecordingWaveform(preset: hud.waveform, levels: hud.levels, phase: hud.waveformPhase,
+                                  layout: RecordingLayout(width: RecordingLayout.width), transition: pose)
+                    .opacity(pose.content)
             }
             if hud.state != .recording && !hud.title.isEmpty {
                 HStack(alignment: .center, spacing: 5) {
@@ -200,32 +212,29 @@ struct VoiceCapsule: View {
             .fill(LinearGradient(colors: [ice, .white, .white.opacity(1 - split), .white, ice],
                                  startPoint: .leading, endPoint: .trailing))
             .frame(width: layout.gap, height: 1.6)
+            .offset(x: layout.modeSpace / 2)
             .shadow(color: ice, radius: 2)
             .shadow(color: ice, radius: 5)
             .opacity(Double(min(1, (1 - layout.progress) * 3)))
     }
 
-    // Split ten waveform bars into five pairs. Each pair converges into
-    // one matrix column, then the live dot animation takes over.
-    private func particles(_ pose: CapsulePose) -> some View {
-        let heights = hud.levels.indices.map { hud.waveformHeight(at: $0) }
-        return Canvas { context, size in
-            let w = pose.wave
-            for i in heights.indices {
-                let x = size.width / 2 + pose.iconX + (CGFloat(i) - 4.5) * RecordingLayout.barWidth * 2 * w
-                    + CGFloat(i / 2 - 2) * 3.6 * (1 - w)
-                let h = 2 + (heights[i] - 2) * w
-                let rect = CGRect(x: x - RecordingLayout.barWidth / 2, y: (size.height - h) / 2,
-                                  width: RecordingLayout.barWidth, height: h)
-                context.opacity = min(1, w * 2)
-                context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(.white))
-                for row in (i.isMultiple(of: 2) ? [-2, -1] : [1, 2]) {
-                    let y = size.height / 2 + CGFloat(row) * 3.6 * (1 - w)
-                    context.opacity = 0.8 * sin(.pi * w)
-                    context.fill(Path(ellipseIn: CGRect(x: x - 1.15, y: y - 1.15, width: 2.3, height: 2.3)),
-                                 with: .color(.white))
-                }
-            }
+
+}
+
+private struct CompletionMark: View {
+    let tint: Color
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var drawn = false
+
+    var body: some View {
+        Path { path in
+            path.move(to: CGPoint(x: 2, y: 9))
+            path.addLine(to: CGPoint(x: 7, y: 14))
+            path.addLine(to: CGPoint(x: 16, y: 4))
         }
+        .trim(from: 0, to: reduced || drawn ? 1 : 0)
+        .stroke(tint, style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round))
+        .frame(width: 18, height: 18)
+        .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.2)) { drawn = true } }
     }
 }

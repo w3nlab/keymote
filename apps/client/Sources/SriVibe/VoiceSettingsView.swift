@@ -56,22 +56,35 @@ struct VoiceSettingsView: View {
     @State private var testingPolish = false
     private var options: Binding<VoiceConfiguration> { $model.voiceOptions }
     private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
-    private func modelName(_ provider: CloudProvider, text: Bool) -> String {
-        let config = model.cloudConfiguration(for: provider)
-        let name = text ? config.textModel : config.transcriptionModel
-        return config.isEnabled && config.encryptedAPIKey != nil && !name.isEmpty ? name : l("请在云端模型供应商中配置", "Configure in Cloud providers")
-    }
-    private func configured(_ provider: CloudProvider, text: Bool) -> Bool {
-        let config = model.cloudConfiguration(for: provider)
-        return config.isEnabled && config.encryptedAPIKey?.isEmpty == false
-            && !(text ? config.textModel : config.transcriptionModel).isEmpty
+    private func cloudModelPicker(_ title: String, provider: CloudProvider, kind: ModelKind,
+                                  selection: Binding<String?>) -> some View {
+        let saved = model.cloudConfiguration(for: provider)
+        let defaultName = kind == .transcription ? saved.transcriptionModel : saved.textModel
+        let presets = provider.modelChoices(kind, saved: saved)
+        let extra = selection.wrappedValue.flatMap { !presets.contains($0) && !$0.isEmpty ? [$0] : nil } ?? []
+        let label = defaultName.isEmpty ? l("请选择模型", "Select model")
+            : l("默认 · ", "Default · ") + saved.modelLabel(defaultName, kind: kind, language: model.language)
+        let detail = saved.openAIModels.map { catalog in
+            l("账号列出 \(catalog[kind].count) 个模型", "\(catalog[kind].count) models listed for this account")
+        }
+        return SettingsRow(title: title, detail: detail) {
+            HStack(spacing: 6) {
+                SettingsSelector(title: title, selection: selection, choices: extra + presets,
+                                 none: label, filterable: provider == .openAI) {
+                    saved.modelLabel($0, kind: kind, language: model.language)
+                }
+                if provider == .openAI && kind == .transcription {
+                    OpenAIModelRefresh(model: model, compact: true)
+                }
+            }
+        }
     }
 
     private var polishReady: Bool {
         let v = model.voiceOptions
         if !v.ai || v.preferences.quality == "quick" { return true }
         if v.usesLocalPolish { return v.localPolishingModel.map(languageDownloads.installed.contains) == true && LanguageRuntime.available }
-        return configured(v.textProvider, text: true)
+        return model.configuration.polishingCloudConfiguration.isReadyForText
     }
 
     private var setup: some View {
@@ -112,6 +125,7 @@ struct VoiceSettingsView: View {
                 shortcuts
                 recognition
                 polishing
+                assistant
                 SettingsSection(title: l("个性化","Personalization"), symbol: "slider.horizontal.3") {
                     if model.dictionaryError {
                         Text(l("词典无法读写，请检查钥匙串和磁盘权限。","Dictionary unavailable. Check Keychain and disk permissions.")).foregroundStyle(KMTheme.warning)
@@ -120,7 +134,7 @@ struct VoiceSettingsView: View {
                         Button(l("查看重复纠正的候选词","Review repeated corrections")) { panel = .dictionary }
                     }
                     SettingsList {
-                        ForEach([Panel.styles, .dictionary, .advanced, .assistant], id: \.self) { item in
+                        ForEach([Panel.styles, .dictionary, .advanced], id: \.self) { item in
                             SettingsLink(title: panelTitle(item), value: l("管理", "Manage")) {
                                 panel = item
                             }
@@ -184,7 +198,8 @@ struct VoiceSettingsView: View {
         case .dictionary: l("个人词典", "Personal dictionary")
         case .styles: l("应用写作场景", "App writing styles")
         case .advanced: l("输入、学习与统计","Input, learning and statistics")
-        case .assistant: l("助手与联网查询","Assistant and search")
+        case .assistant: model.voiceOptions.usesLocalAssistant
+            ? l("试用助手", "Try assistant") : l("助手与联网查询","Assistant and search")
         case .history: l("历史记录", "History")
         }
     }
@@ -284,10 +299,13 @@ struct VoiceSettingsView: View {
             }
         } else {
             let audio = l("识别供应商","Speech provider")
-            SettingsRow(title: audio, detail: modelName(model.cloudTranscriptionProvider, text: false)) {
+            SettingsRow(title: audio) {
                 SettingsSelector(title: audio, selection: Binding(get: { model.cloudTranscriptionProvider }, set: model.setCloudTranscriptionProvider),
                                  choices: CloudProvider.allCases.filter(\.supportsTranscription)) { $0.title }
             }
+            cloudModelPicker(l("识别模型", "Speech model"), provider: model.cloudTranscriptionProvider,
+                kind: .transcription, selection: Binding(get: { model.configuration.cloudTranscriptionModel },
+                                                       set: model.setCloudTranscriptionModel))
         }
     }
 
@@ -311,8 +329,9 @@ struct VoiceSettingsView: View {
 
     private var cloudTextProvider: some View {
         let title = l("云端文本供应商", "Cloud text provider")
-        return SettingsRow(title: title, detail: modelName(model.voiceOptions.textProvider, text: true)) {
-            SettingsSelector(title: title, selection: options.textProvider, choices: CloudProvider.allCases) { $0.title }
+        return SettingsRow(title: title) {
+            SettingsSelector(title: title, selection: Binding(get: { model.voiceOptions.textProvider },
+                set: { model.voiceOptions.selectTextProvider($0) }), choices: CloudProvider.allCases) { $0.title }
         }
     }
 
@@ -342,6 +361,8 @@ struct VoiceSettingsView: View {
                     }
                 } else {
                     cloudTextProvider
+                    cloudModelPicker(l("整理模型", "Polishing model"), provider: config.textProvider,
+                                     kind: .text, selection: options.polishingCloudModel)
                 }
                 let formatting = l("智能排版", "Smart formatting")
                 SettingsRow(title: formatting, detail: l("口述排版要求优先。", "Spoken formatting requests take priority.")) {
@@ -383,9 +404,67 @@ struct VoiceSettingsView: View {
                     }
                     SettingsSwitch(title: l("在本机检查输入位置和重复内容","Check cursor position and repeated text locally"), isOn: options.context)
                     if !config.ai || local { cloudTextProvider }
-                    Text(l("翻译和选区修改使用云端文本服务。助手模型在「助手与联网查询」中单独配置。",
-                           "Translation and selection edits use the cloud. Configure the assistant separately in Assistant and search.")).settingsNote()
+                    Text(l("翻译和选区修改使用云端文本服务。助手模型在下方单独配置。",
+                           "Translation and selection edits use the cloud. Choose the assistant model separately below.")).settingsNote()
                 }
+            }
+        }
+    }
+
+    var assistant: some View {
+        let config = model.voiceOptions
+        let provider = config.resolvedAssistantProvider
+        let source = l("助手方式", "Assistant source")
+        let title = l("助手模型", "Assistant model")
+        return SettingsSection(title: l("助手配置", "Assistant settings"), symbol: "sparkles") {
+            SettingsSwitch(title: l("启用语音助手", "Enable voice assistant"),
+                detail: l("按 Fn + 空格或双击 Siri 提问。与听写共用上方的语音识别设置。",
+                          "Press Fn + Space or double-press Siri. The assistant shares speech recognition with dictation."),
+                isOn: options.preferences.assistant)
+            SettingsRow(title: source) {
+                SettingsTabs(title: source, selection: Binding(
+                    get: { config.assistantSource ?? .cloud }, set: { model.voiceOptions.assistantSource = $0 }
+                ), options: [(PolishSource.local, l("本地", "Local")), (.cloud, l("云端", "Cloud"))])
+                .frame(width: 160)
+            }
+            if config.usesLocalAssistant {
+                let installed = LanguageModel.allCases.filter(languageDownloads.installed.contains)
+                if installed.isEmpty {
+                    Text(l("请先下载或导入内容处理模型。", "Download or import a text model first.")).settingsNote()
+                } else {
+                    SettingsRow(title: title) {
+                        SettingsSelector(title: title, selection: options.localAssistantModel, choices: installed,
+                            none: l("请选择已安装的模型", "Select installed model")) { $0.rawValue }
+                    }
+                }
+                if model.configuration.recognition.local {
+                    Text(l("语音识别和助手回答都在本机完成，不联网搜索。",
+                           "Speech recognition and answers run on this Mac without web search.")).settingsNote()
+                } else {
+                    Text(l("助手在本机生成回答，不联网搜索。录音仍由上方选择的云端服务转写。",
+                           "Answers stay on this Mac without web search. Audio still goes to the selected cloud speech provider.")).settingsNote()
+                }
+            } else {
+                let label = l("助手供应商", "Assistant provider")
+                SettingsRow(title: label) {
+                    SettingsSelector(title: label, selection: Binding(get: { provider },
+                        set: { model.voiceOptions.selectAssistantProvider($0) }), choices: CloudProvider.allCases) { $0.title }
+                }
+                cloudModelPicker(title, provider: provider, kind: .text, selection: options.assistantCloudModel)
+                SettingsSwitch(title: l("助手联网搜索", "Assistant web search"),
+                    detail: l("联网问答使用 OpenAI，可能产生额外费用。", "Web answers use OpenAI and may cost extra."),
+                    isOn: options.preferences.search)
+                if !model.configuration.assistantCloudConfiguration.isReadyForText {
+                    Text(l("请选择助手模型，并在云端供应商中配置密钥。", "Choose an assistant model and configure its provider credentials.")).settingsNote()
+                }
+            }
+            HStack {
+                if config.usesLocalAssistant {
+                    Button(l("管理内容处理模型…", "Manage text models…"), action: showLanguage)
+                } else {
+                    Button(l("配置云端供应商…", "Configure cloud providers…"), action: showCloud)
+                }
+                Button(l("试用助手…", "Try assistant…")) { panel = .assistant }
             }
         }
     }

@@ -72,7 +72,8 @@ Enable smart voice input in **Voice**. Allow microphone, input monitoring and ac
 - Qwen uses Metal by default and retries locally on CPU if the GPU fails. SenseVoice and TinyASR use CPU. TinyASR uses simplified Chinese even in automatic mode. GPU acceleration, preloading and TinyASR beam width are in Voice. Idle models unload after 30 minutes or on memory pressure.
 - Local recognition never falls back to cloud transcription. For offline dictation, select local polishing or disable polishing. Without a configured text service, local dictation returns the raw transcript. Translation and editing use the separate text service.
 - **Models → Text processing** downloads [Qwen3 8B](https://huggingface.co/Qwen/Qwen3-8B-GGUF) (5.03 GB), [Qwen3 14B](https://huggingface.co/Qwen/Qwen3-14B-GGUF) (9.00 GB) or [Gemma 4 E2B](https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF) (3.11 GB) from pinned Hugging Face revisions. All use Q4_K_M GGUF. Resume a partial download after restarting, or import the matching file. Compare uses synthetic examples, pasted text or saved transcripts. Select cloud providers explicitly and confirm before sending test text.
-- Choose **Voice → Text polishing → Polishing source** and **Voice → Assistant and search → Assistant model** separately. Both default to existing cloud settings. Local processing requires the Apple Silicon helper. No model weights ship in the app. Failed local polishing lets you retry, copy or insert the transcript without cloud fallback. To keep audio local too, choose local speech recognition.
+- In **Voice**, choose a local or cloud model separately in **Speech recognition**, **Text polishing** and **Assistant settings**. Dictation and the assistant share the recognizer. Each cloud model picker can use the provider default or pin a model for that task. Changing the polishing provider preserves the assistant choice.
+- In **Models → Text processing**, choose **Use for polishing** or **Use for assistant** after installation. Local processing requires the Apple Silicon helper. No model weights ship in the app. Failed local polishing lets you retry, copy or insert the transcript without cloud fallback. To keep audio local too, choose local speech recognition.
 - **Models → Cloud providers** retains OpenAI and OpenRouter settings. Select Cloud in Voice to send finished recordings to the selected provider.
 
 Model preloading leaves audio hardware idle. Each recording installs a fresh input tap
@@ -108,6 +109,11 @@ at either end. Pauses of five seconds or less remain intact.
 
 Voice stays off by default. Existing cloud selections are preserved.
 
+Choose **Settings → General → Capsule waveform** to preview and select **Bars**
+(the default) or **Line**. The line rests flat in silence and moves with speech.
+Under **Mappings → App profiles**, choose a waveform for a specific app or
+select **Use default**. The next recording uses the target app's preference.
+
 | Operation | Mac | Apple Siri Remote A2854 |
 | --- | --- | --- |
 | Dictate | Fn | Tap Siri |
@@ -128,7 +134,20 @@ its existing bindings.
 
 In **Cloud providers**, enable the providers you need, enter your own keys, select
 models from each provider’s menus and save. Existing saved IDs remain available
-even when absent from the presets. **Test speech** generates a fixed English sentence locally
+even when absent from the presets.
+
+The [OpenAI text presets](https://developers.openai.com/api/docs/models) include
+`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol` and `gpt-6.3-astra`. To look up
+your account's models, save and enable the OpenAI key and click **Refresh models**.
+The circular arrow next to the OpenAI speech model in **Voice → Speech recognition**
+also refreshes the list used by text polishing and the assistant.
+This requests only the [model list](https://developers.openai.com/api/reference/resources/models/methods/list/)
+and caches matching names and the refresh time on this Mac. Changing or removing
+the key clears that cache. A refresh preserves your selections. **Not listed**
+means the last refresh did not return that model for this task. Search appears
+when a menu has more than ten choices. Availability of individual tools may vary.
+
+**Test speech** generates a fixed English sentence locally
 with macOS and sends that synthetic WAV to the chosen speech service. **Test
 text** sends a short fixed prompt. Each check saves the current card and displays
 the response there. No microphone or input context is used. For OpenAI, the
@@ -233,12 +252,28 @@ no insertion. Disabling local voice detection disables this extra check.
 Music with vocals or nearby conversations may
 still be transcribed. Saved audio uses the same signal as the upload.
 
+**Overview (⌘0)** opens by default. Each completed dictation, translation or
+edit with a delivery result counts once, including preview-only results.
+Attempts without output and assistant conversations do not count. Only
+verified insertions count toward the verified share of targeted deliveries.
+Manual corrections use verified dictation with a detected correction or
+30 seconds of unchanged, observable text. Incomplete observations do not
+count. Coverage shows how much verified dictation contributed.
+
+Local metrics keep daily counts, timing histograms and model breakdowns
+separate from the rolling 500 performance samples. App counts use bundle
+identifiers when history is enabled. No audio or text is stored in these
+aggregates. Totals start with the first tracked result after upgrade.
+Clear them in advanced voice settings or when clearing history.
+Time saved estimates dictation only, using 60 characters per minute until
+you adjust or measure your typing speed.
+
 **Input, learning and statistics** includes microphone selection, an offline
 level test, sound and attenuation options, additional key/mouse bindings,
 quality presets and local metrics. Volume reduction is opt-in. Automatic quality, recording sounds, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
 Auto uses the configured enhanced model for edits, translations and dictations
-of at least 120 characters. **Assistant and search** offers a separate question
-and draft workflow. Press Fn + Space or double tap Siri, then finish with Fn or
+of at least 120 characters. Use **Voice → Assistant settings → Try assistant** to
+ask a question or draft text. Press Fn + Space or double tap Siri, then finish with Fn or
 a Siri tap. "Google search SwiftUI" opens Google. "Search GitHub for SwiftUI"
 lists public repositories. Ask a current question for an OpenAI web answer with
 clickable sources and a retrieval time. Explicit browser commands use only a
@@ -263,6 +298,8 @@ be read, select the relevant text and ask “Summarize the selection”.
 See the [command guide](docs/assistant-system-actions-plan-zh.md).
 
 Local assistant mode uses installed weights for voice and typed conversations, including recent turns, drafts and supplied material. It does not invoke web search, repository lookup or team submission. Switch back to cloud for those features. Switching assistant models ends the conversation. Translation and explicit selection edits still use the cloud text service.
+
+For questions about the current local time or time zone, the assistant reads the Mac clock and time zone after transcription. Asking explicitly to verify the zone online uses the cloud assistant's search setting. The lookup sends the system time zone identifier to verify its UTC offset and omits selections and conversation history. The system setting remains visible if verification fails.
 
 Cloud assistant web search uses the configured OpenAI text model and API key. Supported models
 can decide to search during ordinary OpenAI questions. Live lookups can incur

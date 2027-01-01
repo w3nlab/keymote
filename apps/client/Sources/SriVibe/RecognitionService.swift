@@ -23,18 +23,36 @@ private struct CloudRecognizer: RecognitionEngine {
 extension AppConfiguration {
     var recognition: RecognitionSettings { recognitionSettings ?? .init() }
 
+    var speechCloudConfiguration: CloudProviderConfiguration {
+        var config = cloudProviders?[cloudTranscriptionProvider ?? .openAI] ?? .init()
+        if let name = cloudTranscriptionModel, !name.isEmpty { config.transcriptionModel = name }
+        return config
+    }
+
+    var polishingCloudConfiguration: CloudProviderConfiguration {
+        var config = cloudProviders?[smartVoice?.textProvider ?? .openAI] ?? .init()
+        if let name = smartVoice?.polishingCloudModel, !name.isEmpty { config.textModel = name }
+        return config
+    }
+
+    var assistantCloudConfiguration: CloudProviderConfiguration {
+        var config = cloudProviders?[smartVoice?.resolvedAssistantProvider ?? .openAI] ?? .init()
+        if let name = smartVoice?.assistantCloudModel, !name.isEmpty { config.textModel = name }
+        return config
+    }
+
     var recognitionReady: Bool {
         if recognition.local {
             return ModelStore.shared.installed(recognition.model) && RuntimeManager.available(recognition.model)
         }
         let provider = cloudTranscriptionProvider ?? .openAI
-        return provider.supportsTranscription && cloudProviders?[provider]?.isReadyForTranscription == true
+        return provider.supportsTranscription && speechCloudConfiguration.isReadyForTranscription
     }
 
     func recognizer(gateway: CloudModelGateway = CloudModelGateway()) -> any RecognitionEngine {
         if recognition.local { return LocalRecognizer(recognition) }
         let provider = cloudTranscriptionProvider ?? .openAI
-        return CloudRecognizer(provider: provider, config: cloudProviders?[provider] ?? .init(), gateway: gateway)
+        return CloudRecognizer(provider: provider, config: speechCloudConfiguration, gateway: gateway)
     }
 }
 

@@ -75,6 +75,39 @@ struct VoiceSample: Codable {
     private let defaults: UserDefaults
     @Published private(set) var approved = 0
     @Published private(set) var reviewed = 0
+    @Published private(set) var days = [Int: VoiceUsage]()
+    private var lastID: UUID?
+    private var observation: (id: UUID, day: Int, model: String)?
+    private let prefix = "voice.usage.v1."
+    @Published var typingSpeed = 60 {
+        didSet { defaults.set(typingSpeed, forKey: "voice.typingSpeed") }
+    }
+
+    private func save(_ usage: VoiceUsage, day: Int) {
+        guard let data = try? PropertyListEncoder().encode(usage) else { return }
+        defaults.set(data, forKey: prefix + String(day))
+        days[day] = usage
+    }
+
+    func record(_ event: UsageEvent, at date: Date = Date()) {
+        guard event.id != lastID else { return }
+        lastID = event.id
+        let day = VoiceUsage.day(date)
+        var usage = days[day] ?? VoiceUsage()
+        usage.add(event, hour: Calendar.current.component(.hour, from: date))
+        observation = event.outcome == "verified" && event.mode == .dictate ? (event.id, day, event.model) : nil
+        save(usage, day: day)
+    }
+
+    func observed(_ id: UUID, corrected: Bool) {
+        guard let item = observation, item.id == id, var usage = days[item.day] else { return }
+        observation = nil
+        let result = ModelUsage(observed: 1, corrected: corrected ? 1 : 0)
+        usage.quality.merge(result)
+        usage.models[item.model, default: .init()].merge(result)
+        save(usage, day: item.day)
+    }
+
     func decision(_ accepted: Bool) {
         reviewed += 1
         if accepted { approved += 1 }
@@ -84,6 +117,14 @@ struct VoiceSample: Codable {
     @Published private(set) var samples: [VoiceSample] = []
     init(_ defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        let speed = defaults.integer(forKey: "voice.typingSpeed")
+        if (10...600).contains(speed) { typingSpeed = speed }
+        for (name, value) in defaults.dictionaryRepresentation() where name.hasPrefix(prefix) {
+            if let day = Int(name.dropFirst(prefix.count)), let data = value as? Data,
+               let usage = try? PropertyListDecoder().decode(VoiceUsage.self, from: data) {
+                days[day] = usage
+            }
+        }
         reviewed = defaults.integer(forKey: key + ".reviewed")
         approved = defaults.integer(forKey: key + ".approved")
         if let data = defaults.data(forKey: key) {
@@ -95,6 +136,11 @@ struct VoiceSample: Codable {
         defaults.set(try? JSONEncoder().encode(samples), forKey: key)
     }
     func clear() {
+        for name in defaults.dictionaryRepresentation().keys where name.hasPrefix(prefix) {
+            defaults.removeObject(forKey: name)
+        }
+        days = [:]
+        observation = nil
         samples = []
         reviewed = 0
         approved = 0

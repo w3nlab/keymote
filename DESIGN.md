@@ -2,7 +2,7 @@
 
 Keymote 使用暖米白画布、雾蓝选中背景和深蓝灰侧栏。布局、圆角和按压反馈参考 [Starbucks DESIGN.md](https://getdesign.md/starbucks/design-md)，色彩由 Keymote 独立定义。支持浅色、深色和跟随系统。
 
-![设备页浅色预览](apps/client/docs/screens/zh-device.png)
+![应用设置页浅色预览](apps/client/docs/screens/zh-device.png)
 
 [配色表与 SwiftUI 用法](apps/client/DESIGN.md) · [24 类公共组件](apps/client/DESIGN.md#公共组件) · [主题定义](apps/client/Sources/SriVibe/DesignSystem/Theme.swift) · [基础控件](apps/client/Sources/SriVibe/DesignSystem/SettingsControls.swift) · [表单与筛选](apps/client/Sources/SriVibe/DesignSystem/SettingsFields.swift)
 
@@ -10,7 +10,7 @@ Keymote 使用暖米白画布、雾蓝选中背景和深蓝灰侧栏。布局、
 
 | 区域 | 规范 |
 | --- | --- |
-| 导航 | 深蓝灰侧栏宽 188 pt，收起后宽 64 pt，仅保留图标。底部按钮或 `⌃⌘S` 切换，记住手动选择。默认在窗宽低于 1089 pt 时自动收起。 |
+| 导航 | 深蓝灰侧栏宽 188 pt，收起后宽 64 pt，仅保留图标。「AI 团队」上下均有分隔线。点击顶部 Logo 或按 `⌃⌘S` 切换，记住手动选择。默认在窗宽低于 1089 pt 时自动收起。 |
 | 内容 | 标准页内容列最大宽度 760 pt，页边距 40 pt，分区间距 20 pt。按键映射和任务浏览器使用分栏。 |
 | 卡片 | 同一组设置共用一张 12 pt 圆角卡片。用 16 pt 行距和轻阴影区分层级，只有密集列表才在条目之间加分隔线。 |
 | 列表 | 卡片内容水平内边距 20 pt。整行可点击项的高亮向两侧各延伸 12 pt，与卡片边缘各保留 8 pt。任务及审批分栏的选中行在列表内留 12 pt。 |
@@ -25,7 +25,8 @@ Keymote 使用暖米白画布、雾蓝选中背景和深蓝灰侧栏。布局、
 
 | 页面 | 主要内容 | 预览 |
 | --- | --- | --- |
-| 设备 | 遥控器连接、应用偏好、按键时序 | [浅色](apps/client/docs/screens/zh-device.png) · [深色窄窗](apps/client/docs/screens/en-device.png) |
+| 数据总览 | 今日与累计用量、趋势、纠正率、性能、热力图 | [浅色](apps/client/docs/screens/zh-overview-active.png) · [深色窄窗](apps/client/docs/screens/en-overview-active.png) |
+| 应用设置 | 遥控器连接、应用偏好、按键时序 | [浅色](apps/client/docs/screens/zh-device.png) · [深色窄窗](apps/client/docs/screens/en-device.png) |
 | 按键映射 | 应用配置、遥控器、手势动作、按键图例 | [映射](apps/client/docs/screens/zh-mappings.png) |
 | 语音输入 | 快捷键、识别与翻译、个性化、助手、历史 | [语音](apps/client/docs/screens/zh-voice.png) · [词典](apps/client/docs/screens/zh-dictionary.png) · [高级设置](apps/client/docs/screens/zh-advanced.png) · [结果浮层](apps/client/docs/screens/zh-result.png) |
 | 模型管理 | 本地模型与对比测试、云端服务配置 | [本地](apps/client/docs/screens/zh-cloud.png) · [云端](apps/client/docs/screens/zh-providers.png) |

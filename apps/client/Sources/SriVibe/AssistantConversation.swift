@@ -55,7 +55,10 @@ struct AssistantContext: Sendable {
     private(set) var live = false
     private(set) var weather = false
     private(set) var restricted = false
-    var last: AssistantAnswer? { recent.last?.answer }
+    // Keep the clock reply available for display and explicit follow-ups, without
+    // including the device's time zone in model prompts or conversation summaries.
+    fileprivate var clock: (intent: AssistantIntent, answer: AssistantAnswer)?
+    var last: AssistantAnswer? { clock?.answer ?? recent.last?.answer }
     fileprivate mutating func prepare(
         _ q: String, material input: String?, now: Date, calendar: Calendar
     ) {
@@ -172,6 +175,7 @@ struct AssistantTurnPlan: Sendable {
 
     let question: String
     let time: Date
+    private let calendar: Calendar
     let intent: AssistantIntent
     let policy: SearchPolicy
     let context: AssistantContext
@@ -188,8 +192,15 @@ struct AssistantTurnPlan: Sendable {
     ) {
         question = q
         time = now
+        self.calendar = calendar
+        let route = prior?.clock?.intent.clockFollowUp(q) ?? parsed ?? AssistantIntent.parse(q)
+        let material = route.isClockQuery ? nil : material
         var state = prior ?? AssistantContext()
-        state.prepare(q, material: material, now: now, calendar: calendar)
+        state.clock = nil
+        // A clock check must not replace the active place or attach unrelated selected text.
+        if !route.isClockQuery {
+            state.prepare(q, material: material, now: now, calendar: calendar)
+        }
         context = state
         first = state.recent.isEmpty
         let locationChange = state.weather && !first && state.place != prior?.place
@@ -217,16 +228,18 @@ struct AssistantTurnPlan: Sendable {
             locationChange || q.matches(#"风速|风力|湿度|降雨|降水|后天|大后天|\b(wind|humidity|rainfall|tomorrow)\b"#)
             || (state.live
                 && q.matches(#"呢[？?。]*$|那晚上|那早上|逐时|每小时|\b(what about|how about|tonight|hourly)\b"#))
-        let parsed = parsed ?? AssistantIntent.parse(q)
-        switch parsed {
+        switch route {
+        case .localTime, .timeZone:
+            policy = route.requiresSearch ? .required : .never
+            intent = route
         case .answer, .web:
-            if only || (pageSession && (first || (!lookup && parsed == .answer)))
+            if only || (pageSession && (first || (!lookup && route == .answer)))
                 || (!lookup
                     && (writing || edit || review))
             {
                 policy = .never
                 intent = .answer
-            } else if lookup || parsed == .web || live {
+            } else if lookup || route == .web || live {
                 policy = .required
                 intent = .web
             } else {
@@ -234,13 +247,35 @@ struct AssistantTurnPlan: Sendable {
                 intent = .answer
             }
         default:
-            intent = parsed
+            intent = route
             policy = .required
         }
     }
 
+    var clockChinese: Bool { question.matches(#"\p{Han}"#) }
+    var timeZoneIdentifier: String { calendar.timeZone.identifier }
+    var utcOffset: String {
+        let minutes = calendar.timeZone.secondsFromGMT(for: time) / 60
+        return (minutes < 0 ? "UTC-" : "UTC+") + String(format: "%02d:%02d", abs(minutes) / 60, abs(minutes) % 60)
+    }
+
+    var clockAnswer: AssistantAnswer {
+        if case .timeZone = intent {
+            return AssistantAnswer(text: clockChinese
+                ? "本机时区是 \(timeZoneIdentifier)（\(utcOffset)）。"
+                : "The system time zone is \(timeZoneIdentifier) (\(utcOffset)).")
+        }
+        let clock = String(format: "%02d:%02d", calendar.component(.hour, from: time),
+                           calendar.component(.minute, from: time))
+        return AssistantAnswer(text: clockChinese ? "本地时间是 \(clock)。" : "The local time is \(clock).")
+    }
+
     func committing(_ answer: AssistantAnswer) -> AssistantContext {
         var state = context
+        if intent.isClockQuery {
+            state.clock = (intent, answer)
+            return state
+        }
         state.append(
             .init(
                 number: (context.recent.last?.number ?? 0) + 1, question: question, answer: answer, time: time,
@@ -250,7 +285,7 @@ struct AssistantTurnPlan: Sendable {
     }
 
     var sources: [AssistantSource] {
-        guard policy == .never else { return [] }
+        guard policy == .never && !intent.isClockQuery else { return [] }
         let answers =
             compare
             ? context.recent.map(\.answer) : [useDraft ? context.draft : context.last].compactMap { $0 }

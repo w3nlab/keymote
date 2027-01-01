@@ -44,6 +44,47 @@ final class CloudModelGateway: @unchecked Sendable {
         self.makeSession = makeSession
     }
 
+    private struct ModelPage: Decodable {
+        struct Entry: Decodable {
+            let id: String
+            let shutdown_date: String?
+        }
+        let data: [Entry]
+        let has_more: Bool?
+        let last_id: String?
+    }
+
+    /// Only invoked by an explicit refresh. No inference, audio or prompts.
+    func openAIModels(configuration: CloudProviderConfiguration) async throws -> OpenAIModelCatalog {
+        guard configuration.isEnabled, let encrypted = configuration.encryptedAPIKey, !encrypted.isEmpty
+        else { throw CloudModelError.notConfigured(.openAI) }
+        let key = try decrypt(encrypted)
+        let now = Date()
+        let today = String(now.ISO8601Format().prefix(10))
+        var identifiers = [String]()
+        var cursors = Set<String>()
+        var endpoint = URL(string: "https://api.openai.com/v1/models")!
+        while true {
+            var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.httpMethod = "GET"
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let (data, _) = try await send(request)
+            try Task.checkCancellation()
+            guard let page = try? JSONDecoder().decode(ModelPage.self, from: data)
+            else { throw CloudModelError.invalidResponse }
+            for item in page.data where item.shutdown_date.map({ $0 > today }) ?? true {
+                identifiers.append(item.id)
+            }
+            guard page.has_more == true else { break }
+            guard let cursor = page.last_id, !cursor.isEmpty, cursors.count < 20, cursors.insert(cursor).inserted
+            else { throw CloudModelError.invalidResponse }
+            endpoint = URL(string: "https://api.openai.com/v1/models")!
+                .appending(queryItems: [.init(name: "after", value: cursor)])
+        }
+        return OpenAIModelCatalog(identifiers: identifiers, fetchedAt: now)
+    }
+
     func transcribe(audio: Data, provider: CloudProvider, configuration: CloudProviderConfiguration, languageCode: String?, keywords: [String] = []) async throws -> CloudTranscript {
         guard provider.supportsTranscription else { throw CloudModelError.unsupportedCapability(provider) }
         guard configuration.isEnabled, !configuration.transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -89,7 +130,7 @@ final class CloudModelGateway: @unchecked Sendable {
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
         field("model", model)
-        if model == "gpt-transcribe" {
+        if model == "gpt-transcribe" || model.hasPrefix("gpt-transcribe-") {
             if let languageCode { field("languages[]", languageCode) }
             for word in keywords.prefix(100) where word.rangeOfCharacter(from: CharacterSet(charactersIn: "<>\r\n")) == nil {
                 field("keywords[]", String(word.prefix(100)))
@@ -178,12 +219,17 @@ final class CloudModelGateway: @unchecked Sendable {
 }
 
 extension CloudModelGateway {
-    func webAnswer(_ input: String, configuration: CloudProviderConfiguration, required: Bool) async throws -> AssistantAnswer {
+    func webAnswer(_ input: String, configuration: CloudProviderConfiguration, required: Bool,
+                   timeZone: String? = nil) async throws -> AssistantAnswer {
         guard configuration.isEnabled, let encrypted = configuration.encryptedAPIKey,
               !encrypted.isEmpty, !configuration.textModel.isEmpty else { throw AssistantProblem.missingProvider }
+        var search: [String: Any] = ["type": "web_search"]
+        if let timeZone, TimeZone.knownTimeZoneIdentifiers.contains(timeZone) {
+            search["user_location"] = ["type": "approximate", "timezone": timeZone]
+        }
         let payload: [String: Any] = [
             "model": configuration.textModel, "store": false, "input": input,
-            "tools": [["type": "web_search"]], "tool_choice": required ? "required" : "auto",
+            "tools": [search], "tool_choice": required ? "required" : "auto",
             "max_tool_calls": 3,
             "instructions": """
             Answer question in the user's language. Use concise Markdown. Search for changing or uncertain facts,

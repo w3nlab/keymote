@@ -29,7 +29,7 @@ import SriVibeCore
         original = ""
     }
 
-    func start(_ target: VoiceTarget, text: String, receive: @escaping (DictionaryEntry) -> Void) {
+    func start(_ target: VoiceTarget, text: String, observed: @escaping (Bool) -> Void = { _ in }, receive: @escaping (DictionaryEntry) -> Void) {
         stop()
         guard target.editable, !target.secure, !target.terminal, !target.bundle.isEmpty,
             let window = target.window, let field = target.field, let count = target.count,
@@ -90,6 +90,7 @@ import SriVibeCore
         deliver = { item in
             var word = item
             word.scope = app
+            observed(true)
             receive(word)
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(ref), .commonModes)
@@ -99,6 +100,7 @@ import SriVibeCore
         ) { [weak self] _ in MainActor.assumeIsolated { self?.stop() } }
         deadline = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            if let self, self.read?() == self.original { observed(false) }
             self?.stop()
         }
     }

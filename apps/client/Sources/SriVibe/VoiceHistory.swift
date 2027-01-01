@@ -235,7 +235,11 @@ struct VoiceHistoryView: View {
         .sheet(item:$detail) { HistoryDetail(model:model,history:history,item:$0) }
         .alert(l("清空全部语音历史记录？", "Clear all voice history?"), isPresented: $clearing) {
             Button(l("取消", "Cancel"), role: .cancel) {}
-            Button(l("清空", "Clear"), role: .destructive) { history.clear() }
+            Button(l("仅清空历史", "Clear history only"), role: .destructive) { history.clear() }
+            Button(l("清空历史和统计", "Clear history and metrics"), role: .destructive) {
+                history.clear()
+                model.metrics.clear()
+            }
         }
     }
 }

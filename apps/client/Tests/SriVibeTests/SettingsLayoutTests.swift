@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import KeymoteASR
 import SriVibeCore
 import SwiftUI
 import Testing
@@ -22,6 +23,16 @@ import Testing
                                       appearance: chinese ? .light : .dark)
         var voice = VoiceConfiguration()
         voice.enabled = true
+        voice.polishingCloudModel = "gpt-6-luna"
+        voice.assistantCloudModel = "gpt-6.2-sol"
+        config.cloudProviders = [.openAI: .init(isEnabled: true, encryptedAPIKey: "fixture",
+                                                transcriptionModel: "whisper-1", textModel: "gpt-5.4-mini")]
+        config.cloudProviders?[.openAI]?.openAIModels = OpenAIModelCatalog(identifiers: [
+            "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini",
+            "gpt-5.4", "gpt-4.1-mini", "gpt-4.1", "gpt-4o-mini", "gpt-4o", "o4-mini",
+            "gpt-transcribe", "gpt-4o-transcribe", "whisper-1"
+        ])
+        config.cloudTranscriptionModel = "gpt-transcribe"
         config.smartVoice = voice
         ConfigurationStore(defaults: defaults).save(config)
         let model = AppModel(defaults: defaults,
@@ -54,6 +65,27 @@ import Testing
             try await check(SettingsRootView(model: model, tab: tab), tab.rawValue, window: true)
         }
         try await check(SettingsRootView(model: model, tab: .cloud, localModels: false), "providers", window: true)
+        for (offset, count) in [12, 7, 16, 8, 4, 10, 6].enumerated() {
+            for i in 0..<count {
+                let sample = VoiceSample(recording: 5200, asr: 670, ai: 810, write: 110, total: 1590)
+                let event = UsageEvent(id: UUID(), mode: .dictate, characters: 42, outcome: "verified",
+                                       sample: sample, app: "org.example.Editor", model: "Local/Example")
+                let date = Calendar.current.date(byAdding: .day, value: -offset, to: Date())!
+                model.metrics.record(event, at: Calendar.current.date(bySettingHour: i+6, minute: 0, second: 0, of: date)!)
+                model.metrics.observed(event.id, corrected: i == 5)
+            }
+        }
+        try await check(SettingsRootView(model: model), "overview-active", window: true)
+        model.metrics.clear()
+        let openAI = model.cloudConfiguration(for: .openAI)
+        for (name, provider) in [("presets", CloudProviderConfiguration()), ("account", openAI)] {
+            let choices = CloudProvider.openAI.modelChoices(.text, saved: provider)
+            let menu = SettingsSelector(title: "OpenAI", selection: .constant("gpt-6.2-sol"),
+                choices: choices, filterable: true) {
+                provider.modelLabel($0, kind: .text, language: model.language)
+            }.menuContent
+            try await check(menu.frame(minWidth: 260).padding(8).settingsControls(), "openai-" + name)
+        }
 
         // Explicitly test both the icon-only rail at desktop width and the
         // expanded rail at the minimum window size. Preferences stay in this suite.
@@ -75,7 +107,23 @@ import Testing
         try await check(VStack(spacing: 16) {
             settings.recognition
             settings.polishing
+            settings.assistant
         }.frame(width: 720).padding(16).settingsControls(), "voice-models")
+        try await check(settings.assistant.frame(width: 560).padding(16).settingsControls(), "assistant-cloud")
+        if let installed = LanguageModel.allCases.first(where: LanguageDownloads.shared.installed.contains) {
+            model.useAssistantLanguage(installed)
+            #expect(preferences.load().smartVoice?.localAssistantModel == installed)
+        } else {
+            model.voiceOptions.assistantSource = .local
+        }
+        #expect(preferences.load().smartVoice?.usesLocalAssistant == true)
+        try await check(settings.assistant.frame(width: 560).padding(16).settingsControls(), "assistant-local")
+        model.voiceOptions.assistantSource = .cloud
+        let saved = preferences.load()
+        #expect(saved.speechCloudConfiguration.transcriptionModel == "gpt-transcribe")
+        #expect(saved.polishingCloudConfiguration.textModel == "gpt-6-luna")
+        #expect(saved.assistantCloudConfiguration.textModel == "gpt-6.2-sol")
+        #expect(saved.smartVoice?.usesLocalPolish == false && saved.smartVoice?.usesLocalAssistant == false)
         for panel in [VoiceSettingsView.Panel.languages, .dictionary, .styles, .history, .advanced, .assistant] {
             try await check(settings.panelContent(panel), panel.rawValue)
         }

@@ -106,6 +106,7 @@ struct SettingsAction: ButtonStyle {
             .opacity(!enabled ? 0.45 : configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion && kind != .row ? 0.95 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: hover)
             .onHover { hover = $0 }
     }
 }
@@ -114,11 +115,11 @@ struct SettingsSelector<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let choices: [Value]
+    var filterable = false
     let name: (Value) -> String
     @State private var hovered = false
 
     @State private var showing = false
-    @State private var highlighted: Value?
     @Environment(\.locale) private var locale
 
     private var displayedName: String {
@@ -130,7 +131,7 @@ struct SettingsSelector<Value: Hashable>: View {
     }
 
     var body: some View {
-        Button { highlighted = selection; showing = true } label: {
+        Button { showing = true } label: {
             HStack(spacing: 16) {
                 Text(verbatim: displayedName).font(KMTheme.text).lineLimit(1).truncationMode(.middle)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium)).accessibilityHidden(true)
@@ -144,39 +145,84 @@ struct SettingsSelector<Value: Hashable>: View {
         .onHover { hovered = $0 }
         .disabled(choices.isEmpty)
         .accessibilityLabel(title).accessibilityValue(displayedName)
-        .popover(isPresented: $showing, arrowEdge: .bottom) {
-            Group {
-                if choices.count > 10 {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            rows
-                        }
-                        .frame(width: 320, height: 300)
-                        .onAppear { proxy.scrollTo(selection, anchor: .center) }
-                        .onChange(of: highlighted) { _, value in
-                            if let value { proxy.scrollTo(value) }
+        .popover(isPresented: $showing, arrowEdge: .bottom) { menuContent }
+    }
+
+    var menuContent: SettingsChoiceMenu<Value> {
+        SettingsChoiceMenu(selection: $selection, choices: choices, filterable: filterable, name: name) {
+            showing = false
+        }
+    }
+}
+
+struct SettingsChoiceMenu<Value: Hashable>: View {
+    @Binding var selection: Value
+    let choices: [Value]
+    let filterable: Bool
+    let name: (Value) -> String
+    let close: () -> Void
+    @Environment(\.locale) private var locale
+    @State private var highlighted: Value?
+    @State private var query = ""
+
+    func matching(_ query: String) -> [Value] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard filterable, choices.count > 10, !term.isEmpty else { return choices }
+        return choices.filter { name($0).localizedCaseInsensitiveContains(term) }
+    }
+
+    var body: some View {
+        let chinese = locale.language.languageCode?.identifier == "zh"
+        let visible = matching(query)
+        return VStack(spacing: 4) {
+            if choices.count > 10 {
+                if filterable {
+                    TextField(chinese ? "搜索模型" : "Search models", text: $query)
+                        .textFieldStyle(.roundedBorder).padding(4)
+                        .frame(width: 320)
+                        .onChange(of: query) { highlighted = visible.first }
+                        .onSubmit { chooseHighlighted(in: visible) }
+                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if visible.isEmpty {
+                            Text(chinese ? "没有匹配的模型" : "No matching models").settingsNote().padding()
+                        } else {
+                            rows(visible)
                         }
                     }
-                } else {
-                    rows.frame(minWidth: 132, maxWidth: 420).fixedSize()
+                    .frame(width: 320, height: 300)
+                    .onAppear { proxy.scrollTo(selection, anchor: .center) }
+                    .onChange(of: highlighted) { _, value in
+                        if let value { proxy.scrollTo(value) }
+                    }
                 }
+            } else {
+                rows(visible).frame(minWidth: 132, maxWidth: 420).fixedSize()
             }
-            .font(KMTheme.text).padding(4).background(KMTheme.rail)
-            .onExitCommand { showing = false }
-            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { key in
-                guard !choices.isEmpty else { return .ignored }
-                if key.key == .return {
-                    choose(highlighted ?? selection)
-                } else {
-                    let index = choices.firstIndex(of: highlighted ?? selection) ?? 0
-                    highlighted = choices[(index + (key.key == .upArrow ? -1 : 1) + choices.count) % choices.count]
-                }
-                return .handled
+        }
+        .font(KMTheme.text).padding(4).background(KMTheme.rail)
+        .onAppear { highlighted = selection }
+        .onExitCommand(perform: close)
+        .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat]) { key in
+            guard !visible.isEmpty else { return .ignored }
+            if key.key == .return {
+                chooseHighlighted(in: visible)
+            } else {
+                let index = visible.firstIndex(of: highlighted ?? selection) ?? 0
+                highlighted = visible[(index + (key.key == .upArrow ? -1 : 1) + visible.count) % visible.count]
             }
+            return .handled
         }
     }
 
-    private var rows: some View {
+    func chooseHighlighted(in visible: [Value]) {
+        guard let first = visible.first else { return }
+        let value = highlighted ?? selection
+        choose(visible.contains(value) ? value : first)
+    }
+
+    private func rows(_ choices: [Value]) -> some View {
         VStack(spacing: 2) {
             ForEach(choices, id: \.self) { value in
                 Button { choose(value) } label: {
@@ -198,7 +244,7 @@ struct SettingsSelector<Value: Hashable>: View {
     }
 
     private func choose(_ value: Value) {
-        showing = false
+        close()
         selection = value
     }
 }
@@ -206,8 +252,8 @@ struct SettingsSelector<Value: Hashable>: View {
 extension SettingsSelector {
     /// A selectable nil represents following the default, not a missing choice.
     init<Option: Hashable>(title: String, selection: Binding<Option?>, choices: [Option],
-                           none: String, name: @escaping (Option) -> String) where Value == Option? {
-        self.init(title: title, selection: selection, choices: [nil] + choices.map { Optional.some($0) }) {
+                           none: String, filterable: Bool = false, name: @escaping (Option) -> String) where Value == Option? {
+        self.init(title: title, selection: selection, choices: [nil] + choices.map { Optional.some($0) }, filterable: filterable) {
             $0.map(name) ?? none
         }
     }

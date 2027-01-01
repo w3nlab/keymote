@@ -124,9 +124,16 @@ final class AppModel: ObservableObject {
         }
         smart.bindings = voiceOptions.preferences.bindings
         smart.stopObservation = { [weak self] in self?.corrections.stop() }
-        smart.onVerified = { [weak self] field,text in
+        smart.onUsage = { [weak self] event in
+            guard let self, self.voiceOptions.preferences.statistics else { return }
+            self.metrics.record(event)
+        }
+        smart.onVerified = { [weak self] field,text,id in
             guard let self, self.voiceOptions.preferences.allowsCorrection(in: field.bundle) else { return }
-            self.corrections.start(field,text:text) { [weak self] in self?.propose($0) }
+            self.corrections.start(field, text: text, observed: { [weak self] corrected in
+                guard let self, self.voiceOptions.preferences.statistics else { return }
+                self.metrics.observed(id, corrected: corrected)
+            }) { [weak self] in self?.propose($0) }
         }
         smart.onSleep = { [weak self] in
             VoiceTranscriptionService.cancelActive()
@@ -408,6 +415,11 @@ final class AppModel: ObservableObject {
         statusRevision += 1
     }
 
+    func setWaveform(_ preset: CapsuleWaveform?, for profile: AppProfile) {
+        configuration.setWaveform(preset, for: profile)
+        persist()
+    }
+
     func setAppearance(_ appearance: AppAppearance) {
         configuration.appearance = appearance
         persist()
@@ -449,14 +461,42 @@ final class AppModel: ObservableObject {
     }
 
     func setCloudTranscriptionProvider(_ provider: CloudProvider) {
-        guard provider.supportsTranscription else { return }
+        guard provider.supportsTranscription, provider != cloudTranscriptionProvider else { return }
         configuration.cloudTranscriptionProvider = provider
+        configuration.cloudTranscriptionModel = nil
+        prepareVoiceEngine()
+        persist()
+    }
+
+    func setCloudTranscriptionModel(_ name: String?) {
+        configuration.cloudTranscriptionModel = name
         prepareVoiceEngine()
         persist()
     }
 
     func cloudConfiguration(for provider: CloudProvider) -> CloudProviderConfiguration {
         configuration.cloudProviders?[provider] ?? CloudProviderConfiguration()
+    }
+
+    @Published private(set) var refreshingOpenAIModels = false
+
+    func refreshOpenAIModels(
+        fetch: (CloudProviderConfiguration) async throws -> OpenAIModelCatalog = {
+            try await CloudModelGateway().openAIModels(configuration: $0)
+        }
+    ) async throws {
+        guard !refreshingOpenAIModels else { throw CancellationError() }
+        let original = cloudConfiguration(for: .openAI)
+        refreshingOpenAIModels = true
+        defer { refreshingOpenAIModels = false }
+        let catalog = try await fetch(original)
+        try Task.checkCancellation()
+        let current = cloudConfiguration(for: .openAI)
+        // The user may have changed providers, credentials or models during the request.
+        guard current.isEnabled, current.encryptedAPIKey == original.encryptedAPIKey
+        else { throw CancellationError() }
+        configuration.cloudProviders?[.openAI]?.openAIModels = catalog
+        persist()
     }
 
     func saveCloudConfiguration(_ value: CloudProviderConfiguration, provider: CloudProvider, plainAPIKey: String?) throws {
@@ -467,10 +507,15 @@ final class AppModel: ObservableObject {
         copy.textModel = copy.textModel.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.transcriptionModel = copy.transcriptionModel.trimmingCharacters(in: .whitespacesAndNewlines)
         var providers = configuration.cloudProviders ?? [:]
-        let readinessChanged = cloudConfiguration(for: provider).isReadyForTranscription != copy.isReadyForTranscription
+        if provider == .openAI {
+            let saved = providers[provider]
+            copy.openAIModels = copy.encryptedAPIKey != nil && copy.encryptedAPIKey == saved?.encryptedAPIKey
+                ? saved?.openAIModels : nil
+        }
+        let wasReady = configuration.speechCloudConfiguration.isReadyForTranscription
         providers[provider] = copy
         configuration.cloudProviders = providers
-        if readinessChanged && provider == (configuration.cloudTranscriptionProvider ?? .openAI) {
+        if wasReady != configuration.speechCloudConfiguration.isReadyForTranscription {
             prepareVoiceEngine()
         }
         persist()
@@ -603,8 +648,10 @@ final class AppModel: ObservableObject {
             if (smart.fromRemote && !newValue.remote) || (!smart.fromRemote && !newValue.keyboard) {
                 smart.endSession()
             }
-            if old.assistantSource != newValue.assistantSource || old.localAssistantModel != newValue.localAssistantModel ||
-                old.assistantProvider != newValue.assistantProvider || old.assistantCloudModel != newValue.assistantCloudModel {
+            if smart.session?.mode == .edit,
+                old.assistantSource != newValue.assistantSource || old.localAssistantModel != newValue.localAssistantModel ||
+                old.resolvedAssistantProvider != newValue.resolvedAssistantProvider || old.assistantCloudModel != newValue.assistantCloudModel ||
+                old.preferences.search != newValue.preferences.search || old.preferences.assistant != newValue.preferences.assistant {
                 smart.endSession()
             }
             if old.enabled != newValue.enabled {
@@ -613,8 +660,7 @@ final class AppModel: ObservableObject {
             }
             if old.preferences != newValue.preferences || !newValue.enabled {
                 corrections.stop()
-                if old.preferences.search != newValue.preferences.search || old.preferences.assistant != newValue.preferences.assistant ||
-                    old.preferences.original != newValue.preferences.original || old.preferences.audio != newValue.preferences.audio {
+                if old.preferences.original != newValue.preferences.original || old.preferences.audio != newValue.preferences.audio {
                     resetVoiceGestures(); smart.endSession()
                 }
             }

@@ -13,6 +13,23 @@ private func weatherThread() -> AssistantContext {
     return AssistantTurnPlan("查询明天安曼的天气").committing(answer)
 }
 
+@Test func clockFollowUpKeepsWeatherLocationWithoutReusingCitations() async throws {
+    let thread = weatherThread()
+    let question = "现在几点呢？"
+    let plan = AssistantTurnPlan(question, prior: thread, material: "unrelated selection")
+    #expect(plan.context.place == thread.place && plan.context.material == nil)
+    #expect(plan.sources.isEmpty && !plan.useOriginal)
+    let request = TextProcessingRequest(mode: .edit, transcript: question, targetLanguage: nil,
+        selectedText: nil, style: .general, subject: false, dictionary: [], assistant: true)
+    var settings = VoiceConfiguration()
+    settings.assistantSource = .local
+    let answer = try await WebAssistant().respond(request, intent: plan.intent, enabled: false, openAI: nil,
+        processor: LocalAssistantProcessor(settings: settings), autoSearch: false, engine: "google", plan: plan)
+    #expect(answer.sources.isEmpty && answer.text.hasPrefix("本地时间是"))
+    let next = AssistantTurnPlan("那风速呢？", prior: plan.committing(answer))
+    #expect(next.policy == .required && next.context.place == thread.place)
+}
+
 @Test func locationAndDateFollowUpsAcrossMidnight() throws {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = try #require(TimeZone(identifier: "Asia/Amman"))
