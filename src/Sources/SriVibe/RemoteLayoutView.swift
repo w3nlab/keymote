@@ -188,20 +188,7 @@ struct InteractiveRemoteLayout: View {
                 .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 0.5).padding(-0.6))
                 .position(x: 105, y: 41)
                 .accessibilityHidden(true)
-            // The physical power key is shown for fidelity. Its Bluetooth input
-            // has not been verified for the Apple adapter, so it stays disabled.
-            Button {} label: {
-                Image(systemName: "power")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(Color(white: 0.12))
-                    .frame(width: 22, height: 22)
-                    .overlay(Circle().stroke(Color(white: 0.28), lineWidth: 0.5))
-            }
-            .buttonStyle(.plain)
-            .disabled(true)
-            .position(x: 143, y: 41)
-            .accessibilityLabel(language == .chinese ? "电源键，尚未标定" : "Power key, not calibrated")
-            .help(language == .chinese ? "电源键尚未标定蓝牙输入" : "Power Bluetooth input has not been calibrated")
+            roundKey(.power, icon: "power", x: 143, y: 41, size: 26)
 
             Circle()
                 .fill(LinearGradient(stops: [

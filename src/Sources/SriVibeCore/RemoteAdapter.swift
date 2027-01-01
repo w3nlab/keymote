@@ -30,13 +30,14 @@ public struct AppleSiriRemoteA2854Adapter: RemoteAdapter {
     public let vendorID = 0x004C
     public let productID = 0x0315
 
-    public var supportedButtons: [RemoteButton] { RemoteButton.allCases.filter { ![.home, .menu, .power, .voice].contains($0) } }
+    public var supportedButtons: [RemoteButton] { RemoteButton.allCases.filter { ![.home, .menu, .voice].contains($0) } }
 
     public init() {}
 
     public func button(for input: HIDUsage) -> RemoteButton? {
         if input.page == 0x0C {
             switch input.usage {
+            case 0x30: .power
             case 0x42: .up
             case 0x43: .down
             case 0x44: .left

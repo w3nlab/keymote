@@ -37,6 +37,13 @@ struct VoiceEngineKey: Equatable, Sendable {
                     inputTransport: transport)
     }
 
+    // A headset can negotiate a different nominal rate when its mic opens.
+    // The tap checks the actual PCM format and signals any incompatible change.
+    func acceptsInput(_ current: Self) -> Bool {
+        input == current.input && input != 0 && microphone == current.microphone &&
+            bluetoothInput == current.bluetoothInput && (bluetoothInput || sampleRate == current.sampleRate)
+    }
+
     // A stopped Bluetooth device can change profiles without changing its
     // device ID or nominal rate. Its previous tap may never deliver frames.
     var reusable: Bool { !processing && !bluetoothInput && input != 0 && output != 0 && sampleRate > 0 }
@@ -103,6 +110,6 @@ final class VoiceEngine: @unchecked Sendable {
         }
         processingMS = Int((ContinuousClock.now - began) / .milliseconds(1))
         fallback = !VoiceAudio.select(route.microphone, input: input)
-        if route.processing && fallback { throw VoiceTranscriptionError.noInput }
+        if (route.processing || route.bluetoothInput) && fallback { throw VoiceTranscriptionError.noInput }
     }
 }

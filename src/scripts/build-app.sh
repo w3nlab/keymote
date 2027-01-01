@@ -17,6 +17,7 @@ for locale in en zh-Hans; do
     cp "Resources/$locale.lproj/InfoPlist.strings" "$output_dir/Contents/Resources/$locale.lproj/"
 done
 cp "Resources/Keymote.icns" "$output_dir/Contents/Resources/Keymote.icns"
+cp -R "Resources/ProfileIcons" "$output_dir/Contents/Resources/"
 signing_identity="${KEYMOTE_SIGNING_IDENTITY:-${SRI_VIBE_SIGNING_IDENTITY:-}}"
 if [[ -z "$signing_identity" ]]; then
   signing_identity="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development:.*\)"/\1/p' | head -n 1)"

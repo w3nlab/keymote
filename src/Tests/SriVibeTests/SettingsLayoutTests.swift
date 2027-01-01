@@ -118,6 +118,7 @@ import Testing
             settings.polishing
             settings.assistant
         }.frame(width: 720).padding(16).settingsControls(), "voice-models")
+        try await check(NoiseTestView(configuration: model.configuration, language: model.language), "noise-test")
         try await check(settings.assistant.frame(width: 560).padding(16).settingsControls(), "assistant-cloud")
         if let installed = LanguageModel.allCases.first(where: LanguageDownloads.shared.installed.contains) {
             model.useAssistantLanguage(installed)
@@ -144,5 +145,29 @@ import Testing
         hud.state = .preview
         hud.result = chinese ? "语音输入预览" : "Voice preview"
         try await check(VoiceOverlayView(hud: hud).frame(width: 380, height: 176), "result")
+    }
+}
+
+@Test @MainActor func builtInProfileIconsAreDecodable() throws {
+    let directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Resources/ProfileIcons")
+    for profile in AppProfile.allCases where profile != .default {
+        let url = directory.appending(path: profile.rawValue + ".png")
+        let icon = try #require(NSImage(contentsOf: url))
+        #expect(icon.isValid && icon.size.width == icon.size.height)
+    }
+}
+
+@Test @MainActor func developerToolIconsLinkToIndependentProfiles() throws {
+    var config = AppConfiguration()
+    let directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appending(path: "Resources/ProfileIcons")
+    for tool in DeveloperTool.tools {
+        let icon = try #require(NSImage(contentsOf: directory.appending(path: tool.id + ".png")))
+        #expect(icon.isValid && icon.size.width == icon.size.height)
+        let created = config.createProfile(name: tool.name, copying: .default, bundleIdentifier: tool.id, applicationName: tool.name)
+        let profile = try #require(created)
+        #expect(config.profile(forBundleIdentifier: tool.id) == profile)
+        #expect(config.bundleIdentifier(for: profile) == tool.id)
     }
 }

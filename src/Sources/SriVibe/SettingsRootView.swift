@@ -208,25 +208,23 @@ struct SettingsRootView: View {
                 SettingsSelector(title: t("appearance"), selection: Binding(get: { model.appearance }, set: model.setAppearance),
                                  choices: AppAppearance.allCases) { $0.title(model.language) }
             }
-            waveformRow(for: .default)
+            waveformRow
             let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: model.configuration.tvApplicationBundleIdentifier ?? "com.openai.chat")
             SettingsLink(title: localized("启动目标应用", "Launch target app"), value: model.tvApplicationName,
                          icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) }) { model.chooseTVApplication() }
         }
     }
 
-    private func waveformRow(for profile: AppProfile) -> some View {
+    private var waveformRow: some View {
         let title = localized("胶囊波形", "Capsule waveform")
-        let preset = model.configuration.waveform(for: profile)
-        let options: [CapsuleWaveform?] = (profile == .default ? [] : [nil]) + CapsuleWaveform.allCases.map { Optional($0) }
+        let preset = model.configuration.waveform(for: .default)
         return SettingsRow(title: title) {
             WaveformPreview(preset: preset)
             SettingsSelector(title: title, selection: Binding(
-                get: { profile == .default ? preset : model.configuration.waveformOverride(for: profile) },
-                set: { model.setWaveform($0, for: profile) }
-            ), choices: options) { choice in
+                get: { preset },
+                set: { model.setWaveform($0, for: .default) }
+            ), choices: CapsuleWaveform.allCases) { choice in
                 switch choice {
-                case .none: localized("跟随默认", "Use default")
                 case .bars: localized("条形", "Bars")
                 case .line: localized("线条", "Line")
                 }
@@ -250,9 +248,8 @@ struct SettingsRootView: View {
                         ForEach(model.profiles, id: \.self) { profile in
                             SettingsSelectableRow(selected: selectedProfile == profile) { selectedProfile = profile } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: profile.symbol)
-                                        .font(.system(size: 15))
-                                        .frame(width: 22)
+                                    ProfileIcon(bundleID: model.configuration.bundleIdentifier(for: profile),
+                                                fallback: profile.symbol)
                                     Text(model.profileName(profile))
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
@@ -315,8 +312,6 @@ struct SettingsRootView: View {
                     }
                 }
                 .padding([.horizontal, .top])
-                waveformRow(for: selectedProfile)
-                    .padding(.horizontal)
                 layoutEditor
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -547,9 +542,28 @@ struct CreateProfileSheet: View {
             }
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label(text("关联应用（可选）", "Linked app (optional)"), systemImage: "app")
+                    Label(text("关联应用（可选）", "App (optional)"), systemImage: "app")
                         .font(KMTheme.heading)
                     Spacer()
+                    Menu(text("开发工具", "Dev tools")) {
+                        ForEach(DeveloperTool.tools) { tool in
+                            Button {
+                                if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name == applicationName {
+                                    name = tool.name
+                                }
+                                bundleIdentifier = tool.id
+                                applicationName = tool.name
+                            } label: {
+                                if let icon = ProfileIcon.bundled[tool.id] {
+                                    Label { Text(tool.name) } icon: { Image(nsImage: icon) }
+                                } else {
+                                    Text(tool.name)
+                                }
+                            }
+                            .disabled(model.configuration.customProfiles?.contains { $0.bundleIdentifier == tool.id } == true)
+                        }
+                    }
+                    .fixedSize()
                     Button(text("选择应用…", "Choose app…")) {
                         if let app = model.chooseProfileApplication() {
                             bundleIdentifier = app.identifier
@@ -559,6 +573,7 @@ struct CreateProfileSheet: View {
                 }
                 if let applicationName {
                     HStack {
+                        ProfileIcon(bundleID: bundleIdentifier, fallback: "app")
                         Text(applicationName)
                         Spacer()
                         Button(text("移除", "Remove")) {
@@ -609,6 +624,81 @@ private struct MappingRow: View {
             Text(button.title(model.language)).font(KMTheme.heading)
             MappingPickerRow(model: model, profile: profile, button: button)
         }
+    }
+}
+
+struct DeveloperTool: Identifiable {
+    let id: String
+    let name: String
+
+    static let tools = [
+        DeveloperTool(id: "com.microsoft.VSCode", name: "Visual Studio Code"),
+        DeveloperTool(id: "com.todesktop.230313mzl4w4u92", name: "Cursor"),
+        DeveloperTool(id: "dev.zed.Zed", name: "Zed"),
+        DeveloperTool(id: "com.apple.dt.Xcode", name: "Xcode"),
+        DeveloperTool(id: "com.google.android.studio", name: "Android Studio"),
+        DeveloperTool(id: "com.googlecode.iterm2", name: "iTerm2"),
+        DeveloperTool(id: "com.github.GitHubClient", name: "GitHub Desktop"),
+        DeveloperTool(id: "com.tinyapp.TablePlus", name: "TablePlus"),
+        DeveloperTool(id: "com.anthropic.claudefordesktop", name: "Claude")
+    ]
+}
+
+private struct ProfileIcon: View {
+    let bundleID: String?
+    let fallback: String
+    @State private var installedIcon: NSImage?
+
+    static let bundled: [String: NSImage] = {
+        var directory = Bundle.main.resourceURL?.appending(path: "ProfileIcons")
+        #if DEBUG
+        if Bundle.main.bundleURL.pathExtension != "app" {
+            directory = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appending(path: "Resources/ProfileIcons")
+        }
+        #endif
+        guard let directory else { return [:] }
+        var images: [String: NSImage] = [:]
+        let config = AppConfiguration()
+        for profile in AppProfile.allCases {
+            guard let id = config.bundleIdentifier(for: profile) else { continue }
+            images[id] = NSImage(contentsOf: directory.appending(path: profile.rawValue + ".png"))
+        }
+        for tool in DeveloperTool.tools {
+            let image = NSImage(contentsOf: directory.appending(path: tool.id + ".png"))
+            image?.size = NSSize(width: 20, height: 20)
+            images[tool.id] = image
+        }
+        return images
+    }()
+
+    private var bundledIcon: NSImage? { bundleID.flatMap { Self.bundled[$0] } }
+
+    var body: some View {
+        Group {
+            if let icon = bundledIcon ?? installedIcon {
+                Image(nsImage: icon).renderingMode(.original).resizable().scaledToFit()
+            } else {
+                Image(systemName: fallback).font(.system(size: 15))
+            }
+        }
+        .frame(width: 22, height: 22)
+        .accessibilityHidden(true)
+        .onChange(of: bundleID, initial: true) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private func refresh() {
+        let workspace = NSWorkspace.shared
+        guard bundledIcon == nil, let bundleID, !bundleID.isEmpty,
+              let url = workspace.urlForApplication(withBundleIdentifier: bundleID),
+              FileManager.default.fileExists(atPath: url.path) else {
+            installedIcon = nil
+            return
+        }
+        installedIcon = workspace.icon(forFile: url.path)
     }
 }
 

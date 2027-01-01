@@ -83,16 +83,6 @@ public final class ConfigurationStore {
             }
             configuration.mappings[profile] = mapping
         }
-        // Add the Back long-press default for configurations created before the
-        // quit-current-application action existed, without replacing a choice
-        // the user has already made for that gesture.
-        for profile in AppProfile.allCases {
-            guard var mapping = configuration.mappings[profile],
-                  !mapping.bindings.contains(where: { $0.button == .back && $0.gesture == .hold })
-            else { continue }
-            mapping.set(.quitApplication, for: .back, gesture: .hold)
-            configuration.mappings[profile] = mapping
-        }
         // Existing configurations predate the TV-hold binding. Add the new
         // default only when the user has not assigned that gesture themselves.
         for profile in AppProfile.allCases {
@@ -103,6 +93,17 @@ public final class ConfigurationStore {
             configuration.mappings[profile] = mapping
         }
         configuration.initializeModelMappings()
+        // Apply once to the authoritative Apple table, including profiles
+        // copied from the old defaults. Later manual assignments must survive.
+        if value.siriPowerDefaultsVersion == nil {
+            for profile in configuration.profiles {
+                guard var mapping = configuration.modelMappings?[apple]?[profile],
+                      mapping.action(for: .back, gesture: .hold) == .quitApplication else { continue }
+                mapping.set(.none, for: .back, gesture: .hold)
+                configuration.modelMappings?[apple]?[profile] = mapping
+            }
+            configuration.siriPowerDefaultsVersion = 1
+        }
         // New model mappings are authoritative; Apple legacy migrations above
         // must not rewrite choices saved by the multi-remote editor.
         configuration.removeDeletedProfileMappings()
@@ -110,7 +111,7 @@ public final class ConfigurationStore {
         let previous = configuration.smartVoice?.advanced
         configuration.smartVoice?.advanced?.upgradeDefaults(
             previouslyMigrated: legacyVoice?.smartVoice?.advanced?.sharingEnabled != nil)
-        if value.gestureTimingVersion == nil || legacyVoice?.needsMigration == true || previous != configuration.smartVoice?.advanced {
+        if value.siriPowerDefaultsVersion == nil || value.gestureTimingVersion == nil || legacyVoice?.needsMigration == true || previous != configuration.smartVoice?.advanced {
             save(configuration)
         }
         return configuration

@@ -1,3 +1,4 @@
+import AVFoundation
 import KeymoteASR
 import SwiftUI
 import SriVibeCore
@@ -332,6 +333,8 @@ struct VoiceSettingsView: View {
 
     var recognition: some View {
         SettingsSection(title: l("语音识别","Speech recognition"), symbol: "waveform") {
+            RecognitionAudioSettings(model: model)
+            KMTheme.line.frame(height: 1)
             let spoken = l("输入语言","Spoken language")
             SettingsRow(title: spoken) {
                 SettingsSelector(title: spoken, selection: Binding(get: { model.speechRecognitionLanguage }, set: model.setSpeechRecognitionLanguage),
@@ -557,6 +560,57 @@ extension WritingContext {
         case .notes: "笔记"
         case .terminal: "终端"
         case .coding: "AI 编程"
+        }
+    }
+}
+
+private struct RecognitionAudioSettings: View {
+    @ObservedObject var model: AppModel
+    @State private var showNoiseTest = false
+    @State private var inputs = VoiceAudio.inputs
+    private var prefs: Binding<AdvancedVoice> { $model.voiceOptions.preferences }
+    private var values: AdvancedVoice { model.voiceOptions.preferences }
+    private func l(_ zh: String, _ en: String) -> String { model.language == .chinese ? zh : en }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSwitch(title: l("本地降噪与人声检测", "Local noise suppression and voice detection"),
+                detail: l("抑制回声和背景噪声，整段无人声时不上传。蓝牙麦克风跳过系统降噪，仍会检测人声。",
+                          "Reduce echo and noise and skip uploads without speech. Bluetooth microphones skip system noise suppression but still detect speech."),
+                isOn: Binding(get: { values.usesLocalVoiceProcessing },
+                              set: { model.voiceOptions.preferences.localVoiceProcessing = $0 }))
+            let environment = l("录音环境", "Recording environment")
+            SettingsRow(title: environment, detail: values.usesLocalVoiceProcessing
+                ? l("自动模式在录音开始后检测。手动选择会保留，下次录音生效。",
+                    "Automatic detection starts with recording. Manual choices apply from the next recording.")
+                : l("开启上方的降噪开关后生效。", "Enable noise suppression above to use this setting.")) {
+                SettingsSelector(title: environment, selection: Binding(
+                    get: { values.recordingEnvironment ?? .automatic },
+                    set: { model.voiceOptions.preferences.recordingEnvironment = $0 }
+                ), choices: RecordingEnvironment.allCases) { $0.title(model.language == .chinese) }
+                    .disabled(!values.usesLocalVoiceProcessing)
+            }
+            SettingsRow(title: l("麦克风", "Microphone")) {
+                let ids = inputs.map(\.id)
+                let offline = !values.microphone.isEmpty && !ids.contains(values.microphone)
+                SettingsSelector(title: l("麦克风", "Microphone"), selection: prefs.microphone,
+                                 choices: [""] + ids + (offline ? [values.microphone] : [])) { id in
+                    id.isEmpty ? l("系统默认", "System default") :
+                        inputs.first { $0.id == id }?.name ?? l("离线，回退为默认设备", "Offline · default fallback")
+                }
+            }
+            SettingsLink(title: l("降噪测试", "Noise reduction test"), value: l("对比识别结果", "Compare transcripts")) {
+                showNoiseTest = true
+            }
+        }
+        .sheet(isPresented: $showNoiseTest) {
+            NoiseTestView(configuration: model.configuration, language: model.language)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
+            inputs = VoiceAudio.inputs
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
+            inputs = VoiceAudio.inputs
         }
     }
 }

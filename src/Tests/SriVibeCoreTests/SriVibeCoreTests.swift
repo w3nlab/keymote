@@ -48,7 +48,7 @@ import Foundation
     #expect(config.holdThresholdMilliseconds == 400)
     #expect(config.doubleTapIntervalMilliseconds == 200)
     #expect(config.mappings[.terminal]?.action(for: .center, gesture: .tap) == .confirm)
-    #expect(config.mappings[.default]?.action(for: .back, gesture: .hold) == .quitApplication)
+    #expect(config.mappings[.default]?.action(for: .back, gesture: .hold) == RemoteAction.none)
     #expect(config.mappings[.chatGPT]?.action(for: .playPause, gesture: .tap) == RemoteAction.none)
     #expect(config.mappings[.chatGPT]?.action(for: .tv, gesture: .hold) == .useDefault)
     #expect(config.mappings[.terminal]?.action(for: .playPause, gesture: .tap) == RemoteAction.none)
@@ -86,6 +86,8 @@ import Foundation
     let adapter = AppleSiriRemoteA2854Adapter()
     #expect(adapter.vendorID == 0x004C)
     #expect(adapter.productID == 0x0315)
+    #expect(adapter.button(for: .init(page: 0x0C, usage: 0x30)) == .power)
+    #expect(adapter.button(for: .init(page: 0x01, usage: 0x30)) == nil)
     #expect(adapter.button(for: .init(page: 0x0C, usage: 0x42)) == .up)
     #expect(adapter.button(for: .init(page: 0x0C, usage: 0x80)) == .center)
     #expect(adapter.button(for: .init(page: 0x0C, usage: 0x60)) == .tv)
@@ -145,7 +147,7 @@ import Foundation
     #expect(reassigned.button(for: .init(page: 7, usage: 0x3E)) == nil)
     #expect(RemoteAdapterRegistry.adapter(vendorID: 0x2717, productID: 0x32B8)?.identifier == adapter.identifier)
     #expect(RemoteAdapterRegistry.adapter(vendorID: 0x2717, productID: 0xFFFF) == nil)
-    #expect(!AppleSiriRemoteA2854Adapter().supportedButtons.contains(.power))
+    #expect(AppleSiriRemoteA2854Adapter().supportedButtons.contains(.power))
     #expect(adapter.supportedButtons.contains(.tv))
 }
 
@@ -335,4 +337,88 @@ import Foundation
     store.save(AppConfiguration(holdThresholdMilliseconds: 600, doubleTapIntervalMilliseconds: 300))
     #expect(store.load().holdThresholdMilliseconds == 600)
     #expect(store.load().doubleTapIntervalMilliseconds == 300)
+}
+
+@Test func siriPowerDefaultsMigrateWithoutChangingSavedBindings() throws {
+    let apple = RemoteAdapterRegistry.appleID
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = ConfigurationStore(defaults: defaults)
+    var config = AppConfiguration()
+    for profile in AppProfile.allCases {
+        #expect(config.resolvedAction(for: .power, gesture: .tap, profile: profile, modelID: apple) == .quitApplication)
+    }
+    for profile in AppProfile.allCases {
+        config.mappings[profile]?.bindings.removeAll { $0.button == .power && $0.gesture == .tap }
+    }
+    config.setAction(.escape, for: .power, gesture: .tap, profile: .chrome, modelID: apple)
+    store.save(config)
+    var loaded = store.load()
+    #expect(loaded.resolvedAction(for: .power, gesture: .tap, profile: .terminal, modelID: apple) == .quitApplication)
+    #expect(loaded.resolvedAction(for: .power, gesture: .tap, profile: .chrome, modelID: apple) == .escape)
+    #expect(loaded.resolvedAction(for: .power, gesture: .tap, profile: .default, modelID: RemoteAdapterRegistry.mircID) == .none)
+    loaded.setAction(.none, for: .power, gesture: .tap, profile: .default, modelID: apple)
+    store.save(loaded)
+    #expect(store.load().resolvedAction(for: .power, gesture: .tap, profile: .terminal, modelID: apple) == .none)
+}
+
+@Test func siriPowerTapHoldAndRepeatedInput() {
+    var engine = ButtonGestureEngine(holdThresholdMilliseconds: 400, doubleTapIntervalMilliseconds: 200)
+    let now = Date()
+    engine.press(.power, at: now)
+    engine.press(.power, at: now.addingTimeInterval(0.02))
+    #expect(engine.release(.power, at: now.addingTimeInterval(0.06)).isEmpty)
+    #expect(engine.advance(to: now.addingTimeInterval(0.3)) == [.perform(.power, .tap)])
+    #expect(engine.advance(to: now.addingTimeInterval(0.6)).isEmpty)
+    engine.press(.power, at: now.addingTimeInterval(1))
+    #expect(engine.release(.power, at: now.addingTimeInterval(1.6)) == [.perform(.power, .hold)])
+    for gesture in [ButtonGesture.hold, .doubleTap] {
+        #expect(AppConfiguration().resolvedAction(for: .power, gesture: gesture, profile: .default,
+                                                  modelID: RemoteAdapterRegistry.appleID) == .none)
+    }
+}
+
+@Test func migrateBackHoldOnceOnSiriRemoteOnly() throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let store = ConfigurationStore(defaults: defaults)
+    let apple = RemoteAdapterRegistry.appleID
+    let mirc = RemoteAdapterRegistry.mircID
+    var old = AppConfiguration()
+    old.siriPowerDefaultsVersion = nil
+    for profile in AppProfile.allCases {
+        #expect(old.resolvedAction(for: .back, gesture: .hold, profile: profile, modelID: apple) == .none)
+        old.mappings[profile]?.set(.quitApplication, for: .back, gesture: .hold)
+    }
+    store.save(old)
+    #expect(store.load().resolvedAction(for: .back, gesture: .hold, profile: .default, modelID: apple) == .none)
+    old.setAction(.confirm, for: .back, gesture: .hold, profile: .chrome, modelID: apple)
+    old.setAction(.quitApplication, for: .back, gesture: .hold, profile: .default, modelID: mirc)
+    store.save(old)
+    var loaded = store.load()
+    #expect(loaded.resolvedAction(for: .back, gesture: .tap, profile: .default, modelID: apple) == .escape)
+    #expect(loaded.resolvedAction(for: .back, gesture: .hold, profile: .terminal, modelID: apple) == .none)
+    #expect(loaded.resolvedAction(for: .back, gesture: .hold, profile: .chrome, modelID: apple) == .confirm)
+    #expect(loaded.resolvedAction(for: .back, gesture: .hold, profile: .default, modelID: mirc) == .quitApplication)
+    #expect(loaded.resolvedAction(for: .power, gesture: .tap, profile: .default, modelID: apple) == .quitApplication)
+    loaded.setAction(.quitApplication, for: .back, gesture: .hold, profile: .default, modelID: apple)
+    store.save(loaded)
+    #expect(store.load().resolvedAction(for: .back, gesture: .hold, profile: .default, modelID: apple) == .quitApplication)
+}
+
+@Test func profileIconsUseLinkedApplicationInsteadOfShortcutSource() throws {
+    var config = AppConfiguration()
+    #expect(config.bundleIdentifier(for: .default) == nil)
+    for profile in AppProfile.allCases where profile != .default {
+        let identifier = try #require(config.bundleIdentifier(for: profile))
+        #expect(AppProfile.forBundleIdentifier(identifier) == profile)
+    }
+    let unlinkedID = config.createProfile(name: "Unlinked", copying: .chrome)
+    let unlinked = try #require(unlinkedID)
+    let linkedID = config.createProfile(name: "Linked", copying: .terminal, bundleIdentifier: "org.example.Editor")
+    let linked = try #require(linkedID)
+    #expect(config.bundleIdentifier(for: unlinked) == nil)
+    #expect(config.bundleIdentifier(for: linked) == "org.example.Editor")
 }

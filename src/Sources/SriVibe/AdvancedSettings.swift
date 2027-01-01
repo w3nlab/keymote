@@ -5,12 +5,6 @@ struct AdvancedSettings: View {
     @ObservedObject var model: AppModel
     @ObservedObject var metrics: VoiceMetrics
     @State private var confirmClear = false
-    @State private var inputs = VoiceAudio.inputs
-    @State private var test: VoiceTranscriptionService?
-    @State private var task: Task<Void, Never>?
-    @State private var meter = 0.0
-    @State private var meterStatus = ""
-    @State private var error = ""
     @State private var mode = VoiceMode.dictate
     @State private var trigger = "mouse.2"
     private var prefs: Binding<AdvancedVoice> { $model.voiceOptions.preferences }
@@ -58,72 +52,8 @@ struct AdvancedSettings: View {
             ).settingsNote()
         }
     }
-    private func stopTest() {
-        task?.cancel()
-        task = nil
-        test?.onInterruption = nil
-        test?.cancel()
-        test = nil
-        meter = 0
-        meterStatus = ""
-    }
-    private func toggleTest() {
-        if test != nil {
-            stopTest()
-            return
-        }
-        error = ""
-        let service = VoiceTranscriptionService(model.configuration, metering: true)
-        test = service
-        service.onInterruption = {
-            error = L10n.error(VoiceTranscriptionError.noInput, model.language)
-            stopTest()
-        }
-        task = Task {
-            do {
-                try await service.start()
-                try Task.checkCancellation()
-                for _ in 0..<150 {
-                    if values.usesLocalVoiceProcessing {
-                        if service.bluetoothInput {
-                            meterStatus = l("蓝牙麦克风 · 跳过系统降噪", "Bluetooth microphone · system noise suppression skipped")
-                        } else {
-                            meterStatus = service.processingActive ? l("本地降噪已启用", "Noise suppression active")
-                                : l("设备不支持降噪，已回退到普通录音", "Standard capture · noise suppression unavailable")
-                        }
-                    }
-                    try await Task.sleep(for: .milliseconds(100))
-                    meter = service.level
-                }
-            } catch { if !Task.isCancelled { self.error = L10n.error(error, model.language) } }
-            service.cancel()
-            if test === service { stopTest() }
-        }
-    }
     private var audio: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                let ids = inputs.map(\.id)
-                let offline = !values.microphone.isEmpty && !ids.contains(values.microphone)
-                SettingsSelector(title: l("麦克风", "Microphone"), selection: prefs.microphone,
-                                 choices: [""] + ids + (offline ? [values.microphone] : [])) { id in
-                    id.isEmpty ? l("系统默认", "System default") :
-                        inputs.first { $0.id == id }?.name ?? l("离线，回退为默认设备", "Offline · default fallback")
-                }.disabled(test != nil)
-                Button(l("刷新", "Refresh")) { inputs = VoiceAudio.inputs }
-                Button(test == nil ? l("测试电平", "Test level") : l("停止", "Stop"), action: toggleTest)
-            }
-            if test != nil {
-                ProgressView(value: meter)
-                if !meterStatus.isEmpty { Text(meterStatus).settingsNote() }
-            }
-            if !error.isEmpty { Text(error).foregroundStyle(KMTheme.warning) }
-            Toggle(l("本地降噪与人声检测", "Local noise suppression and voice detection"), isOn: Binding(
-                get: { values.usesLocalVoiceProcessing },
-                set: { model.voiceOptions.preferences.localVoiceProcessing = $0 }
-            )).disabled(test != nil)
-            Text(l("录音时抑制回声和背景噪声，整段无人声时不上传。蓝牙麦克风跳过系统降噪以加快启动，仍会检测人声。",
-                   "Reduce echo and noise and skip uploads without speech. Bluetooth microphones skip system noise suppression for faster startup. Speech detection still runs.")).settingsNote()
             Toggle(l("语音输入提示音", "Voice input sounds"), isOn: prefs.sound)
             Text(l("开始、结束、取消和设备中断各有不同提示音。输入完成、识别失败和未识别到内容时也会提示。终端在发出粘贴操作时提示。",
                    "Distinct sounds for start, stop, cancellation, device interruption, insertion, transcription errors and no speech. In terminals, the insertion sound plays when paste is sent.")).settingsNote()
@@ -137,7 +67,7 @@ struct AdvancedSettings: View {
             } else {
                 Toggle(l("录音时降低支持的输出设备音量", "Lower supported output volume during recording"), isOn: prefs.duck)
             }
-        }.onDisappear { stopTest() }
+        }
     }
     private var quality: some View {
         let config = model.configuration.polishingCloudConfiguration

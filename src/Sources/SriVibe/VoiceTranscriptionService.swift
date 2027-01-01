@@ -132,6 +132,17 @@ final class AudioCaptureSink: @unchecked Sendable {
     private var lastSound = 0
     private var lastPreview = 0
 
+    // Separate cursor from live preview, including when the microphone changes.
+    var environmentStart: Int { lock.withLock { pcm.count } }
+    func environmentSample(from offset: Int) -> Data? {
+        let sample: Data? = lock.withLock {
+            let end = offset + 2 * Int(rate)
+            guard !closed, failure == nil, offset >= 0, end <= pcm.count else { return nil }
+            return pcm.subdata(in: offset..<end)
+        }
+        return sample.map(wav)
+    }
+
     func previewAudio() -> (wav: Data, includesStart: Bool)? {
         let samples: (Data, Bool)? = lock.withLock {
             guard !closed, failure == nil, lastSound > lastPreview,
@@ -294,32 +305,32 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         deinit { task.cancel(); worker?.cancel() }
     }
 
-    nonisolated static func retryInput<T>(_ options: AdvancedVoice,
+    nonisolated static func retryInput<T>(_ options: AdvancedVoice, bluetooth: Bool = false,
                                            attempt: (AdvancedVoice, Int) async throws -> T) async throws -> T {
         var selected = options
-        for index in 0...3 {
+        let delays = bluetooth ? [200, 450, 800, 1100] : [0, 100, 250]
+        for index in 0...delays.count {
             try Task.checkCancellation()
             do { return try await attempt(selected, index) }
             catch is CancellationError { throw CancellationError() }
             catch {
-                guard index < 3 else { throw VoiceTranscriptionError.noInput }
+                guard index < delays.count else { throw VoiceTranscriptionError.noInput }
                 VoiceEngine.cache.clear()
-                // Retry fresh immediately, then allow Core Audio to settle.
-                if index >= 1 {
-                    selected.microphone = ""
-                    try await Task.sleep(for: .milliseconds(index == 1 ? 100 : 250))
-                }
+                // Keep the preferred headset through profile negotiation.
+                if index >= (bluetooth ? 3 : 1) { selected.microphone = "" }
+                if delays[index] > 0 { try await Task.sleep(for: .milliseconds(delays[index])) }
             }
         }
         throw VoiceTranscriptionError.noInput
     }
 
     private static func launch(_ options: AdvancedVoice, prepared: Task<PreparedInput, Error>?,
-                               continuing: AudioCaptureSink? = nil) -> Task<PreparedInput, Error> {
+                               continuing: AudioCaptureSink? = nil, fresh: Bool = false) -> Task<PreparedInput, Error> {
         Task.detached(priority: .userInitiated) {
             let ready = await prepared?.result
-            return try await retryInput(options) { selected, index in
-                let route = VoiceEngineKey.current(selected)
+            let initial = VoiceEngineKey.current(options)
+            return try await retryInput(options, bluetooth: initial.bluetoothInput) { selected, index in
+                let route = index == 0 ? initial : VoiceEngineKey.current(selected)
                 var warm = index == 0 ? ready : nil
                 if case .success(let input) = warm, input.route != route {
                     input.detach(recycle: false)
@@ -332,10 +343,11 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                         input = try warm.get()
                     } else {
                         let actual = enhanced == route.processing ? route : .current(selected, enhanced: false)
-                        input = try PreparedInput(route: actual, fresh: index > 0 || continuing != nil,
+                        input = try PreparedInput(route: actual, fresh: fresh || index > 0 || continuing != nil,
                                                   continuing: continuing)
                     }
-                    guard input.route == VoiceEngineKey.current(selected, enhanced: enhanced) else {
+                    let current = VoiceEngineKey.current(selected, enhanced: enhanced)
+                    guard input.route == current || (input.route.bluetoothInput && input.route.acceptsInput(current)) else {
                         input.detach(recycle: false)
                         throw VoiceTranscriptionError.deviceChanged
                     }
@@ -345,7 +357,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                 guard let started else { throw VoiceTranscriptionError.noInput }
                 if started.route.bluetoothInput {
                     do {
-                        try await started.capture.waitForFrames { started.engine.isRunning }
+                        try await started.capture.waitForFrames(timeout: .seconds(2)) { started.engine.isRunning }
                     } catch {
                         started.detach(recycle: false)
                         throw error
@@ -382,8 +394,43 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var recovery: Task<Void, Never>?
     private var runningInput: PreparedInput?
     var startupTiming: String? { runningInput?.timing }
-    var bluetoothInput: Bool { runningInput?.route.bluetoothInput == true }
     private(set) var processingActive = false
+    private(set) var environment: RecordingEnvironment = .standard
+    private var environmentTask: Task<Void, Never>?
+    private static var recentEnvironment: (route: VoiceEngineKey, time: ContinuousClock.Instant, preset: RecordingEnvironment)?
+
+    private func selectEnvironment(_ input: PreparedInput, offset: Int) {
+        environmentTask?.cancel()
+        environmentTask = nil
+        environment = options.environment
+        guard environment == .automatic else { return }
+        let route = input.route
+        environment = .standard
+        if !input.fallback, let recent = Self.recentEnvironment, recent.route == route,
+           ContinuousClock.now - recent.time < .seconds(600) {
+            environment = recent.preset
+        }
+        // Do not wait for this work on stop. Short utterances use the most
+        // recent match for this route, or standard capture on a cold start.
+        environmentTask = Task { [weak self, weak input] in
+            guard let input else { return }
+            defer { if !Task.isCancelled { self?.environmentTask = nil } }
+            do {
+                try await Task.sleep(for: .milliseconds(1000))
+                for _ in 0..<10 {
+                    if let sample = input.capture.environmentSample(from: offset) {
+                        let match = try await VoiceActivity.environment(sample)
+                        guard !Task.isCancelled, let self, self.runningInput === input else { return }
+                        self.environment = match
+                        if !input.fallback { Self.recentEnvironment = (route, .now, match) }
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch { return }
+        }
+    }
+
     private let engine: any RecognitionEngine
     private let language: String?
     private let retainAudio: Bool
@@ -406,6 +453,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         self.warmup = warmup
         self.metering = metering
         options = configuration.smartVoice?.preferences ?? .init()
+        environment = options.environment == .automatic ? .standard : options.environment
         engine = configuration.recognizer(gateway: gateway)
         language = configuration.speechRecognitionLanguage?.languageCode
         retainAudio = configuration.smartVoice?.preferences.audio == true && configuration.smartVoice?.saveHistory != false
@@ -434,7 +482,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
             warmup = nil
             if sink == nil && Self.recording === self { Self.recording = nil }
         }
-        let worker = warmup?.worker ?? Self.launch(options, prepared: warmup?.task)
+        let worker = warmup?.worker ?? Self.launch(options, prepared: warmup?.task, fresh: metering)
         startup = worker
         let input = try await withTaskCancellationHandler {
             try await worker.value
@@ -448,7 +496,8 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         if options.sound { VoiceSound.recording.play() }
     }
 
-    private func install(_ input: PreparedInput) {
+    private func install(_ input: PreparedInput, offset: Int = 0) {
+        selectEnvironment(input, offset: offset)
         runningInput = input
         sink = input.capture
         processingActive = input.enhanced
@@ -475,8 +524,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         // attempts. Keep using the default until the next device list change.
         if input.route.microphone.isEmpty && !devicesChanged { selected.microphone = "" }
         let current = VoiceEngineKey.current(selected, enhanced: input.enhanced)
-        if !input.engine.isRunning || current.input != input.route.input || current.bluetoothInput != input.route.bluetoothInput ||
-            current.sampleRate != input.route.sampleRate || current.microphone != input.route.microphone {
+        if !input.engine.isRunning || !input.route.acceptsInput(current) {
             switchInput(input)
         }
     }
@@ -492,6 +540,10 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         runningInput = nil
         input.detach(recycle: false)
         VoiceEngine.cache.clear()
+        environmentTask?.cancel()
+        environmentTask = nil
+        environment = options.environment == .automatic ? .standard : options.environment
+        let offset = input.capture.environmentStart
         let worker = Self.launch(options, prepared: nil, continuing: input.capture)
         startup = worker
         recovery = Task { [weak self] in
@@ -503,7 +555,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                 }
                 self.startup = nil
                 self.recovery = nil
-                self.install(next)
+                self.install(next, offset: offset)
             } catch {
                 guard let self, !Task.isCancelled, Self.recording === self else { return }
                 self.interrupted = true
@@ -530,12 +582,15 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         guard !metering, let local = engine as? LocalRecognizer, let sink, previewTask == nil else { return }
         let interval = local.settings.previewIntervalMS ?? 500
         guard interval > 0 else { return }
-        previewTask = Task { [language, keywords, verify = options.usesLocalVoiceProcessing] in
+        previewTask = Task { [weak self, language, keywords, verify = options.usesLocalVoiceProcessing] in
             do {
                 while !Task.isCancelled {
                     try await Task.sleep(for: .milliseconds(max(300, interval)))
                     guard let clip = sink.previewAudio() else { continue }
-                    let request = RecognitionRequest(audio: clip.wav, language: language, keywords: keywords)
+                    guard let environment = self?.environment else { return }
+                    let audio = try await environment.filtered(clip.wav)
+                    try Task.checkCancellation()
+                    let request = RecognitionRequest(audio: audio, language: language, keywords: keywords)
                     // Only one preview in flight. Cancelling the worker itself would
                     // unload the warm model just before the full recording arrives.
                     let text = try await Task.detached(priority: .utility) {
@@ -543,7 +598,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                     }.value
                     try Task.checkCancellation()
                     let draft = verify ? try await VoiceActivity.verifiedLocalText(
-                        text, audio: clip.wav, includesStart: clip.includesStart) : text
+                        text, audio: audio, includesStart: clip.includesStart) : text
                     try Task.checkCancellation()
                     if let draft { publish(draft.trimmingCharacters(in: .whitespacesAndNewlines)) }
                 }
@@ -555,6 +610,8 @@ final class VoiceTranscriptionService: SpeechRecognizer {
 
     private func endCapture(discard:Bool) throws {
         defer { playback = nil }
+        environmentTask?.cancel()
+        environmentTask = nil
         previewTask?.cancel()
         previewTask = nil
         removeObserver()
@@ -566,13 +623,24 @@ final class VoiceTranscriptionService: SpeechRecognizer {
         sink = nil
         if Self.recording === self { Self.recording = nil }
         if let input = runningInput {
-            input.detach(recycle: input.engine.isRunning && !interrupted)
+            input.detach(recycle: !metering && input.engine.isRunning && !interrupted)
             runningInput = nil
         }
         if options.sound {
             VoiceSound.captureEnded(discard: discard, interrupted: interrupted, metering: metering).play()
         }
         if !discard { try finalizeRecording(capture) }
+    }
+
+    // Only the explicit A/B test consumes unprocessed metering audio.
+    func takeTestAudio() throws -> Data {
+        guard metering, !options.usesLocalVoiceProcessing, !interrupted, sink != nil else {
+            throw VoiceTranscriptionError.notRecording
+        }
+        defer { pendingAudio = nil }
+        try endCapture(discard: false)
+        guard let pendingAudio else { throw VoiceTranscriptionError.emptyRecording }
+        return pendingAudio
     }
 
     func finalizeRecording(_ capture: AudioCaptureSink) throws {
@@ -599,7 +667,10 @@ final class VoiceTranscriptionService: SpeechRecognizer {
                     throw VoiceTranscriptionError.emptyRecording
                 }
             }
-            pendingAudio = compact
+            let filtered = try await environment.filtered(compact)
+            try Task.checkCancellation()
+            guard pendingAudio != nil else { throw CancellationError() }
+            pendingAudio = filtered
             preparedForRecognition = true
         }
         guard let audio = pendingAudio else { throw VoiceTranscriptionError.notRecording }

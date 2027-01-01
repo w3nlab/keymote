@@ -119,18 +119,20 @@ public struct AppProfile: RawRepresentable, CaseIterable, Codable, Hashable, Sen
         try container.encode(rawValue)
     }
 
+    fileprivate static let bundleIdentifiers: [AppProfile: String] = [
+        .terminal: "com.apple.Terminal",
+        .ghostty: "com.mitchellh.ghostty",
+        .otty: "io.appmakes.otty",
+        .rex: "com.superlogical.rex",
+        .kitty: "net.kovidgoyal.kitty",
+        .chrome: "com.google.Chrome",
+        .edge: "com.microsoft.edgemac",
+        .chatGPT: "com.openai.chat"
+    ]
+
     public static func forBundleIdentifier(_ identifier: String?) -> AppProfile {
-        switch identifier {
-        case "com.apple.Terminal": .terminal
-        case "com.mitchellh.ghostty": .ghostty
-        case "io.appmakes.otty": .otty
-        case "com.superlogical.rex": .rex
-        case "net.kovidgoyal.kitty": .kitty
-        case "com.google.Chrome": .chrome
-        case "com.microsoft.edgemac": .edge
-        case "com.openai.chat": .chatGPT
-        default: .default
-        }
+        guard let identifier else { return .default }
+        return bundleIdentifiers.first { $0.value == identifier }?.key ?? .default
     }
 
     public var supportsTabs: Bool {
@@ -185,6 +187,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     public var doubleTapIntervalMilliseconds: Int?
     /// Versioned so the old default timings are upgraded only once.
     public var gestureTimingVersion: Int?
+    // Older configurations assigned Quit to Back hold on the Siri Remote.
+    var siriPowerDefaultsVersion: Int?
     public var selectedDeviceID: String?
     /// Nil is retained for configurations saved before Dock visibility existed.
     public var showsInDock: Bool?
@@ -228,6 +232,10 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     public var profiles: [AppProfile] {
         AppProfile.allCases.filter { $0 == .default || !(deletedProfiles ?? []).contains($0) }
             + (customProfiles ?? []).map(\.id)
+    }
+
+    public func bundleIdentifier(for profile: AppProfile) -> String? {
+        AppProfile.bundleIdentifiers[profile] ?? customProfiles?.first { $0.id == profile }?.bundleIdentifier
     }
 
     public func profile(forBundleIdentifier identifier: String?) -> AppProfile {
@@ -300,6 +308,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
 
     public init(holdThresholdMilliseconds: Int = 400, doubleTapIntervalMilliseconds: Int? = 200, selectedDeviceID: String? = nil, showsInDock: Bool? = true, interfaceLanguage: AppLanguage? = .system, appearance: AppAppearance? = .system, tvApplicationBundleIdentifier: String? = nil, tvApplicationName: String? = nil, speechRecognitionLanguage: SpeechRecognitionLanguage? = .automatic, cloudTranscriptionProvider: CloudProvider? = .openAI, cloudProviders: [CloudProvider: CloudProviderConfiguration]? = nil, mappings: [AppProfile: ProfileMappings] = AppConfiguration.defaultMappings) {
         self.gestureTimingVersion = 1
+        self.siriPowerDefaultsVersion = 1
         self.holdThresholdMilliseconds = min(1_500, max(300, holdThresholdMilliseconds))
         self.doubleTapIntervalMilliseconds = doubleTapIntervalMilliseconds.map { min(800, max(150, $0)) }
         self.selectedDeviceID = selectedDeviceID
@@ -322,7 +331,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
             .init(button: .right, gesture: .tap, action: .arrowRight),
             .init(button: .center, gesture: .tap, action: .confirm),
             .init(button: .back, gesture: .tap, action: .escape),
-            .init(button: .back, gesture: .hold, action: .quitApplication),
+            .init(button: .back, gesture: .hold, action: .none),
             .init(button: .tv, gesture: .tap, action: .launchSelectedApplication),
             .init(button: .tv, gesture: .hold, action: .switchApplication),
             .init(button: .playPause, gesture: .tap, action: .togglePlayPause),
@@ -370,6 +379,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         // same safe default in the mapping UI.
         for profile in AppProfile.allCases {
             guard var mapping = mappings[profile] else { continue }
+            mapping.set(profile == .default ? .quitApplication : .useDefault, for: .power, gesture: .tap)
             for button in RemoteButton.allCases {
                 mapping.set(.none, for: button, gesture: .doubleTap)
             }
@@ -424,6 +434,15 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         }
         if modelMappings?[RemoteAdapterRegistry.mircID] == nil {
             modelMappings?[RemoteAdapterRegistry.mircID] = Self.mircDefaultMappings
+        }
+        // Older Siri Remote profiles predate the power key. Preserve explicit
+        // choices, including None, when reloading or copying profiles.
+        let apple = RemoteAdapterRegistry.appleID
+        for profile in profiles {
+            var mapping = modelMappings?[apple]?[profile] ?? mappings[profile] ?? ProfileMappings()
+            guard !mapping.bindings.contains(where: { $0.button == .power && $0.gesture == .tap }) else { continue }
+            mapping.set(profile == .default ? .quitApplication : .useDefault, for: .power, gesture: .tap)
+            modelMappings?[apple]?[profile] = mapping
         }
         // Add newly supported buttons without replacing saved assignments.
         for (profile, defaults) in Self.mircDefaultMappings where profiles.contains(profile) {

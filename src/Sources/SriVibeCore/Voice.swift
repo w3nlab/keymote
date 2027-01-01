@@ -184,6 +184,10 @@ public struct VoiceShortcut {
     }
 }
 
+public enum RecordingEnvironment: String, CaseIterable, Codable, Sendable {
+    case automatic, standard, office, road, rail, wind
+}
+
 public struct AdvancedVoice: Codable, Hashable, Sendable {
     public var original = true
     public var audio = true
@@ -230,6 +234,10 @@ public struct AdvancedVoice: Codable, Hashable, Sendable {
     public var pausesPlayback: Bool { pausePlayback ?? true }
     public var duck = false
     public var ducksOutput: Bool { duck && !pausesPlayback }
+    public var recordingEnvironment: RecordingEnvironment?
+    public var environment: RecordingEnvironment {
+        usesLocalVoiceProcessing ? recordingEnvironment ?? .automatic : .standard
+    }
     public var localVoiceProcessing: Bool?
     public var usesLocalVoiceProcessing: Bool { localVoiceProcessing ?? true }
     public var bindings = [String: VoiceMode]()

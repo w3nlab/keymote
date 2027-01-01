@@ -71,7 +71,7 @@ temporarily hides the audio stream. An empty result is checked again after 240 m
 at input readiness and 400 ms later, only while recording and until an action succeeds.
 For other sources Keymote tries explicit player menu actions, then temporary default
 output mute. Muted streams continue advancing.
-Stopping or cancelling schedules playback to resume after 350 ms so Bluetooth audio can settle. A new recording during that interval keeps playback paused. Microphone level tests do not
+Stopping or cancelling schedules playback to resume after 350 ms so Bluetooth audio can settle. A new recording during that interval keeps playback paused. Noise reduction tests do not
 pause media. Turn off playback pausing in audio settings to use optional volume reduction instead.
 
 Pressing Fn prepares the device without starting a recording. For dictation, releasing Fn confirms the shortcut. Once the secure
@@ -86,8 +86,7 @@ Voice stays off by default. Existing cloud selections are preserved.
 
 Choose **Settings → General → Capsule waveform** to preview and select **Bars**
 (the default) or **Line**. The line rests flat in silence and moves with speech.
-Under **Mappings → App profiles**, choose a waveform for a specific app or
-select **Use default**. The next recording uses the target app's preference.
+Previously saved app-specific waveform preferences still apply.
 
 | Operation | Mac | Apple Siri Remote A2854 |
 | --- | --- | --- |
@@ -211,13 +210,37 @@ New terms stay local until approved for cloud use. Existing terms retain prior
 permissions. Local correction learning covers all supported apps by default and can be limited to selected apps. Only verified dictations in supported fields qualify, for up to 30
 seconds. Suggestions require review. No terminal observation or sync is used.
 
-**Local noise suppression and voice detection** is on by default under Voice → Input, learning and statistics.
+**Voice → Speech recognition → Recording environment** defaults to Automatic.
+The first second of captured audio is classified locally. Repeated matches
+select a low-cut filter for office fans (70 Hz), road noise (90 Hz), trains
+and metros (110 Hz) or wind (140 Hz). Standard adds no filter. Choose a fixed
+preset to skip automatic detection. The choice takes effect on the next recording.
+Until detection completes, short clips use the last result for the same audio route
+for up to ten minutes, otherwise Standard. The filter applies to previews and
+the entire final recognition audio, including saved clips. It cannot isolate
+a speaker from announcements or conversations. Turning off local noise suppression disables this feature during normal dictation.
+
+**Voice → Speech recognition → Noise reduction test** records up to 30 seconds.
+The recording bypasses Apple Voice Processing, which cannot be toggled retroactively.
+Stop to compare the original transcript against the selected low-cut filter using
+the same recognizer, language and dictionary. The test starts with your fixed filter
+or Train if your usual mode is Automatic or Standard. In Automatic, an unmatched
+environment adds no filter. Choose another scene to reuse the same audio.
+The low-band RMS values use a 150 Hz low-pass on both recognizer inputs.
+This band includes speech, so a lower level does not prove better recognition.
+Identical audio skips the second request. Different audio can yield identical text.
+Only previously untested filters trigger another transcription. Cloud recognition
+uploads the clips and permitted terms to the configured provider and may incur charges.
+Clear or close the sheet to discard the clip and results. The test does not change
+your daily settings or add to history and usage statistics.
+
+**Local noise suppression and voice detection** is on by default under Voice → Speech recognition, alongside the recording environment and microphone selector.
 Apple Voice Processing handles echo cancellation, noise suppression and automatic gain during capture.
 For Bluetooth and Bluetooth LE microphones, Keymote uses standard input from the start of
 shortcut preparation to avoid extra headset mode changes. This keeps the selected microphone
 and local speech detection. Using Bluetooth headphones for playback alone does not change
 processing on a built-in or USB microphone.
-Unsupported setups fall back to standard capture. The level test reports which path was used.
+Unsupported setups fall back to standard capture.
 Before upload, Sound Analysis checks the recording locally for speech and whispers. Background-only
 detections skip the cloud request. Short recordings under 0.5 seconds, uncertain results and unavailable
 classifiers pass through the initial check. In local recognition, both live preview and final
@@ -244,8 +267,7 @@ Clear them in advanced voice settings or when clearing history.
 Time saved estimates dictation only, using 60 characters per minute until
 you adjust or measure your typing speed.
 
-**Input, learning and statistics** includes microphone selection, an offline
-level test, sound and attenuation options, additional key/mouse bindings,
+**Input, learning and statistics** includes sound and attenuation options, additional key/mouse bindings,
 quality presets and local metrics. Volume reduction is opt-in. Automatic quality, recording sounds, style suggestions, search and local metrics start enabled. Quick skips dictation polishing.
 Auto uses the configured enhanced model for edits, translations and dictations
 of at least 120 characters. Use **Voice → Assistant settings → Try assistant** to
@@ -352,6 +374,14 @@ The switch reflects the macOS login-item registration rather than a saved app
 preference. If approval is required, use **Open Login Items…** to allow Keymote
 in System Settings. Turning the switch off unregisters the login item.
 
+## Siri Remote power button
+
+On A2854, a short tap of Power (Consumer 0x0C / 0x30) sends Command-Q to
+the foreground app. Holding Back no longer quits the app. Change these actions
+in Mappings. Power hold and double tap are unassigned
+by default. macOS may separately handle Power as a lock or sleep request.
+Keymote does not change system power settings.
+
 ## Diagnose remote input
 
 For safe hardware calibration, run:
@@ -456,3 +486,24 @@ ASR_HELPERS="$PWD/dist/Keymote.app/Contents/Helpers" ASR_METAL=1 swift test --fi
 ### Local language engine
 
 The Apple Silicon build downloads the pinned llama.cpp b13833 XCFramework once, checks its SHA-256 digest, and embeds its arm64 slice and license. The signed helper uses pipes and has no listening socket. The context budget is 8,192 tokens. Large inputs may require splitting. See [local text processing validation](docs/local-text-validation.md).
+
+### App profile icons
+
+The button mapping sidebar loads the eight preset PNGs from `Resources/ProfileIcons`.
+The build copies them into the app before signing. No icon downloads run during
+build or launch. Use the profile raw value as the filename when updating an icon.
+
+- [Ghostty](https://github.com/ghostty-org/ghostty/tree/main/macos/Assets.xcassets/AppIconImage.imageset) uses the official 256 px macOS image.
+- [kitty](https://github.com/kovidgoyal/kitty/blob/master/logo/kitty.icns) uses the 128 px image from the official icon set.
+- Terminal, Chrome, Microsoft Edge, ChatGPT, Otty and Rex use the 128 px images extracted from their macOS app bundles with iconutil.
+
+Custom profiles use the associated app's bundle identifier. If there is no matching
+preset or installed application, the sidebar displays the profile's default symbol.
+
+The Developer tools menu in Create profile offers nine additional apps without
+changing existing mappings. Each PNG uses its macOS bundle identifier as the filename.
+VS Code, Cursor, Xcode, Android Studio, TablePlus and Claude use icons from their
+macOS bundles. The other assets come from the official repositories for
+[Zed](https://github.com/zed-industries/zed/blob/main/crates/zed/resources/app-icon.png),
+[iTerm2](https://github.com/gnachman/iTerm2/blob/master/images/AppIcon/release.png)
+and [GitHub Desktop](https://github.com/desktop/desktop/blob/development/app/static/logos/prod/icon-logo-legacy.icns).

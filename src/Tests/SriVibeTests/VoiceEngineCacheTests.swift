@@ -244,3 +244,29 @@ private final class OfflineEngine: @unchecked Sendable {
         #expect(released == nil)
     }
 }
+
+@Test func headsetProfileChangeKeepsTheSameInputOnly() {
+    func headset(_ id: AudioDeviceID, _ rate: Double) -> VoiceEngineKey {
+        VoiceEngineKey(microphone: "", processing: false, duck: false, input: id, output: 12,
+                       sampleRate: rate, inputTransport: kAudioDeviceTransportTypeBluetooth)
+    }
+    let initial = headset(10, 48000)
+    #expect(initial.acceptsInput(headset(10, 24000)))
+    #expect(!initial.acceptsInput(headset(11, 24000)))
+    #expect(!initial.acceptsInput(route))
+    #expect(!route.acceptsInput(.init(microphone: "", processing: false, duck: true,
+                                     input: 10, output: 12, sampleRate: 24000)))
+}
+
+@Test func secondHeadsetRecordingWaitsForPreferredInput() async throws {
+    var options = AdvancedVoice()
+    options.microphone = "headset"
+    for session in 0...1 {
+        var attempts = [String]()
+        try await VoiceTranscriptionService.retryInput(options, bluetooth: true) { selected, index in
+            attempts.append(selected.microphone)
+            if session == 1 && index < 2 { throw VoiceTranscriptionError.deviceChanged }
+        }
+        #expect(attempts == Array(repeating: "headset", count: session == 0 ? 1 : 3))
+    }
+}

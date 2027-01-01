@@ -1,5 +1,6 @@
 import AVFoundation
 import SoundAnalysis
+import SriVibeCore
 
 /// Local speech detection and pause compression. The input is AudioCaptureSink's
 /// mono, 16-bit little-endian WAV. Unknown formats and uncertain results pass.
@@ -7,7 +8,7 @@ enum VoiceActivity {
     enum Decision: Equatable { case speech, background, uncertain }
 
     private enum Check {
-        case recording, isolatedSound, opening
+        case recording, isolatedSound, opening, environment
     }
 
     private final class Observer: NSObject, SNResultsObserving {
@@ -17,13 +18,21 @@ enum VoiceActivity {
         private var uncertain = false
         private var windows = 0
         private var completed = false
+        private var votes = EnvironmentVotes()
+        var environment: RecordingEnvironment {
+            lock.withLock { completed && !uncertain ? votes.match : .standard }
+        }
 
         init(_ check: Check) { self.check = check }
 
         func request(_ request: SNRequest, didProduce result: SNResult) {
             lock.withLock {
-                guard let result = result as? SNClassificationResult,
-                      let speech = result.classification(forIdentifier: "speech"),
+                guard let result = result as? SNClassificationResult else { uncertain = true; return }
+                if check == .environment {
+                    votes.addWindow { result.classification(forIdentifier: $0)?.confidence ?? 0 }
+                    return
+                }
+                guard let speech = result.classification(forIdentifier: "speech"),
                       let whisper = result.classification(forIdentifier: "whispering")
                 else { uncertain = true; return }
                 windows += 1
@@ -51,7 +60,7 @@ enum VoiceActivity {
         }
     }
 
-    private static func captureRate(_ wav: Data) -> Int? {
+    static func captureRate(_ wav: Data) -> Int? {
         guard wav.startIndex == 0, wav.count > 44, wav.count.isMultiple(of: 2),
               wav.prefix(4) == Data("RIFF".utf8), wav[8..<16] == Data("WAVEfmt ".utf8),
               wav[36..<40] == Data("data".utf8), wav[20..<24] == Data([1, 0, 1, 0]),
@@ -132,7 +141,17 @@ enum VoiceActivity {
         try await detect(wav, check: .recording)
     }
 
+    static func environment(_ wav: Data) async throws -> RecordingEnvironment {
+        let observer = Observer(.environment)
+        _ = try await analyze(wav, check: .environment, observer: observer)
+        return observer.environment
+    }
+
     private static func detect(_ wav: Data, check: Check) async throws -> Decision {
+        try await analyze(wav, check: check, observer: Observer(check))
+    }
+
+    private static func analyze(_ wav: Data, check: Check, observer: Observer) async throws -> Decision {
         try Task.checkCancellation()
         let available = (wav.count - 44) / 2
         guard let rate = captureRate(wav), check != .recording || available >= rate / 2,
@@ -140,8 +159,11 @@ enum VoiceActivity {
         else { return .uncertain }
 
         // Speech later in the recording cannot validate a spurious leading word.
-        let frames = check == .opening ? min(available, rate / 2) : available
-        let observer = Observer(check)
+        let frames = switch check {
+        case .opening: min(available, rate / 2)
+        case .environment: min(available, rate)
+        default: available
+        }
         let analyzer = SNAudioStreamAnalyzer(format: format)
         do {
             let request = try SNClassifySoundRequest(classifierIdentifier: .version1)
@@ -169,7 +191,7 @@ enum VoiceActivity {
                     samples[i] = Float(Int16(littleEndian: value)) / 32768
                 }
             }
-            if check != .recording {
+            if check == .opening || check == .isolatedSound {
                 // Give a quietly spoken reply a chance to pass the stricter check.
                 // Gain applies only to this temporary analysis buffer.
                 var peak: Float = 0

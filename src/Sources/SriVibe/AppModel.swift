@@ -782,7 +782,9 @@ final class AppModel: ObservableObject {
         if isPressed {
             updateProfile()
             let profile: AppProfile = button == .tv && !isMIRC && !currentProfile.isCustom ? .default : currentProfile
+            // A quick second power tap must not quit the next foreground app.
             let detectsDoubleTap = diagnosticInputMode
+                || (button == .power && !isMIRC && action(for: button, gesture: .tap, profile: profile) == .quitApplication)
                 || action(for: button, gesture: .doubleTap, profile: profile) != .none
             gestureEngine.press(button, at: Date(), detectsDoubleTap: detectsDoubleTap)
         } else {
