@@ -65,17 +65,26 @@ import Testing
             try await check(SettingsRootView(model: model, tab: tab), tab.rawValue, window: true)
         }
         try await check(SettingsRootView(model: model, tab: .cloud, localModels: false), "providers", window: true)
+        @MainActor func checkOverview(_ name: String) async throws {
+            try await check(OverviewView(metrics: model.metrics, chinese: chinese, enabled: true, learned: 3, openVoice: {})
+                .frame(width: chinese ? 900 : 777, height: 1940), name)
+        }
+        try await checkOverview("charts-empty")
         for (offset, count) in [12, 7, 16, 8, 4, 10, 6].enumerated() {
             for i in 0..<count {
-                let sample = VoiceSample(recording: 5200, asr: 670, ai: 810, write: 110, total: 1590)
-                let event = UsageEvent(id: UUID(), mode: .dictate, characters: 42, outcome: "verified",
-                                       sample: sample, app: "org.example.Editor", model: "Local/Example")
+                let mode: VoiceMode = [.translate, .code, .edit, .translate, .dictate, .dictate, .dictate, .dictate][i % 8]
+                let app = ["Editor", "Browser", "Mail", "Notes", "Editor", "Browser", "Editor"][i % 7]
+                let sample = VoiceSample(recording: 7200, asr: 370 + i * 50, ai: 410 + i * 80, write: 110, total: 890 + i * 130)
+                let event = UsageEvent(id: UUID(), mode: mode, characters: 42, outcome: i == 1 ? "pasteSent" : "verified",
+                                       sample: sample, app: "org.example." + app, model: "Local/Example",
+                                       retried: i == 3, polishChanged: i == 4, dictionaryChanged: i == 5)
                 let date = Calendar.current.date(byAdding: .day, value: -offset, to: Date())!
                 model.metrics.record(event, at: Calendar.current.date(bySettingHour: i+6, minute: 0, second: 0, of: date)!)
-                model.metrics.observed(event.id, corrected: i == 5)
+                if i != 6 { model.metrics.observed(event.id, corrected: i == 5) }
             }
         }
         try await check(SettingsRootView(model: model), "overview-active", window: true)
+        try await checkOverview("charts-active")
         model.metrics.clear()
         let openAI = model.cloudConfiguration(for: .openAI)
         for (name, provider) in [("presets", CloudProviderConfiguration()), ("account", openAI)] {

@@ -192,46 +192,128 @@ struct OverviewView: View {
         }.font(KMTheme.text)
     }
 
+    // All bars in a comparison share the same zero and upper bound.
+    private func bar(_ amount: Int, of limit: Int, tint: Color, height: CGFloat = 7) -> some View {
+        let fraction = limit > 0 ? min(1, max(0, CGFloat(amount) / CGFloat(limit))) : 0
+        return GeometryReader { geometry in
+            Capsule().fill(KMTheme.line.opacity(0.62))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(tint).frame(width: geometry.size.width * fraction)
+                        .animation(reduced ? nil : .smooth(duration: 0.32), value: fraction)
+                }
+        }.frame(height: height).accessibilityHidden(true)
+    }
+
+    private func proportion(_ title: String, _ n: Int, _ total: Int) -> some View {
+        VStack(spacing: 5) {
+            HStack {
+                Text(title).font(KMTheme.control)
+                Spacer()
+                if total > 0 {
+                    Text("\(n.formatted()) / \(total.formatted())").settingsNote()
+                }
+                Text(rate(n,total)).font(KMTheme.button).frame(minWidth: 52, alignment: .trailing)
+            }.monospacedDigit()
+            bar(n, of: total, tint: KMTheme.focus)
+        }.accessibilityElement(children: .combine)
+    }
+
     private func quality(_ value: VoiceUsage) -> some View {
         let q = value.quality
-        return VStack(alignment: .leading, spacing: 11) {
+        return VStack(alignment: .leading, spacing: 13) {
             Text(l("输入质量","Input quality")).font(KMTheme.heading)
-            row(l("手动纠正率","Manual corrections"), rate(q.corrected,q.observed) + "  (\(q.corrected)/\(q.observed))")
-            row(l("观察覆盖率","Observation coverage"), rate(q.observed,value.eligible))
-            row(l("已验证写入率","Verified insertions"), rate(q.verified,q.attempted))
-            row(l("仅发出粘贴","Paste sent only"), value.sent.formatted())
-            row(l("重试率","Retried sessions"), rate(value.retries,q.calls))
-            row(l("AI 整理改动率","Polish changes"), rate(value.changed,value.polished))
-            row(l("词典替换次数","Sessions with substitutions"), value.substitutions.formatted())
-            Text(l("仅观察已验证写入的听写。检测到纠正或满 30 秒未改动才计入样本，中断不计。已验证写入率以有目标的写入结果为分母。",
-                   "Only verified dictation with a detected correction or 30 seconds unchanged counts. Interrupted observations are excluded. Verification covers targeted deliveries."))
+            proportion(l("手动纠正率","Manual corrections"), q.corrected, q.observed)
+            proportion(l("观察覆盖率","Observation coverage"), q.observed, value.eligible)
+            proportion(l("已验证写入率","Verified insertions"), q.verified, q.attempted)
+            proportion(l("重试率","Retried sessions"), value.retries, q.calls)
+            proportion(l("AI 整理改动率","Polish changes"), value.changed, value.polished)
+            Divider()
+            HStack(spacing: 18) {
+                row(l("仅发出粘贴","Paste sent only"), value.sent.formatted())
+                row(l("词典替换次数","Substitutions"), value.substitutions.formatted())
+            }
+            Text(l("仅观察已验证写入的听写。检测到纠正或满 30 秒未改动才计入样本，中断不计。写入率以有目标的写入结果为分母。",
+                   "Corrections cover verified dictation with a detected correction or 30 seconds unchanged. Interrupted observations are excluded. Verification covers targeted deliveries."))
                 .settingsNote().fixedSize(horizontal: false, vertical: true)
-        }.settingsCard()
+        }.frame(maxHeight: .infinity, alignment: .top).settingsCard()
+    }
+
+    private struct ModeSlice: Identifiable {
+        let id: String
+        let title: String
+        let color: Color
+        let count: Int
     }
 
     private func distribution(_ value: VoiceUsage) -> some View {
         let top = value.apps.sorted { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }.prefix(4)
         let total = value.apps.values.reduce(0,+)
-        return VStack(alignment: .leading, spacing: 11) {
+        let modes = [
+            ModeSlice(id: "dictate", title: l("听写","Dictation"), color: KMTheme.focus, count: value.modes["dictate"] ?? 0),
+            ModeSlice(id: "translate", title: l("翻译","Translation"), color: .teal, count: value.modes["translate"] ?? 0),
+            ModeSlice(id: "code", title: l("代码输入","Code input"), color: .orange, count: value.modes["code"] ?? 0),
+            ModeSlice(id: "edit", title: l("编辑","Editing"), color: .purple, count: value.modes["edit"] ?? 0)
+        ]
+        return VStack(alignment: .leading, spacing: 14) {
             Text(l("使用分布","Distribution")).font(KMTheme.heading)
-            row(l("听写","Dictation"), (value.modes["dictate"] ?? 0).formatted())
-            row(l("翻译","Translation"), (value.modes["translate"] ?? 0).formatted())
-            row(l("代码输入","Code input"), (value.modes["code"] ?? 0).formatted())
-            row(l("编辑","Editing"), (value.modes["edit"] ?? 0).formatted())
+            HStack(spacing: 16) {
+                modeRing(modes, total: value.count.calls)
+                VStack(spacing: 11) {
+                    ForEach(modes) { item in
+                        HStack(spacing: 5) {
+                            Circle().fill(item.color).frame(width: 8, height: 8)
+                            Text(item.title)
+                            Spacer(minLength: 2)
+                            Text(item.count.formatted()).foregroundStyle(KMTheme.body)
+                            Text(rate(item.count,value.count.calls)).fontWeight(.medium)
+                                .frame(minWidth: 50, alignment: .trailing)
+                        }
+                        .font(KMTheme.note).monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
             Divider()
-            Text(l("常用应用","Top apps")).font(KMTheme.button)
+            HStack {
+                Text(l("常用应用","Top apps")).font(KMTheme.button)
+                Spacer()
+                Text(l("已记录 \(total) 次","\(total) tracked")).settingsNote()
+            }
             if top.isEmpty {
                 Text(l("开启历史记录后统计有应用信息的输入。","App counts require history and an identifiable target.")).settingsNote()
             }
             ForEach(top, id: \.key) { app, n in
-                HStack {
-                    Text(app.components(separatedBy: ".").last ?? app).lineLimit(1).truncationMode(.middle).help(app)
-                    Spacer()
-                    ProgressView(value: Double(n), total: Double(total)).frame(width: 76)
-                    Text(rate(n,total)).monospacedDigit().frame(width: 58, alignment: .trailing)
-                }.font(KMTheme.text)
+                HStack(spacing: 8) {
+                    Text(app.components(separatedBy: ".").last ?? app).lineLimit(1).truncationMode(.middle)
+                        .frame(width: 82, alignment: .leading)
+                    bar(n, of: total, tint: KMTheme.success, height: 9)
+                    Text(n.formatted()).foregroundStyle(KMTheme.body).frame(minWidth: 30, alignment: .trailing)
+                    Text(rate(n,total)).frame(width: 54, alignment: .trailing)
+                }.font(KMTheme.text).monospacedDigit().help(app).accessibilityElement(children: .combine)
             }
-        }.settingsCard()
+        }.frame(maxHeight: .infinity, alignment: .top).settingsCard()
+    }
+
+    private func modeRing(_ modes: [ModeSlice], total: Int) -> some View {
+        let slices = modes.filter { $0.count > 0 }
+        return ZStack {
+            if slices.isEmpty {
+                Circle().strokeBorder(KMTheme.line.opacity(0.65), lineWidth: 14)
+            } else {
+                Chart(slices) { item in
+                    SectorMark(angle: .value(item.title, item.count), innerRadius: .ratio(0.71),
+                               angularInset: slices.count > 1 ? 1 : 0)
+                        .cornerRadius(slices.count > 1 ? 2 : 0)
+                        .foregroundStyle(item.color)
+                }
+                .animation(reduced ? nil : .smooth(duration: 0.35), value: modes.map(\.count))
+            }
+            VStack(spacing: 1) {
+                number(total.formatted(), size: 21)
+                Text(l("总次数","Sessions")).font(.caption).foregroundStyle(KMTheme.body)
+            }.frame(width: 64)
+        }.frame(width: 108, height: 108).accessibilityElement(children: .ignore)
+            .accessibilityLabel(l("共 \(total) 次","\(total) sessions"))
     }
 
     private func efficiency(_ usage: VoiceUsage) -> some View {
@@ -240,24 +322,39 @@ struct OverviewView: View {
         let elapsed = spoken + usage.dictationWait
         let characters = usage.dictationCharacters
         let effective = elapsed > 0 ? Double(characters) * 60000 / Double(elapsed) : 0
+        let raw = spoken > 0 ? characters * 60000 / spoken : 0
+        let limit = max(speed, raw, Int(effective))
         let length = count.calls > 0 ? (count.characters/count.calls).formatted() : "—"
         let average = count.calls > 0 ? String(format: "%.1f s", Double(count.ms)/Double(count.calls)/1000) : "—"
         let daysInRange = max(1, today - max(first,start) + 1)
-        return VStack(alignment: .leading, spacing: 14) {
-            Text(l("输入效率","Efficiency")).font(KMTheme.heading)
-            HStack(spacing: 30) {
-                VStack(spacing: 10) {
-                    row(l("日均次数","Daily average"), String(format: "%.1f", Double(count.calls)/Double(daysInRange)))
-                    row(l("单次平均字符","Characters per session"), length)
-                    row(l("单次平均录音","Recording per session"), average)
-                }
-                VStack(spacing: 10) {
-                    row(l("听写字符 / 分钟","Dictated chars/min"), spoken > 0 ? (characters * 60000 / spoken).formatted() : "—")
-                    row(l("含等待字符 / 分钟","Including processing"), elapsed > 0 ? Int(effective).formatted() : "—")
-                    row(l("相对打字速度","Vs typing"), elapsed > 0 ? String(format: "%.1f×", effective/Double(speed)) : "—")
+        return VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text(l("输入效率","Efficiency")).font(KMTheme.heading)
+                Text(l("字符 / 分钟","Characters/min")).settingsNote()
+                Spacer()
+                if elapsed > 0 {
+                    Text(l("含等待速度 / 打字速度","Effective speed vs typing")).settingsNote()
+                    number(String(format: "%.1f×", effective/Double(speed)), size: 20).foregroundStyle(KMTheme.brand)
                 }
             }
+            speedBar(l("听写","Dictation"), spoken > 0 ? raw : nil, limit, KMTheme.focus)
+            speedBar(l("含处理等待","With processing"), elapsed > 0 ? Int(effective) : nil, limit, KMTheme.success)
+            speedBar(l("打字基准","Typing baseline"), speed, limit, KMTheme.outline)
+            Divider()
+            HStack(spacing: 28) {
+                row(l("日均次数","Daily average"), String(format: "%.1f", Double(count.calls)/Double(daysInRange)))
+                row(l("单次平均字符","Chars/session"), length)
+                row(l("单次平均录音","Avg. recording"), average)
+            }
         }.settingsCard()
+    }
+
+    private func speedBar(_ label: String, _ amount: Int?, _ limit: Int, _ color: Color) -> some View {
+        HStack(spacing: 14) {
+            Text(label).frame(width: 115, alignment: .leading)
+            bar(amount ?? 0, of: limit, tint: color, height: 12)
+            Text(amount?.formatted() ?? "—").monospacedDigit().frame(minWidth: 58, alignment: .trailing)
+        }.font(KMTheme.control).accessibilityElement(children: .combine)
     }
 
     private func latency(_ item: Latency) -> String {
@@ -276,12 +373,19 @@ struct OverviewView: View {
                 Spacer()
                 Text(l("本地识别 ","Local ASR  ") + rate(local,value.count.calls)).settingsNote()
             }
-            HStack(spacing: 16) {
-                timing(l("识别","Recognition"), value.quality.latency)
-                timing(l("AI 处理","AI processing"), value.ai)
-                timing(l("写入","Insertion"), value.write)
-                timing(l("总耗时","Total"), value.total)
-            }
+            let limit = [value.quality.latency, value.ai, value.write, value.total]
+                .compactMap { $0.percentile(0.95) }.max() ?? 0
+            HStack(spacing: 6) {
+                Spacer()
+                Circle().fill(KMTheme.focus).frame(width: 8, height: 8)
+                Text(l("中位数","Median"))
+                Circle().strokeBorder(KMTheme.warning, lineWidth: 2).frame(width: 11, height: 11).padding(.leading, 8)
+                Text("P95")
+            }.font(KMTheme.note)
+            timing(l("识别","Recognition"), value.quality.latency, limit)
+            timing(l("AI 处理","AI processing"), value.ai, limit)
+            timing(l("写入","Insertion"), value.write, limit)
+            timing(l("总耗时","Total"), value.total, limit)
             Text(l("中位数 / P95，单位为秒，按 50 毫秒分组。总耗时包括等待目标应用返回的时间。",
                    "Median / P95 in seconds, grouped in 50 ms bins. Total includes waiting for the destination app.")).settingsNote()
             if !models.isEmpty {
@@ -310,11 +414,29 @@ struct OverviewView: View {
         }.settingsCard()
     }
 
-    private func timing(_ title: String, _ value: Latency) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).settingsNote()
-            Text(latency(value)).monospacedDigit().font(KMTheme.button)
-        }.frame(maxWidth: .infinity, alignment: .leading)
+    private func timing(_ title: String, _ value: Latency, _ limit: Int) -> some View {
+        HStack(spacing: 14) {
+            Text(title).frame(width: 115, alignment: .leading)
+            GeometryReader { geometry in
+                let width = max(0, geometry.size.width - 14)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(KMTheme.line.opacity(0.65)).frame(height: 2)
+                    if let median = value.percentile(0.5), let p95 = value.percentile(0.95), limit > 0 {
+                        let left = width * CGFloat(median) / CGFloat(limit)
+                        let right = width * CGFloat(p95) / CGFloat(limit)
+                        Capsule().fill(KMTheme.focus.opacity(0.55)).frame(width: right - left, height: 4)
+                            .offset(x: left + 7)
+                        Circle().fill(KMTheme.card).frame(width: 14, height: 14)
+                            .overlay(Circle().strokeBorder(KMTheme.warning, lineWidth: 2))
+                            .offset(x: right)
+                        Circle().fill(KMTheme.focus).frame(width: 8, height: 8).offset(x: left + 3)
+                    }
+                }
+                .frame(height: 17)
+                .animation(reduced ? nil : .smooth(duration: 0.32), value: value.bins)
+            }.frame(height: 17).accessibilityHidden(true)
+            Text(latency(value)).monospacedDigit().frame(minWidth: 110, alignment: .trailing)
+        }.font(KMTheme.control).accessibilityElement(children: .combine)
     }
 
     private var activity: some View {
