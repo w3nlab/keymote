@@ -147,8 +147,7 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     #expect(panel.alphaValue > 0.9)
     hud.mode = .translate
     hud.show(.recording, "English")
-    #expect(panel.frame.width < 200)
-    #expect(panel.frame.height == 66)
+    #expect(panel.frame.size == CGSize(width: 192, height: 32))
     let base = panel.frame.minY
     hud.show(.recording, "Português (Brasil)")
     #expect(panel.frame.width <= 320)
@@ -381,4 +380,19 @@ private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
     _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
     _ = monitor.consume(.flagsChanged, code: 63, flags: [])
     #expect(sent == [.start(.code), .finish])
+}
+
+@MainActor @Test func languageArrowsOnlySwitchDuringTranslation() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sent = [VoiceIntent]()
+    monitor.send = { sent.append($0) }
+    monitor.active = true
+    for code in [123, 126, 124, 125] {
+        monitor.translating = false
+        #expect(!monitor.consume(.keyDown, code: code, flags: []))
+        monitor.translating = true
+        #expect(monitor.consume(.keyDown, code: code, flags: []))
+        #expect(monitor.consume(.keyUp, code: code, flags: []))
+    }
+    #expect(sent == [.previousLanguage, .previousLanguage, .nextLanguage, .nextLanguage])
 }

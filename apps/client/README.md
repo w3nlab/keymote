@@ -125,7 +125,7 @@ select **Use default**. The next recording uses the target app's preference.
 | Choose translation language | Hold Fn and tap Left Shift again, or use arrows | Directional pad |
 
 In **Voice → Translation languages**, choose **Add language** and select a preset.
-Drag languages to reorder them. Each translation starts with the first language. Keep Fn
+The recording capsule shows a read-only target language abbreviation. Drag languages in settings to reorder them. Each translation starts with the first language. Keep Fn
 held and tap Left Shift again to advance, wrapping back to the first language.
 Release Fn to keep recording, then tap Fn alone to finish. Both inputs
 control the same recording. If macOS or another app handles Fn, disable its

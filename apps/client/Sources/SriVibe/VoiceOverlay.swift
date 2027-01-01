@@ -71,12 +71,16 @@ struct RecordingLayout {
     static let barPitch: CGFloat = 3
     static let buttonWidth: CGFloat = 32
     static let modeWidth: CGFloat = 24
+    // Keep the slot stable across languages, with 2 pt per side around a 20 pt label.
+    static let languageWidth: CGFloat = 24
     static let width = waveformWidth + modeWidth + 2 * buttonWidth
     // Leave two central bars visible between the buttons at the start.
     static let initialGap = 2 * barPitch
     static let initialWidth = initialGap + 2 * buttonWidth
 
+    let languageSpace: CGFloat
     let modeSpace: CGFloat
+    var waveOffset: CGFloat { (modeSpace + languageSpace) / 2 }
     let gap: CGFloat
     let progress: CGFloat
     let buttonOpacity: Double
@@ -94,8 +98,10 @@ struct RecordingLayout {
         return 1.5 + (live - 1.5) * amount + (1 - live / 22) * 9 * pulse
     }
 
-    init(width: CGFloat) {
-        progress = min(1, max(0, (width - Self.initialWidth) / (Self.width - Self.initialWidth)))
+    init(width: CGFloat, translating: Bool = false) {
+        let extra = translating ? Self.languageWidth : 0
+        progress = min(1, max(0, (width - Self.initialWidth) / (Self.width + extra - Self.initialWidth)))
+        languageSpace = extra * progress
         modeSpace = Self.modeWidth * progress
         gap = Self.initialGap + (Self.waveformWidth - Self.initialGap) * progress
         // Hide the controls until both circles fit inside the forming capsule.
@@ -126,9 +132,13 @@ final class VoiceOverlayController: ObservableObject {
         guard failureDetail != nil || showsAssistantError else { return 0 }
         return retry == nil ? 32 : 64
     }
+    var recordingWidth: CGFloat {
+        RecordingLayout.width + (mode == .translate ? RecordingLayout.languageWidth : 0)
+    }
     var capsuleTarget: CapsulePose {
         let width = showsAssistantError ? Self.assistantErrorMaxWidth - actionWidth : 320
         var target = CapsulePose.target(state, title: title, maxWidth: width)
+        if state == .recording { target.width = recordingWidth }
         target.width += actionWidth
         target.iconX -= actionWidth / 2
         return target
@@ -180,7 +190,6 @@ final class VoiceOverlayController: ObservableObject {
     @Published var settings = VoiceConfiguration()
     var chinese = false
     var send: ((VoiceIntent) -> Void)?
-    var selectLanguage: ((Int) -> Void)?
     @Published var asking = false
     var suggestedApp: (name: String, open: () -> Void)?
     var commandChoice = false
@@ -350,14 +359,7 @@ final class VoiceOverlayController: ObservableObject {
             let width = ceil((detail as NSString).size(withAttributes: [.font: font]).width)
             size = CGSize(width: max(capsuleTarget.width, min(520, width + 28)), height: 66)
         } else if phase == .recording {
-            if mode == .translate {
-                let label = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)])
-                size = CGSize(width: min(320, max(RecordingLayout.width, ceil(label.width) + (chinese ? 92 : 124))), height: 66)
-            } else if mode == .edit && !asking {
-                size = CGSize(width: RecordingLayout.width, height: 66)
-            } else {
-                size = CGSize(width: RecordingLayout.width, height: 32)
-            }
+            size = CGSize(width: recordingWidth, height: mode == .edit && !asking ? 66 : 32)
         } else {
             let width = (message as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
             size = CGSize(width: max(152, min(320, ceil(width) + 56)), height: 32)
@@ -423,7 +425,6 @@ final class VoiceOverlayController: ObservableObject {
         // not leave a second outline behind the shrinking capsule.
         if shutdown { panel.hasShadow = false }
         let finalSize = size
-        let initialTitle = title
         // Reserve transparent space during a contraction so AppKit never clips
         // the previous capsule. Return the hit area to the controls at rest.
         size.width = max(size.width, from.width, end.width)
@@ -441,7 +442,7 @@ final class VoiceOverlayController: ObservableObject {
                 if shutdown {
                     frame = from
                     frame.shutdown = CapsuleShutdown(elapsed: elapsed)
-                } else if phase == .recording { frame = from.openRecording(progress: t) }
+                } else if phase == .recording { frame = from.openRecording(progress: t, targetWidth: end.width) }
                 else { frame = from.toward(end, progress: t) }
                 frame.width = min(frame.width, max(finalSize.width, from.width))
                 if !shutdown { frame.decode = decode?.frame(at: elapsed) }
@@ -452,8 +453,7 @@ final class VoiceOverlayController: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             if closing { orderOut(); completion?() }
             else {
-                // A language change can resize the header while the controls are opening.
-                if phase != .recording || title == initialTitle { size = finalSize }
+                size = finalSize
                 position()
             }
         }
@@ -510,33 +510,11 @@ private struct RecordingBar: View {
     }
 
     var body: some View {
-        let layout = RecordingLayout(width: hud.pose?.width ?? RecordingLayout.width)
+        let width = hud.pose?.width ?? hud.recordingWidth
+        let layout = RecordingLayout(width: width, translating: hud.mode == .translate)
         let indicator = hud.recordingIndicator
         VStack(spacing: 6) {
-            if hud.state == .recording && hud.mode == .translate {
-                HStack(spacing: 5) {
-                    Text(hud.chinese ? "翻译为" : "Translate to").fixedSize().foregroundStyle(.secondary)
-                    Menu {
-                        ForEach(Array(hud.settings.languages.enumerated()), id: \.offset) { index, name in
-                            Button { hud.selectLanguage?(index) } label: {
-                                if name == hud.title { Label(name, systemImage: "checkmark") }
-                                else { Text(name) }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(hud.title).lineLimit(1).truncationMode(.middle)
-                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
-                        }
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                    .frame(maxWidth: 232).help(hud.title)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10).frame(height: 28)
-                .background(KMTheme.card, in: KMTheme.fieldShape)
-            } else if hud.state == .recording && hud.mode == .edit && !hud.asking {
+            if hud.mode == .edit && !hud.asking {
                 Label(hud.chinese ? "修改选区" : "Edit selection", systemImage: "pencil")
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 8).frame(height: 28)
@@ -554,6 +532,18 @@ private struct RecordingBar: View {
                     .opacity(Double(layout.progress))
                     .accessibilityLabel(indicator.label)
                     .help(indicator.label)
+                if hud.mode == .translate {
+                    Text(TranslationPreset.shortName(hud.title))
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .frame(width: layout.languageSpace)
+                        .clipped()
+                        .opacity(Double(layout.progress))
+                        .accessibilityLabel(hud.chinese ? "翻译为" : "Translate to")
+                        .accessibilityValue(hud.title)
+                        .allowsHitTesting(false)
+                }
                 Group {
                     if layout.progress == 1 && hovering {
                         Text(String(format: "%02d:%02d", hud.seconds/60, hud.seconds%60))
@@ -570,7 +560,7 @@ private struct RecordingBar: View {
                     .opacity(layout.buttonOpacity)
             }
             .mask {
-                Capsule().frame(width: min(RecordingLayout.width, hud.pose?.width ?? RecordingLayout.width))
+                Capsule().frame(width: min(hud.recordingWidth, width))
             }
             .contentShape(Capsule())
             .allowsHitTesting((hud.pose?.wave ?? 1) > 0)

@@ -5,6 +5,7 @@ import SriVibeCore
 // Keep the original native names used by saved sessions and translation prompts.
 // Localized menu labels never become part of the prompt.
 struct TranslationPreset {
+    let abbreviation: String
     let native: String
     let chinese: String
     let english: String
@@ -18,14 +19,31 @@ struct TranslationPreset {
             guard let native = Locale(identifier: id).localizedString(forLanguageCode: id),
                   let chinese = zh.localizedString(forLanguageCode: id),
                   let english = en.localizedString(forLanguageCode: id) else { return nil }
-            return Self(native: native, chinese: chinese, english: english)
+            return Self(abbreviation: id.uppercased(), native: native, chinese: chinese, english: english)
         }
         items.insert(contentsOf: [
-            Self(native: "简体中文", chinese: "简体中文", english: "Simplified Chinese"),
-            Self(native: "繁體中文", chinese: "繁体中文", english: "Traditional Chinese")
+            Self(abbreviation: "简中", native: "简体中文", chinese: "简体中文", english: "Simplified Chinese"),
+            Self(abbreviation: "繁中", native: "繁體中文", chinese: "繁体中文", english: "Traditional Chinese")
         ], at: 0)
         return items
     }()
+
+    private static let abbreviations: [String: String] = {
+        var names = ["中文": "ZH", "chinese": "ZH", "zh-cn": "简中", "zh-tw": "繁中",
+                     "zh-hans": "简中", "zh-hant": "繁中", "português (brasil)": "PT"]
+        for item in all {
+            for name in [item.native, item.english, item.chinese] {
+                names[name.lowercased()] = item.abbreviation
+            }
+        }
+        return names
+    }()
+
+    static func shortName(_ language: String) -> String {
+        let key = language.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let code = abbreviations[key] { return code }
+        return String(key.prefix(2)).uppercased()
+    }
 
     func label(_ language: AppLanguage) -> String {
         let name = language.resolved() == .chinese ? chinese : english

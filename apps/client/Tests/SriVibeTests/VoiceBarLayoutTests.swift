@@ -62,8 +62,8 @@ import SriVibeCore
         hud.title = "English"
         let bar = NSHostingView(rootView: VoiceOverlayView(hud: hud))
         let size = bar.fittingSize
-        #expect(size.height == (mode == .dictate || mode == .code ? 32 : 66))
-        if mode != .translate { #expect(size.width == 168) }
+        #expect(size.height == (mode == .edit ? 66 : 32))
+        #expect(size.width == (mode == .translate ? 192 : 168))
         let icon = hud.recordingIndicator
         #expect(NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil) != nil)
         #expect(icon.symbol == (mode == .dictate ? "mic.fill" : mode == .translate ? "translate" : mode == .code ? "chevron.left.forwardslash.chevron.right" : "sparkles"))
@@ -231,4 +231,18 @@ import SriVibeCore
     let deleted = config.deleteProfile(custom)
     #expect(deleted)
     #expect(config.waveformOverride(for: custom) == nil)
+}
+
+@Test @MainActor func compactTranslationLabels() {
+    for (name, code) in [("English", "EN"), ("简体中文", "简中"), ("繁體中文", "繁中"),
+                         ("日本語", "JA"), ("한국어", "KO"), ("العربية", "AR"), ("Português (Brasil)", "PT")] {
+        #expect(TranslationPreset.shortName(name) == code)
+    }
+    for preset in TranslationPreset.all {
+        #expect(TranslationPreset.shortName(preset.native) == preset.abbreviation)
+        let label = Text(preset.abbreviation).font(.system(size: 12, weight: .semibold)).fixedSize()
+        #expect(NSHostingView(rootView: label).fittingSize.width <= RecordingLayout.languageWidth)
+    }
+    let layout = RecordingLayout(width: 192, translating: true)
+    #expect(layout.gap == 80 && layout.languageSpace == 24 && layout.waveOffset == 24)
 }

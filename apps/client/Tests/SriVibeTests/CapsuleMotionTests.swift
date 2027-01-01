@@ -160,7 +160,7 @@ import SriVibeCore
     let changedWidth = hud.panel.frame.width
     #expect(hud.pose?.width == initial)
     try await Task.sleep(for: .milliseconds(260))
-    #expect(hud.pose?.width == RecordingLayout.width)
+    #expect(hud.pose?.width == RecordingLayout.width + RecordingLayout.languageWidth)
     #expect(hud.pose?.wave == 1 && hud.title == "中文")
     #expect(hud.panel.frame.width == changedWidth)
 }

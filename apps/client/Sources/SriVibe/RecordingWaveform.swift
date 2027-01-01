@@ -15,7 +15,7 @@ struct RecordingWaveform: View {
             if let transition { particles(transition) } else { bars }
         case .line:
             let wave = transition?.wave ?? 1
-            let offset = transition.map { $0.iconX + RecordingLayout.modeWidth / 2 * wave } ?? 0
+            let offset = transition.map { $0.iconX + layout.waveOffset * wave } ?? 0
             let amplitude = Self.lineAmplitude(levels)
             Self.linePath(amplitude: amplitude, phase: reduced ? 0 : phase)
                 .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
@@ -73,7 +73,7 @@ struct RecordingWaveform: View {
             for i in heights.indices {
                 let barX = (CGFloat(i) - RecordingLayout.barCenter) * RecordingLayout.barPitch
                 let column = (2 * i + 1) * 5 / (2 * heights.count) - 2
-                let x = size.width / 2 + pose.iconX + (RecordingLayout.modeWidth / 2 + barX) * w
+                let x = size.width / 2 + pose.iconX + (layout.waveOffset + barX) * w
                     + CGFloat(column) * 3.6 * (1 - w)
                 let h = 2 + (heights[i] - 2) * w
                 let rect = CGRect(x: x - RecordingLayout.barWidth / 2, y: (size.height - h) / 2,

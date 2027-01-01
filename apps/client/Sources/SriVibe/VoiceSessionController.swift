@@ -143,12 +143,6 @@ final class VoiceSessionController {
         hud.copyFromToolbar = { [weak self] in self?.copyPreview(feedback: true) }
         hud.followUp = { [weak self] in self?.followUp() }
         hud.send = { [weak self] intent in self?.onIntent?(intent) }
-        hud.selectLanguage = { [weak self] index in
-            guard let self, let current = self.session, current.mode == .translate,
-                  current.state == .recording, current.settings.languages.indices.contains(index) else { return }
-            self.session?.move(index - current.index)
-            self.recording()
-        }
         hud.volume = { [weak self] in self?.recognizer?.level ?? 0 }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
             object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.onSleep?(); self?.clearIndicator(); self?.endSession() } }
