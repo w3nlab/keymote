@@ -216,6 +216,7 @@ struct OverviewView: View {
             Text(l("使用分布","Distribution")).font(KMTheme.heading)
             row(l("听写","Dictation"), (value.modes["dictate"] ?? 0).formatted())
             row(l("翻译","Translation"), (value.modes["translate"] ?? 0).formatted())
+            row(l("代码输入","Code input"), (value.modes["code"] ?? 0).formatted())
             row(l("编辑","Editing"), (value.modes["edit"] ?? 0).formatted())
             Divider()
             Text(l("常用应用","Top apps")).font(KMTheme.button)

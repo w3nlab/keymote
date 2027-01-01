@@ -57,6 +57,7 @@ private actor TestProcessor: VoiceTextProcessor {
     func process(_ request: TextProcessingRequest) async throws -> String {
         requests.append(request)
         if request.mode == .dictate && request.transcript == "please shorten" { return "Please shorten." }
+        if request.mode == .code { return "```sql\nSELECT id\n  FROM users WHERE status = 'active';\n```\n" }
         return "final " + request.mode.rawValue
     }
 }
@@ -1945,4 +1946,28 @@ private actor RetryingAssistant: VoiceTextProcessor {
         try await waitUntil { !controller.active }
     }
     #expect(field.writes == ["几点", "几点"])
+}
+
+@Test @MainActor func codeInputGeneratesOrReplacesWithoutAssistantRouting() async throws {
+    let document = TestDestination()
+    let processor = TestProcessor()
+    let audio = SampleRecognition()
+    audio.spoken = "查询活跃用户的 ID"
+    let controller = VoiceSessionController(makeRecognizer: { _ in audio },
+        destination: { _ in document }, processor: { _, _ in processor })
+    defer { controller.stop() }
+    var config = configuration()
+    config.smartVoice?.ai = false
+    for selected in ["", "SELECT * FROM users;"] {
+        document.selected = selected
+        controller.handle(.start(.code), configuration: config, remote: false)
+        try await waitUntil { controller.session?.state == .recording }
+        controller.handle(.finish, configuration: config, remote: false)
+        try await waitUntil { !controller.active }
+        let request = try #require(await processor.requests.last)
+        #expect(request.mode == .code && !request.assistant && request.context == nil)
+        #expect(request.selectedText == (selected.isEmpty ? nil : selected))
+        #expect(document.writes.last == "SELECT id\n  FROM users WHERE status = 'active';")
+    }
+    #expect(document.writes.count == 2)
 }

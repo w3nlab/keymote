@@ -155,7 +155,12 @@ final class GlobalVoiceShortcutMonitor {
         if type == .keyUp { return swallowed.remove(code) != nil }
         if repeating { return swallowed.contains(code) }
         if fn.held {
-            guard let mode = fn.chord(code == 49 && !blocked ? .edit : nil) else { return false }
+            let shortcut: VoiceMode? = switch code {
+            case 49: .edit
+            case 50 where !flags.contains(.maskShift): .code // ANSI grave
+            default: nil
+            }
+            guard let mode = fn.chord(blocked ? nil : shortcut) else { return false }
             swallowed.insert(code); fire(mode); return true
         }
         let modifiers = flags.intersection([.maskControl,.maskAlternate,.maskCommand,.maskShift])

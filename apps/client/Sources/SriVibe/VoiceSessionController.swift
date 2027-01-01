@@ -578,7 +578,8 @@ final class VoiceSessionController {
             }
             return
         }
-        let selected = pageRequest ? page?.text : (current.mode == .edit && conversation == nil && !target.terminalPaste ? target.selected : nil)
+        let includeSelection = current.mode == .edit || (current.mode == .code && target.editable && replacing)
+        let selected = pageRequest ? page?.text : (includeSelection && conversation == nil && !target.terminalPaste ? target.selected : nil)
         let explicitEdit = replacing && conversation == nil && (VoicePolicy.explicitEdit(text)
             || ["今天","明天","现在","最近","今天下午","明天上午","今日","目前"].contains(
                 text.trimmingCharacters(in:CharacterSet(charactersIn:" 。."))))
@@ -632,6 +633,7 @@ final class VoiceSessionController {
         case .dictate:
             current.settings.usesLocalPolish && LanguageRuntime.shared.loaded == nil
                 ? message("正在加载模型并整理…", "Loading and polishing…") : message("正在整理…","Polishing…")
+        case .code: message("正在生成代码…", "Generating code…")
         case .edit: asking ? message("助手处理中…","Thinking…") : message("正在修改…","Editing…")
         case .translate: message("正在翻译…","Translating…")
         }
@@ -677,6 +679,12 @@ final class VoiceSessionController {
                 guard let processor else { throw CloudModelError.notConfigured(current.settings.textProvider) }
                 let generated = try await processor.process(request)
                 guard !Task.isCancelled, attempt == token, session?.id == current.id else { return }
+                if current.mode == .code {
+                    let code = try CodeOutput.insertion(generated)
+                    elapsed("AI")
+                    insert(code)
+                    return
+                }
                 let changedLanguage = VoiceLanguageGuard.changedLanguage(generated, request: request)
                 if changedLanguage { trace("AI languageFallback") }
                 var output = VoiceFormattingResult.resolve(changedLanguage ? text : generated, for: request)
@@ -718,6 +726,7 @@ final class VoiceSessionController {
                 let label = switch current.mode {
                 case .dictate: message("AI 整理", "Polishing")
                 case .translate: message("翻译", "Translation")
+                case .code: message("代码输入", "Code input")
                 case .edit: message("选区修改", "Editing")
                 }
                 let reason = failure(error, stage: "AI", label: label)

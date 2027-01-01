@@ -118,7 +118,8 @@ select **Use default**. The next recording uses the target app's preference.
 | --- | --- | --- |
 | Dictate | Fn | Tap Siri |
 | Translate | Fn + Left Shift | Hold Siri, then release |
-| Edit selected text | Fn + Space | Double tap Siri |
+| Assistant or edit selected text | Fn + Space | Double tap Siri |
+| Generate or edit code | Fn + grave accent (`) | — |
 | Finish | Fn | Tap Siri |
 | Cancel | Esc | Back |
 | Choose translation language | Hold Fn and tap Left Shift again, or use arrows | Directional pad |
@@ -153,7 +154,7 @@ text** sends a short fixed prompt. Each check saves the current card and display
 the response there. No microphone or input context is used. For OpenAI, the
 suggested recording model is
 `gpt-transcribe`. In **Voice**, select recognition and text services independently.
-Cloud recognition sends audio and may include dictionary terms. Cloud polishing,
+Cloud recognition sends audio and may include dictionary terms. Code input sends the transcript and editable selection to the configured cloud text model. Specify the SQL dialect or programming language in the request. Press Fn to finish. Keymote inserts the code without pressing Return. Cloud polishing,
 translation and editing send the transcript, scene, cloud-approved terms and, for
 editing, the selected text. With a selection, surrounding text stays local.
 Dictate a replacement directly or use Edit to describe the change. If a response

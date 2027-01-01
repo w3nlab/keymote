@@ -1,7 +1,7 @@
 import KeymoteASR
 import Foundation
 
-public enum VoiceMode: String, Codable, Sendable { case dictate, translate, edit }
+public enum VoiceMode: String, Codable, Sendable { case dictate, translate, edit, code }
 public enum VoiceIntent: Equatable, Sendable {
     case start(VoiceMode), finish, cancel, previousLanguage, nextLanguage, confirm
 }

@@ -57,16 +57,16 @@ import SriVibeCore
     hud.chinese = true
     hud.state = .recording
     hud.levels = Array(repeating: 0.9, count: RecordingLayout.barCount)
-    for mode in [VoiceMode.dictate, .translate, .edit] {
+    for mode in [VoiceMode.dictate, .translate, .edit, .code] {
         hud.mode = mode
         hud.title = "English"
         let bar = NSHostingView(rootView: VoiceOverlayView(hud: hud))
         let size = bar.fittingSize
-        #expect(size.height == (mode == .dictate ? 32 : 66))
+        #expect(size.height == (mode == .dictate || mode == .code ? 32 : 66))
         if mode != .translate { #expect(size.width == 168) }
         let icon = hud.recordingIndicator
         #expect(NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil) != nil)
-        #expect(icon.symbol == (mode == .dictate ? "mic.fill" : mode == .translate ? "translate" : "sparkles"))
+        #expect(icon.symbol == (mode == .dictate ? "mic.fill" : mode == .translate ? "translate" : mode == .code ? "chevron.left.forwardslash.chevron.right" : "sparkles"))
     }
 }
 

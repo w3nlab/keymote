@@ -365,3 +365,20 @@ private final class DroppedVoiceConnection: URLProtocol, @unchecked Sendable {
     _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
     #expect(sequence.isEmpty)
 }
+
+@MainActor @Test func fnGraveStartsCodeOnceAndFnFinishes() {
+    let monitor = GlobalVoiceShortcutMonitor()
+    var sent = [VoiceIntent]()
+    monitor.send = { sent.append($0) }
+    #expect(!monitor.consume(.keyDown, code: 50, flags: []))
+    _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+    #expect(monitor.consume(.keyDown, code: 50, flags: .maskSecondaryFn))
+    #expect(monitor.consume(.keyDown, code: 50, flags: .maskSecondaryFn, repeating: true))
+    _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+    #expect(monitor.consume(.keyUp, code: 50, flags: []))
+    #expect(sent == [.start(.code)])
+    monitor.active = true
+    _ = monitor.consume(.flagsChanged, code: 63, flags: .maskSecondaryFn)
+    _ = monitor.consume(.flagsChanged, code: 63, flags: [])
+    #expect(sent == [.start(.code), .finish])
+}

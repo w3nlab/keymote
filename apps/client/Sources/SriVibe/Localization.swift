@@ -49,6 +49,7 @@ extension VoiceMode {
         switch self {
         case .dictate: return zh ? "听写" : "Dictation"
         case .translate: return zh ? "翻译" : "Translation"
+        case .code: return zh ? "代码输入" : "Code input"
         case .edit: return zh ? "修改" : "Edit"
         }
     }

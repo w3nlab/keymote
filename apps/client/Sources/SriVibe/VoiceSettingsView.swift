@@ -102,7 +102,7 @@ struct VoiceSettingsView: View {
                 Button(l("管理内容处理模型…", "Manage text models…"), action: showLanguage)
             } else if !textReady || !audioReady {
                 Button(l("配置与测试云端模型供应商…", "Configure and test cloud models…"), action: showCloud)
-                Text(l("本地听写无需密钥。AI 整理、翻译与选区修改需要文本模型。", "Local dictation needs no key. Polishing, translation and editing require a text model."))
+                Text(l("本地听写无需密钥。AI 整理、翻译、代码输入与选区修改需要文本模型。", "Local dictation needs no key. Polishing, translation, code input and editing require a text model."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -114,7 +114,7 @@ struct VoiceSettingsView: View {
                 SettingsPageHeader(l("语音输入", "Voice"), actions: {
                     Toggle(l("智能语音输入", "Smart voice input"), isOn: options.enabled).labelsHidden()
                 })
-                SettingsNotice(text: l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。本地整理不上传文本。云端整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. Local polishing stays on this Mac. Cloud processing sends the current transcript, scene, approved terms and, for edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields."), symbol: "lock")
+                SettingsNotice(text: l("本地识别时录音留在本机。云端识别时录音和授权的词典术语将发送至所选服务。本地整理不上传文本。云端整理、翻译与修改会向所选文本服务发送本次转写、场景和授权的词典。代码输入、选区修改与助手可附带选中文字。普通听写时，AI 整理会自动附带光标前最多 200、后最多 80 个 UTF-16 单位的正文，终端和密码框除外。", "Local recognition keeps audio on this Mac. Cloud recognition sends audio from the selected microphone and supported dictionary hints when you finish. Local polishing stays on this Mac. Cloud processing sends the current transcript, scene, approved terms and, for code input, edits or assistant requests, selected text to your text provider. AI dictation automatically includes up to 200 UTF-16 units before and 80 after the cursor in verified fields, excluding terminals and secure fields."), symbol: "lock")
             }
             if model.voiceOptions.enabled {
                 if !model.microphoneGranted || !model.accessibilityGranted || !model.inputMonitoringGranted ||
@@ -212,7 +212,10 @@ struct VoiceSettingsView: View {
                     keyRow(l("普通输入或结束","Dictate or finish"), ["Fn"])
                     keyRow(l("翻译","Translate"), ["Fn", l("左 Shift","Left Shift")],
                            detail: l("按住 Fn，再点按左 Shift 循环切换目标语言。", "Keep holding Fn and tap Left Shift again to cycle through languages."))
-                    keyRow(l("修改选中文字","Edit selection"), ["Fn", "Space"])
+                    keyRow(l("助手或修改选中文字","Assistant or edit selection"), ["Fn", "Space"])
+                    keyRow(l("代码输入","Code input"), ["Fn", "`"],
+                           detail: l("说出 SQL 或其他代码需求，按 Fn 结束。转写和可编辑的选区会发送给云端文本模型。只输入，不执行。",
+                                     "Describe code and press Fn to finish. The cloud text model receives the transcript and editable selection. Keymote inserts the code without running it."))
                     keyRow(l("取消","Cancel"), ["Esc"])
                     if !model.shortcutReady {
                         Button(l("检查辅助功能与输入监控权限","Check Accessibility and Input Monitoring")) { model.refreshPermissions(request: true) }

@@ -149,6 +149,7 @@ struct VoiceHistoryView: View {
         switch item.mode {
         case .dictate: l("听写", "Dictation")
         case .translate: l("翻译", "Translation") + " · " + (item.language ?? "")
+        case .code: l("代码输入", "Code input")
         case .edit: l("选区修改", "Edit")
         }
     }
@@ -193,10 +194,11 @@ struct VoiceHistoryView: View {
         }) {
             SettingsFilterBar(title: l("搜索", "Search"), query: $query, clearLabel: l("清空搜索", "Clear search")) {
                 SettingsSelector(title: l("模式", "Mode"), selection: $mode,
-                                 choices: ["", "dictate", "translate", "edit"]) { value in
+                                 choices: ["", "dictate", "translate", "edit", "code"]) { value in
                     switch value {
                     case "dictate": l("听写", "Dictation")
                     case "translate": l("翻译", "Translation")
+                    case "code": l("代码输入", "Code input")
                     case "edit": l("修改", "Edit")
                     default: l("全部", "All")
                     }

@@ -172,6 +172,7 @@ final class VoiceOverlayController: ObservableObject {
         switch mode {
         case .dictate: ("mic.fill", .blue, chinese ? "转录" : "Dictation")
         case .translate: ("translate", .green, chinese ? "翻译" : "Translation")
+        case .code: ("chevron.left.forwardslash.chevron.right", .orange, chinese ? "代码输入" : "Code input")
         case .edit: ("sparkles", .purple, asking ? (chinese ? "助手" : "Assistant")
                                                 : (chinese ? "修改选区" : "Edit selection"))
         }
