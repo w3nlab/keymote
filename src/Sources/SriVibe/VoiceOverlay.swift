@@ -73,7 +73,21 @@ struct RecordingLayout {
     static let modeWidth: CGFloat = 24
     // Keep the slot stable across languages, with 2 pt per side around a 20 pt label.
     static let languageWidth: CGFloat = 24
-    static let width = waveformWidth + modeWidth + 2 * buttonWidth
+    // Enlarge only the live artwork, keeping the compact margins and preview canvas.
+    static let liveScale: CGFloat = 1.25
+    static let liveSpacing: CGFloat = 1.25
+    static func slotWidth(for preset: CapsuleWaveform) -> CGFloat {
+        let canvas = CGSize(width: waveformWidth, height: 24)
+        let artwork = preset == .bars || preset == .line ? 72 : preset.fittedSize(in: canvas).width
+        let margins = (waveformWidth - artwork) / 2
+        return (artwork * liveScale * liveSpacing + margins).rounded()
+    }
+
+    static func width(for preset: CapsuleWaveform) -> CGFloat {
+        slotWidth(for: preset) + modeWidth + 2 * buttonWidth
+    }
+
+    static let width = width(for: .bars)
     // Leave two central bars visible between the buttons at the start.
     static let initialGap = 2 * barPitch
     static let initialWidth = initialGap + 2 * buttonWidth
@@ -98,12 +112,12 @@ struct RecordingLayout {
         return 1.5 + (live - 1.5) * amount + (1 - live / 22) * 9 * pulse
     }
 
-    init(width: CGFloat, translating: Bool = false) {
+    init(width: CGFloat, translating: Bool = false, preset: CapsuleWaveform = .bars) {
         let extra = translating ? Self.languageWidth : 0
-        progress = min(1, max(0, (width - Self.initialWidth) / (Self.width + extra - Self.initialWidth)))
+        progress = min(1, max(0, (width - Self.initialWidth) / (Self.width(for: preset) + extra - Self.initialWidth)))
         languageSpace = extra * progress
         modeSpace = Self.modeWidth * progress
-        gap = Self.initialGap + (Self.waveformWidth - Self.initialGap) * progress
+        gap = Self.initialGap + (Self.slotWidth(for: preset) - Self.initialGap) * progress
         // Hide the controls until both circles fit inside the forming capsule.
         let reveal = min(1, max(0, (width - 2 * Self.buttonWidth) / Self.initialGap))
         buttonOpacity = Double(reveal) * (0.45 + 0.55 * Double(progress))
@@ -133,7 +147,7 @@ final class VoiceOverlayController: ObservableObject {
         return retry == nil ? 32 : 64
     }
     var recordingWidth: CGFloat {
-        RecordingLayout.width + (mode == .translate ? RecordingLayout.languageWidth : 0)
+        RecordingLayout.width(for: waveform) + (mode == .translate ? RecordingLayout.languageWidth : 0)
     }
     var capsuleTarget: CapsulePose {
         let width = showsAssistantError ? Self.assistantErrorMaxWidth - actionWidth : 320
@@ -147,7 +161,16 @@ final class VoiceOverlayController: ObservableObject {
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
     @Published var waveform: CapsuleWaveform = .bars {
-        didSet { if oldValue != waveform { signal = WaveformSignal() } }
+        didSet {
+            guard oldValue != waveform else { return }
+            signal = WaveformSignal()
+            guard state == .recording, tick != nil else { return }
+            motion?.cancel()
+            motion = nil
+            size.width = recordingWidth
+            pose = capsuleTarget
+            position()
+        }
     }
     private(set) var waveformPhase = 0.0
     @Published var levels = Array(repeating: 0.0, count: RecordingLayout.barCount)
@@ -161,6 +184,13 @@ final class VoiceOverlayController: ObservableObject {
     var showsResultTitle: Bool { showsResultCard && !isTextResult && !showsAssistantAnswer }
     var closeHint: String {
         (settings.keyboard ? " · Esc" : "") + (settings.remote ? (chinese ? " · 返回键" : " · Back") : "")
+    }
+
+    var indicatorTint: Color {
+        switch indicator {
+        case .success, .error, .warning, .waiting: indicator.tint
+        default: KMTheme.colors.signal
+        }
     }
 
     var indicator: DotMatrixState {
@@ -182,10 +212,10 @@ final class VoiceOverlayController: ObservableObject {
     @Published var mode = VoiceMode.dictate
     var recordingIndicator: (symbol: String, color: Color, label: String) {
         switch mode {
-        case .dictate: ("mic.fill", .blue, chinese ? "转录" : "Dictation")
-        case .translate: ("translate", .green, chinese ? "翻译" : "Translation")
-        case .code: ("chevron.left.forwardslash.chevron.right", .orange, chinese ? "代码输入" : "Code input")
-        case .edit: ("sparkles", .purple, asking ? (chinese ? "助手" : "Assistant")
+        case .dictate: ("mic.fill", KMTheme.colors.signal, chinese ? "转录" : "Dictation")
+        case .translate: ("translate", KMTheme.colors.signal, chinese ? "翻译" : "Translation")
+        case .code: ("chevron.left.forwardslash.chevron.right", KMTheme.colors.signal, chinese ? "代码输入" : "Code input")
+        case .edit: ("sparkles", KMTheme.colors.signal, asking ? (chinese ? "助手" : "Assistant")
                                                 : (chinese ? "修改选区" : "Edit selection"))
         }
     }
@@ -327,8 +357,19 @@ final class VoiceOverlayController: ObservableObject {
         if phase != .recording { clearLivePreview() }
         if phase == .cancelled {
             self.failureDetail = nil
-            hide(animated: false)
+            if state == .recording && panel.isVisible {
+                fadeCancelledRecording()
+            } else {
+                hide(animated: false)
+            }
             return
+        }
+        // A new recording may start before the previous fade has finished.
+        if state == .recording && tick == nil {
+            motion?.cancel()
+            motion = nil
+            pose = nil
+            state = .idle
         }
         if !panel.hasShadow { panel.hasShadow = true }
         let previousTitle = title
@@ -467,6 +508,33 @@ final class VoiceOverlayController: ObservableObject {
         }
     }
 
+    static let cancellationDuration: TimeInterval = 0.3
+
+    private func fadeCancelledRecording() {
+        // Freeze the current frame and release input immediately. Only the
+        // window opacity changes, so the recording never morphs into a label.
+        clearLivePreview()
+        preparationLabel = nil
+        tick?.invalidate()
+        tick = nil
+        panel.ignoresMouseEvents = true
+        motion?.cancel()
+        let initial = panel.alphaValue
+        let start = ContinuousClock.now
+        motion = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                let elapsed = (ContinuousClock.now - start) / .seconds(1)
+                let progress = min(1, elapsed / Self.cancellationDuration)
+                panel.alphaValue = initial * (1 - progress)
+                if progress >= 1 {
+                    orderOut()
+                    return
+                }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+            }
+        }
+    }
+
     func hide(animated: Bool = true, completion: (() -> Void)? = nil) {
         clearLivePreview()
         preparationLabel = nil
@@ -519,7 +587,7 @@ private struct RecordingBar: View {
 
     var body: some View {
         let width = hud.pose?.width ?? hud.recordingWidth
-        let layout = RecordingLayout(width: width, translating: hud.mode == .translate)
+        let layout = RecordingLayout(width: width, translating: hud.mode == .translate, preset: hud.waveform)
         let indicator = hud.recordingIndicator
         VStack(spacing: 6) {
             if hud.mode == .edit && !hud.asking {
@@ -558,11 +626,10 @@ private struct RecordingBar: View {
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     } else {
                         RecordingWaveform(preset: hud.waveform, levels: hud.levels,
-                                          phase: hud.waveformPhase, layout: layout, signal: hud.signal)
+                                          phase: hud.waveformPhase, layout: layout, signal: hud.signal, scale: RecordingLayout.liveScale, spacing: RecordingLayout.liveSpacing)
                     }
                 }
-                .frame(width: RecordingLayout.waveformWidth, height: 24)
-                .frame(width: layout.gap)
+                .frame(width: layout.gap, height: 24 * RecordingLayout.liveScale)
                 .clipped()
                 action(.finish, symbol: "checkmark", label: hud.chinese ? "结束录音" : "Finish recording")
                     .opacity(layout.buttonOpacity)
@@ -673,7 +740,7 @@ struct VoiceOverlayView: View {
         VStack(spacing: 8) {
             if hud.showsResultTitle {
                 HStack(spacing: 6) {
-                    DotMatrix(hud.indicator, size: 18)
+                    DotMatrix(hud.indicator, size: 18, tint: hud.indicatorTint)
                     Text(hud.title).lineLimit(3)
                 }
             }

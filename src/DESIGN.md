@@ -2,11 +2,11 @@
 
 [返回项目设计规范与页面索引](../DESIGN.md)
 
-参考 [Starbucks DESIGN.md](https://getdesign.md/starbucks/design-md) 的圆角、间距、字体层次和按钮反馈。Keymote 使用独立的暖米白、雾蓝、深蓝灰配色，圆形声波标记用于识别应用。
+参考 [Starbucks DESIGN.md](https://getdesign.md/starbucks/design-md) 的圆角、间距、字体层次和按钮反馈。Keymote 提供三套内置配色，圆形声波标记用于识别应用。
 
 ## 颜色与外观
 
-从 [KMTheme](Sources/SriVibe/DesignSystem/Theme.swift) 引用语义颜色。深蓝灰侧栏、雾蓝导航选中背景和主按钮在两种外观中保持一致。其他颜色随窗口外观变化。
+从 [KMTheme](Sources/SriVibe/DesignSystem/Theme.swift) 引用语义颜色。在应用设置中单独选择主题配色与外观。石墨橙使用中性灰背景和橙色强调，苹果原生跟随 macOS 控件和强调色，午夜蓝沿用原有蓝灰配色。下表列出默认的午夜蓝主题。
 
 | 用途 | Swift 名称 | 浅色 | 深色 |
 | --- | --- | --- | --- |
@@ -94,8 +94,8 @@ SettingsPage {
             StatusLine(title: model.statusText, active: model.remoteIsListening)
             Button("重新连接") { model.reconnect() }
         }
-        SettingsLink(title: "启动目标应用", value: model.tvApplicationName) {
-            model.chooseTVApplication()
+        SettingsRow(title: "主题配色") {
+            ThemePicker(selection: model.configuration.palette, chinese: true, select: model.setPalette)
         }
     }
 }

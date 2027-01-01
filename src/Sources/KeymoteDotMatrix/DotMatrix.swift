@@ -89,20 +89,22 @@ public struct DotMatrix: View {
     private let size: CGFloat
     private let levels: [Double]
     private let label: String?
+    private let tintOverride: Color?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    public init(_ state: DotMatrixState, size: CGFloat = 20, levels: [Double] = [], label: String? = nil) {
+    public init(_ state: DotMatrixState, size: CGFloat = 20, levels: [Double] = [], label: String? = nil, tint: Color? = nil) {
         self.state = state
         self.size = size
         self.levels = levels
         self.label = label
+        tintOverride = tint
     }
 
     func frame(at time: TimeInterval, reduced: Bool) -> some View {
         Canvas { context, bounds in
             let step = bounds.width / 5
             let diameter = step * 0.65
-            let tint = state.tint
+            let tint = tintOverride ?? state.tint
             for i in 0..<25 {
                 let x = (CGFloat(i % 5) + 0.5) * step
                 let y = (CGFloat(i / 5) + 0.5) * step

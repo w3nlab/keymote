@@ -141,13 +141,13 @@ private final class ModelFixture: URLProtocol, @unchecked Sendable {
     #expect(panel.level == .floating)
     #expect(app.keyWindow === previous)
     #expect(!panel.ignoresMouseEvents)
-    #expect(panel.frame.size == CGSize(width: 168, height: 32))
+    #expect(panel.frame.size == CGSize(width: 205, height: 32))
     #expect(abs(panel.frame.midX - screen.frame.midX) <= 1)
     #expect(panel.frame.minY >= screen.visibleFrame.minY + 20)
     #expect(panel.alphaValue > 0.9)
     hud.mode = .translate
     hud.show(.recording, "English")
-    #expect(panel.frame.size == CGSize(width: 192, height: 32))
+    #expect(panel.frame.size == CGSize(width: 229, height: 32))
     let base = panel.frame.minY
     hud.show(.recording, "Português (Brasil)")
     #expect(panel.frame.width <= 320)

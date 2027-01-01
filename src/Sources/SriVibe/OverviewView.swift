@@ -118,30 +118,30 @@ struct OverviewView: View {
                 number(daily.count.calls.formatted(), size: 42)
                 Text(days[today-1] == nil ? l("听写 · 翻译 · 编辑","Dictation · Translation · Editing") :
                         l("较昨日 ","vs yesterday  ") + (delta > 0 ? "+" : "") + String(delta))
-                    .font(KMTheme.note).foregroundStyle(KMTheme.selection)
+                    .font(KMTheme.note).foregroundStyle(KMTheme.colors.heroDetail)
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 7) {
                 Label(l("今日预计节省","Est. saved today"), systemImage: "hourglass").font(KMTheme.button)
                 number(duration(daily.savedSeconds(speed: speed)), size: 33).frame(height: 50)
                 Text(l("累计 ","Lifetime  ") + duration(all.savedSeconds(speed: speed)))
-                    .font(KMTheme.note).foregroundStyle(KMTheme.selection)
+                    .font(KMTheme.note).foregroundStyle(KMTheme.colors.heroDetail)
             }.frame(maxWidth: .infinity, alignment: .leading)
             VStack(spacing: 9) {
                 let peak = max(1, daily.hours.values.map(\.calls).max() ?? 0)
                 HStack(spacing: 3) {
                     ForEach(0..<24, id: \.self) { hour in
                         let n = daily.hours[hour]?.calls ?? 0
-                        Capsule().fill(n == 0 ? KMTheme.selection.opacity(0.35) : KMTheme.sidebarSuccess)
+                        Capsule().fill(n == 0 ? KMTheme.colors.heroDetail.opacity(0.35) : KMTheme.colors.signal)
                             .frame(height: 4 + 54 * CGFloat(n) / CGFloat(peak))
                             .help("\(hour):00 · \(n)")
                             .animation(reduced ? nil : .smooth(duration: 0.32), value: n)
                     }
                 }.frame(height: 58)
-                Text(l("今日每小时输入","Sessions by hour")).font(KMTheme.note).foregroundStyle(KMTheme.selection)
+                Text(l("今日每小时输入","Sessions by hour")).font(KMTheme.note).foregroundStyle(KMTheme.colors.heroDetail)
             }.frame(maxWidth: 190)
         }
         .foregroundStyle(.white).padding(24)
-        .background(LinearGradient(colors: [KMTheme.sidebar, KMTheme.accent], startPoint: .leading, endPoint: .trailing),
+        .background(LinearGradient(colors: [KMTheme.colors.heroStart, KMTheme.colors.heroEnd], startPoint: .leading, endPoint: .trailing),
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 

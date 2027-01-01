@@ -63,7 +63,7 @@ struct SettingsRootView: View {
         )) { compact in
             ForEach(SettingsTab.allCases, id: \.self) { tab in
                 if tab == .permissions {
-                    Color.white.opacity(0.16).frame(height: 1).padding(10)
+                    KMTheme.colors.sidebarInk.opacity(0.16).frame(height: 1).padding(10)
                 }
                 SidebarItem(title: title(for: tab), symbol: tab.symbol,
                             selected: selectedTab == tab, compact: compact, namespace: selection) {
@@ -75,9 +75,9 @@ struct SettingsRootView: View {
         } footer: { compact in
             HStack(spacing: 8) {
                 Image(systemName: model.statusSymbol).font(.system(size: 19))
-                    .foregroundStyle(model.remoteIsListening ? KMTheme.sidebarSuccess : Color.white.opacity(0.72))
+                    .foregroundStyle(model.remoteIsListening ? KMTheme.sidebarSuccess : KMTheme.colors.sidebarInk.opacity(0.72))
                 if !compact {
-                    Text(model.remoteIsListening ? model.selectedDevice?.name ?? model.statusText : localized("遥控器未连接", "Remote offline")).font(.callout).foregroundStyle(.white.opacity(0.8))
+                    Text(model.remoteIsListening ? model.selectedDevice?.name ?? model.statusText : localized("遥控器未连接", "Remote offline")).font(.callout).foregroundStyle(KMTheme.colors.sidebarInk.opacity(0.8))
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -208,10 +208,11 @@ struct SettingsRootView: View {
                 SettingsSelector(title: t("appearance"), selection: Binding(get: { model.appearance }, set: model.setAppearance),
                                  choices: AppAppearance.allCases) { $0.title(model.language) }
             }
+            SettingsRow(title: localized("主题配色", "Color theme")) {
+                ThemePicker(selection: model.configuration.palette, chinese: model.language == .chinese,
+                            select: model.setPalette)
+            }
             waveformRow
-            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: model.configuration.tvApplicationBundleIdentifier ?? "com.openai.chat")
-            SettingsLink(title: localized("启动目标应用", "Launch target app"), value: model.tvApplicationName,
-                         icon: url.map { NSWorkspace.shared.icon(forFile: $0.path) }) { model.chooseTVApplication() }
         }
     }
 

@@ -63,7 +63,7 @@ import SriVibeCore
         let bar = NSHostingView(rootView: VoiceOverlayView(hud: hud))
         let size = bar.fittingSize
         #expect(size.height == (mode == .edit ? 66 : 32))
-        #expect(size.width == (mode == .translate ? 192 : 168))
+        #expect(size.width == (mode == .translate ? 229 : 205))
         let icon = hud.recordingIndicator
         #expect(NSImage(systemSymbolName: icon.symbol, accessibilityDescription: nil) != nil)
         #expect(icon.symbol == (mode == .dictate ? "mic.fill" : mode == .translate ? "translate" : mode == .code ? "chevron.left.forwardslash.chevron.right" : "sparkles"))
@@ -77,7 +77,7 @@ import SriVibeCore
     hud.asking = true
     hud.chinese = true
     #expect(hud.recordingIndicator.label == "助手")
-    #expect(NSHostingView(rootView: VoiceOverlayView(hud: hud)).fittingSize == CGSize(width: 168, height: 32))
+    #expect(NSHostingView(rootView: VoiceOverlayView(hud: hud)).fittingSize == CGSize(width: 205, height: 32))
 }
 
 @Test @MainActor func recordingWaveformBoostsSoftSpeechWithinBar() {
@@ -210,7 +210,7 @@ import SriVibeCore
     for preset in CapsuleWaveform.allCases {
         hud.waveform = preset
         let view = NSHostingView(rootView: VoiceOverlayView(hud: hud))
-        #expect(view.fittingSize == CGSize(width: 168, height: 32))
+        #expect(view.fittingSize == CGSize(width: RecordingLayout.width(for: preset), height: 32))
     }
 }
 
@@ -243,6 +243,6 @@ import SriVibeCore
         let label = Text(preset.abbreviation).font(.system(size: 12, weight: .semibold)).fixedSize()
         #expect(NSHostingView(rootView: label).fittingSize.width <= RecordingLayout.languageWidth)
     }
-    let layout = RecordingLayout(width: 192, translating: true)
-    #expect(layout.gap == 80 && layout.languageSpace == 24 && layout.waveOffset == 24)
+    let layout = RecordingLayout(width: 229, translating: true)
+    #expect(layout.gap == 117 && layout.languageSpace == 24 && layout.waveOffset == 24)
 }

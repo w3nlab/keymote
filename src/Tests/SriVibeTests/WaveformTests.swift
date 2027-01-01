@@ -80,3 +80,18 @@ import Testing
         #expect(Set(images).count > 1, "Static preview for \(preset)")
     }
 }
+
+@Test func liveWaveformsKeepCompactMarginsAfterSecondIncrease() {
+    let canvas = CGSize(width: 80, height: 24)
+    for preset in CapsuleWaveform.allCases {
+        let artwork = preset == .line || preset == .bars ? 72 : preset.fittedSize(in: canvas).width
+        let width = RecordingLayout.width(for: preset)
+        #expect(24 * RecordingLayout.liveScale == 30)
+        let layout = RecordingLayout(width: width, preset: preset)
+        #expect(abs((layout.gap - artwork * 1.5625) / 2 - (canvas.width - artwork) / 4) <= 0.25)
+        #expect(layout.gap >= artwork * 1.5625)
+        #expect(layout.progress == 1)
+    }
+    #expect(RecordingLayout.slotWidth(for: .pulse) == 66)
+    #expect(RecordingLayout.slotWidth(for: .microphone) == 57)
+}

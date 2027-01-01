@@ -113,7 +113,7 @@ struct WaveformGallery: View {
                             .overlay {
                                 if item == preset {
                                     RoundedRectangle(cornerRadius: 10).strokeBorder(
-                                        Color.accentColor, lineWidth: 2)
+                                        KMTheme.focus, lineWidth: 2)
                                 }
                             }
                             .contentShape(Rectangle())

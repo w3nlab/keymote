@@ -50,6 +50,7 @@ struct SoundGlyph: View {
     let levels: [Double]
     let phase: Double
     let signal: WaveformSignal
+    var spacing: CGFloat = 1
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -61,9 +62,19 @@ struct SoundGlyph: View {
 
     func render(in context: GraphicsContext, size: CGSize, contrast: Color) {
         var context = context
-        let scale = preset.fittedSize(in: size).width / preset.artboard.width
+        let canvas = CGSize(width: size.width / spacing, height: size.height)
+        let scale = preset.fittedSize(in: canvas).width / preset.artboard.width
         context.scaleBy(x: scale, y: scale)
-        draw(GlyphInk(context: context, contrast: contrast))
+        // Spread samples horizontally without stretching dots or circular instruments.
+        let spread: CGFloat
+        switch preset {
+        case .equalizer, .oscilloscope, .voiceMemo, .spectrum, .ledMatrix, .sineStack,
+             .stepLine, .peakHold, .mountain, .stereo, .piano, .spectrogram, .voiceMessage,
+             .bubbles, .faders, .strings, .jumpingDots, .helix, .nowPlaying:
+            spread = spacing
+        default: spread = 1
+        }
+        draw(GlyphInk(context: context, contrast: contrast, spread: spread))
     }
 
     private var energy: Double { RecordingWaveform.lineAmplitude(levels) / 10 }
@@ -88,7 +99,7 @@ struct SoundGlyph: View {
     private func draw(_ g: GlyphInk) {
         let a = energy
         let p = phase
-        let hot = GlyphInk.hot
+        let hot = KMTheme.colors.signal
         let dim = Color.primary.opacity(0.22)
         switch preset {
         case .bars, .line: break  // Rendered by RecordingWaveform.
@@ -248,7 +259,7 @@ struct SoundGlyph: View {
     private func drawInstrument(_ g: GlyphInk) {
         let a = energy
         let p = phase
-        let hot = GlyphInk.hot
+        let hot = KMTheme.colors.signal
         let dim = Color.primary.opacity(0.22)
         switch preset {
         case .cassette:
@@ -355,7 +366,7 @@ struct SoundGlyph: View {
             }
         case .helix:
             for i in 0...14 {
-                let x = Double(i - 7) * 3.5
+                let x = Double(i - 7) * (3.5 + (1 - 1 / g.spread) * 2 / 7)
                 let t = Double(i) * 0.45 + p / 3
                 let y = (3 + 5 * a) * sin(t)
                 g.line((x, y), (x, -y), dim, 0.8)
@@ -377,25 +388,25 @@ struct SoundGlyph: View {
 
 private struct GlyphInk {
     typealias Point = (Double, Double)
-    static let hot = Color(red: 1, green: 0.36, blue: 0.08)
     let context: GraphicsContext
     let contrast: Color
+    let spread: Double
 
     func polar(_ r: Double, _ t: Double) -> Point { (r * cos(t), r * sin(t)) }
     func dot(_ x: Double, _ y: Double, _ r: Double, _ color: Color = .primary) {
         context.fill(
-            Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(color))
+            Path(ellipseIn: CGRect(x: x * spread - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(color))
     }
     func bar(
         _ x: Double, _ y: Double, _ w: Double, _ h: Double, _ color: Color = .primary,
         radius: Double = 2
     ) {
-        let rect = CGRect(x: x - w / 2, y: y - h / 2, width: w, height: h)
+        let rect = CGRect(x: (x - w / 2) * spread, y: y - h / 2, width: w * spread, height: h)
         context.fill(
             Path(roundedRect: rect, cornerRadius: min(radius, w / 2, h / 2)), with: .color(color))
     }
     func box(_ x: Double, _ y: Double, _ w: Double, _ h: Double, _ r: Double, _ width: Double = 1.5) {
-        let rect = CGRect(x: x - w / 2, y: y - h / 2, width: w, height: h)
+        let rect = CGRect(x: (x - w / 2) * spread, y: y - h / 2, width: w * spread, height: h)
         context.stroke(
             Path(roundedRect: rect, cornerRadius: r), with: .color(.primary), lineWidth: width)
     }
@@ -419,7 +430,7 @@ private struct GlyphInk {
     }
     func path(_ points: [Point]) -> Path {
         var path = Path()
-        path.addLines(points.map { CGPoint(x: $0.0, y: $0.1) })
+        path.addLines(points.map { CGPoint(x: $0.0 * spread, y: $0.1) })
         return path
     }
     func polygon(_ points: [Point], _ color: Color) {

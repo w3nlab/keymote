@@ -63,7 +63,7 @@ struct SettingsSelectionStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let active = sidebar ? KMTheme.selection : KMTheme.raised
-        let hover = sidebar ? Color.white.opacity(0.1) : KMTheme.raised.opacity(0.5)
+        let hover = sidebar ? KMTheme.colors.sidebarInk.opacity(0.1) : KMTheme.raised.opacity(0.5)
         let shape = horizontal || sidebar ? AnyShape(Capsule()) : AnyShape(KMTheme.rowShape)
         return configuration.label
             .background(!selected && enabled && hovered ? hover : Color.clear, in: shape)
@@ -107,7 +107,7 @@ struct SettingsSidebar<Items: View, Footer: View>: View {
                     if !compact {
                         Text("Keymote")
                             .font(.system(size: 20, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white).lineLimit(1)
+                            .foregroundStyle(KMTheme.colors.sidebarInk).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
@@ -164,10 +164,12 @@ struct SidebarItem: View {
                 Image(systemName: symbol)
                     .font(.system(size: 15, weight: .medium))
                     .frame(width: 20)
+                    .foregroundStyle(selected && KMTheme.current.palette == .graphiteOrange
+                        ? KMTheme.colors.signal : (selected ? KMTheme.colors.selectedInk : KMTheme.colors.sidebarInk.opacity(0.88)))
                 if !compact { Text(title).lineLimit(1) }
             }
             .font(KMTheme.navigation(selected: selected))
-            .foregroundStyle(selected ? KMTheme.sidebar : Color.white.opacity(0.88))
+            .foregroundStyle(selected ? KMTheme.colors.selectedInk : KMTheme.colors.sidebarInk.opacity(0.88))
             .padding(.horizontal, 10)
             .frame(maxWidth: .infinity, alignment: compact ? .center : .leading)
             .frame(height: KMTheme.navigationHeight)

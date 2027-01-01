@@ -29,6 +29,10 @@ public enum AppLanguage: String, CaseIterable, Codable, Hashable, Sendable {
     }
 }
 
+public enum AppPalette: String, CaseIterable, Sendable {
+    case graphiteOrange, appleNative, midnightBlue
+}
+
 public enum AppAppearance: String, CaseIterable, Codable, Hashable, Sendable {
     case system, light, dark
 }
@@ -203,6 +207,11 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     /// Nil is retained for configurations saved before language and theme preferences existed.
     public var interfaceLanguage: AppLanguage?
     public var appearance: AppAppearance?
+    private var paletteID: String?
+    public var palette: AppPalette {
+        get { paletteID.flatMap(AppPalette.init(rawValue:)) ?? .midnightBlue }
+        set { paletteID = newValue.rawValue }
+    }
     // Store stable IDs so an unknown future preset cannot invalidate the configuration.
     private var waveformIDs: [String: String]?
 

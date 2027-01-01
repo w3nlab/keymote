@@ -308,6 +308,18 @@ struct MappingPickerRow: View {
                 picker(language == .chinese ? "双击" : "Double tap", .doubleTap)
                 picker(language == .chinese ? "长按" : "Hold", .hold)
             }
+            if [ButtonGesture.tap, .doubleTap, .hold].contains(where: {
+                model.configuredAction(for: button, gesture: $0, profile: profile) == .launchSelectedApplication
+            }) {
+                HStack {
+                    Text(language == .chinese ? "所有启动映射共用" : "Shared by all launch actions")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(language == .chinese ? "更换应用…" : "Change app…") {
+                        model.chooseTVApplication()
+                    }
+                }
+            }
             if model.isMIRC {
                 HStack {
                     Text(model.isCalibrated(button) ? (language == .chinese ? "已识别" : "Recognized") : (language == .chinese ? "尚未学习" : "Not learned"))

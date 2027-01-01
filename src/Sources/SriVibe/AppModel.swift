@@ -92,6 +92,7 @@ final class AppModel: ObservableObject {
         store = ConfigurationStore(defaults:defaults)
         let loaded = store.load()
         configuration = loaded
+        KMTheme.current.palette = loaded.palette
         gestureEngine = ButtonGestureEngine(holdThresholdMilliseconds: loaded.holdThresholdMilliseconds, doubleTapIntervalMilliseconds: loaded.doubleTapIntervalMilliseconds ?? 200)
         do {
             let old = voiceOptions.words
@@ -406,6 +407,12 @@ final class AppModel: ObservableObject {
     func setWaveform(_ preset: CapsuleWaveform?, for profile: AppProfile) {
         configuration.setWaveform(preset, for: profile)
         smart.updateWaveform(configuration)
+        persist()
+    }
+
+    func setPalette(_ palette: AppPalette) {
+        configuration.palette = palette
+        KMTheme.current.palette = palette
         persist()
     }
 

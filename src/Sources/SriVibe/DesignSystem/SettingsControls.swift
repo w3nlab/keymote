@@ -87,7 +87,7 @@ struct SettingsAction: ButtonStyle {
         let primary = kind == .primary && !destructive
         let active = enabled && hover
         let tint = destructive ? KMTheme.danger : KMTheme.link
-        let fill = primary ? (active ? KMTheme.accentHover : KMTheme.accent) :
+        let fill = primary ? (active ? KMTheme.accentHover : KMTheme.primaryFill) :
             active ? tint.opacity(0.09) : Color.clear
         let shape = kind == .row ? AnyShape(KMTheme.rowShape) : AnyShape(Capsule())
         return configuration.label

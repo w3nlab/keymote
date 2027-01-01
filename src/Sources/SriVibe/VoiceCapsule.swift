@@ -77,7 +77,7 @@ struct CapsulePose {
 
     static func duration(_ phase: VoiceSessionState) -> Double {
         switch phase {
-        case .recording: 0.36
+        case .recording: 0.29
         case .recognizing: 0.26
         case .processing: 0.20
         case .inserting: 0.18
@@ -87,20 +87,12 @@ struct CapsulePose {
         }
     }
 
-    // Form the center first, then reveal the live waveform symmetrically.
-    // The controls follow the capsule edges, so this move must not overshoot.
+    // Expand in a single pass without a pause or overshoot at the control width.
     func openRecording(progress t: CGFloat, targetWidth: CGFloat = RecordingLayout.width) -> Self {
-        let center = Self(width: RecordingLayout.initialWidth, wave: 1, label: 0)
-        let lead: CGFloat = 0.20
-        if t < lead {
-            let fraction = max(0, t / lead)
-            var frame = toward(center, progress: fraction)
-            frame.width = width + (center.width - width) * Self.ease(fraction)
-            frame.sweep = 1
-            return frame
-        }
-        var frame = center
-        frame.width += (targetWidth - center.width) * Self.ease((t - lead) / (1 - lead))
+        let end = Self(width: targetWidth, wave: 1, label: 0)
+        var frame = toward(end, progress: t)
+        frame.width = width + (targetWidth - width) * Self.ease(t)
+        frame.sweep = 1
         return frame
     }
 
@@ -136,36 +128,32 @@ struct VoiceCapsule: View {
     @ObservedObject var hud: VoiceOverlayController
     @Environment(\.accessibilityReduceMotion) private var reduced
 
-    private var tint: Color { hud.indicator.tint }
+    private var tint: Color { hud.indicatorTint }
 
     var body: some View {
         let target = hud.capsuleTarget
         let pose = hud.pose ?? target
         let level = reduced || hud.state != .recording ? 0 : min(1, hud.levels.last ?? 0)
-        let lighting = !reduced && ((hud.state == .preparing && hud.title.isEmpty)
-            || (hud.state == .recording && (pose.wave < 1 || pose.width < hud.recordingWidth)))
+        let opening = hud.state == .recording || (hud.state == .preparing && hud.title.isEmpty)
         ZStack {
             Capsule().fill(.ultraThinMaterial)
             Capsule().fill(.black.opacity(0.87))
             Capsule().fill(LinearGradient(colors: [tint.opacity(0.14 + level * 0.12), .clear],
                                           startPoint: .topLeading, endPoint: .bottomTrailing))
                 .animation(reduced ? nil : .easeOut(duration: 0.18), value: tint)
-            if !reduced && !lighting && pose.sweep < 1 {
+            if !reduced && !opening && pose.sweep < 1 {
                 LinearGradient(colors: [.clear, tint.opacity(0.055), .white.opacity(0.14), .clear],
                                startPoint: .leading, endPoint: .trailing)
                     .frame(width: 46, height: 60)
                     .rotationEffect(.degrees(22))
                     .offset(x: (pose.width + 76) * (pose.sweep - 0.5))
             }
-            if lighting {
-                let layout = RecordingLayout(width: pose.wave < 1 ? 0 : pose.width, translating: hud.mode == .translate)
-                recordingLight(layout)
-            } else if pose.wave < 1 {
+            if !opening && pose.wave < 1 {
                 Group {
                     if hud.state == .completed {
                         CompletionMark(tint: tint)
                     } else {
-                        DotMatrix(hud.indicator, size: 18)
+                        DotMatrix(hud.indicator, size: 18, tint: hud.indicatorTint)
                     }
                 }
                     .offset(x: pose.iconX)
@@ -173,7 +161,7 @@ struct VoiceCapsule: View {
             }
             if pose.wave > 0 && hud.state != .recording {
                 RecordingWaveform(preset: hud.waveform, levels: hud.levels, phase: hud.waveformPhase,
-                                  layout: RecordingLayout(width: hud.recordingWidth, translating: hud.mode == .translate), signal: hud.signal, transition: pose)
+                                  layout: RecordingLayout(width: hud.recordingWidth, translating: hud.mode == .translate, preset: hud.waveform), signal: hud.signal, scale: RecordingLayout.liveScale, spacing: RecordingLayout.liveSpacing, transition: pose)
                     .opacity(pose.content)
             }
             if hud.state != .recording && !hud.title.isEmpty {
@@ -186,7 +174,7 @@ struct VoiceCapsule: View {
                 .offset(x: pose.iconX - target.iconX - hud.actionWidth / 2 + 6 * (1 - pose.label))
                 .opacity(pose.label * pose.content)
             }
-            if !lighting { Circle().fill(.white).frame(width: 5, height: 5).opacity(1 - pose.content) }
+            if !opening { Circle().fill(.white).frame(width: 5, height: 5).opacity(1 - pose.content) }
         }
         .foregroundStyle(.white)
         .frame(width: pose.width, height: pose.height)
@@ -203,22 +191,6 @@ struct VoiceCapsule: View {
         .opacity(pose.opacity)
         .allowsHitTesting(false)
     }
-
-    // The bright center splits into two moving tips as the live bars take over.
-    private func recordingLight(_ layout: RecordingLayout) -> some View {
-        let ice = Color(red: 0.38, green: 0.87, blue: 1)
-        let split = Double(min(1, layout.progress * 4))
-        return Capsule()
-            .fill(LinearGradient(colors: [ice, .white, .white.opacity(1 - split), .white, ice],
-                                 startPoint: .leading, endPoint: .trailing))
-            .frame(width: layout.gap, height: 1.6)
-            .offset(x: layout.waveOffset)
-            .shadow(color: ice, radius: 2)
-            .shadow(color: ice, radius: 5)
-            .opacity(Double(min(1, (1 - layout.progress) * 3)))
-    }
-
-
 }
 
 private struct CompletionMark: View {

@@ -7,13 +7,15 @@ struct RecordingWaveform: View {
     let phase: Double
     let layout: RecordingLayout
     var signal = WaveformSignal()
+    var scale: CGFloat = 1
+    var spacing: CGFloat = 1
     var transition: CapsulePose?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     @ViewBuilder var body: some View {
         switch preset {
         case .bars:
-            if let transition { particles(transition) } else { bars }
+            if let transition { particles(transition) } else { bars.scaleEffect(scale) }
         default:
             let wave = transition?.wave ?? 1
             let offset = transition.map { $0.iconX + layout.waveOffset * wave } ?? 0
@@ -22,12 +24,14 @@ struct RecordingWaveform: View {
                 if preset == .line {
                     Self.linePath(amplitude: Self.lineAmplitude(levels), phase: angle)
                         .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                        .frame(width: RecordingLayout.waveformWidth)
+                        .scaleEffect(x: spacing, y: 1)
                 } else {
-                    SoundGlyph(preset: preset, levels: levels, phase: angle, signal: signal)
+                    SoundGlyph(preset: preset, levels: levels, phase: angle, signal: signal, spacing: spacing)
                 }
             }
-                .frame(width: RecordingLayout.waveformWidth, height: 24)
-                .scaleEffect(x: wave, y: wave)
+                .frame(width: RecordingLayout.waveformWidth * spacing, height: 24)
+                .scaleEffect(wave * scale)
                 .offset(x: offset)
                 .opacity(Double(layout.progress * wave))
         }
@@ -67,7 +71,7 @@ struct RecordingWaveform: View {
                     .frame(width: RecordingLayout.barWidth * (2 - amount),
                            height: layout.height(at: i, live: Self.height(levels: levels, at: i)))
                     .opacity(Double(min(1, amount * 2)))
-                    .frame(width: RecordingLayout.barPitch)
+                    .frame(width: RecordingLayout.barPitch * spacing)
             }
         }
     }
@@ -80,11 +84,12 @@ struct RecordingWaveform: View {
             for i in heights.indices {
                 let barX = (CGFloat(i) - RecordingLayout.barCenter) * RecordingLayout.barPitch
                 let column = (2 * i + 1) * 5 / (2 * heights.count) - 2
-                let x = size.width / 2 + pose.iconX + (layout.waveOffset + barX) * w
+                let x = size.width / 2 + pose.iconX + (layout.waveOffset + barX * scale * spacing) * w
                     + CGFloat(column) * 3.6 * (1 - w)
-                let h = 2 + (heights[i] - 2) * w
-                let rect = CGRect(x: x - RecordingLayout.barWidth / 2, y: (size.height - h) / 2,
-                                  width: RecordingLayout.barWidth, height: h)
+                let h = 2 + (heights[i] * scale - 2) * w
+                let width = RecordingLayout.barWidth * (1 + (scale - 1) * w)
+                let rect = CGRect(x: x - width / 2, y: (size.height - h) / 2,
+                                  width: width, height: h)
                 context.opacity = min(1, w * 2)
                 context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(.white))
                 for row in (i.isMultiple(of: 2) ? [-2, -1] : [1, 2]) {

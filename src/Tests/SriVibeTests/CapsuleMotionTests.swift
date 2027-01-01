@@ -7,7 +7,7 @@ import SriVibeCore
 @Test @MainActor func capsuleMorphTracksWaveAndLabel() {
     let bar = CapsulePose.target(.recording, title: "Listening")
     let status = CapsulePose.target(.recognizing, title: "正在识别…")
-    #expect(bar.width == 168 && bar.height == 32 && bar.wave == 1)
+    #expect(bar.width == 205 && bar.height == 32 && bar.wave == 1)
     let early = bar.toward(status, progress: 0.35)
     #expect(early.iconX == 0 && early.label == 0 && early.wave > 0 && early.wave < 1)
     let late = bar.toward(status, progress: 0.85)
@@ -31,7 +31,7 @@ import SriVibeCore
     try await Task.sleep(for: .milliseconds(400))
     #expect(hud.panel.isVisible && !hud.panel.ignoresMouseEvents)
     #expect(hud.state == .recording && hud.pose?.wave == 1)
-    #expect(hud.panel.frame.size == CGSize(width: 168, height: 32))
+    #expect(hud.panel.frame.size == CGSize(width: 205, height: 32))
 }
 
 @Test func statusDecodeKeepsPrefixAndFinishesWithoutBlinking() throws {
@@ -130,21 +130,22 @@ import SriVibeCore
 
 @Test @MainActor func recordingUnfoldsFromWaveformWithSymmetricControls() {
     for start in [CapsulePose.seed, .target(.preparing, title: ""), .target(.preparing, title: "Preparing…")] {
-        let initial = start.openRecording(progress: 0.2)
-        #expect(initial.width == RecordingLayout.initialWidth)
-        #expect(abs(RecordingLayout(width: initial.width).buttonOpacity - 0.45) < 0.001)
-        var previous = initial
-        for step in 21...100 {
+        var previous = start
+        for step in 1...100 {
             let pose = start.openRecording(progress: CGFloat(step) / 100)
             let layout = RecordingLayout(width: pose.width)
+            #expect(pose.sweep == 1)
             #expect(pose.width > previous.width && pose.width <= RecordingLayout.width)
-            #expect(abs(layout.gap + layout.modeSpace + 2 * RecordingLayout.buttonWidth - pose.width) < 0.001)
-            #expect(layout.buttonOpacity > RecordingLayout(width: previous.width).buttonOpacity)
-            #expect(pose.iconX == 0 && pose.wave == 1)
+            if pose.width >= RecordingLayout.initialWidth {
+                #expect(abs(layout.gap + layout.modeSpace + 2 * RecordingLayout.buttonWidth - pose.width) < 0.001)
+                #expect(layout.buttonOpacity > RecordingLayout(width: previous.width).buttonOpacity)
+            }
+            #expect(pose.wave >= previous.wave && pose.label <= previous.label)
             previous = pose
         }
+        #expect(previous.iconX == 0 && previous.label == 0 && previous.wave == 1)
         let final = RecordingLayout(width: previous.width)
-        #expect(final.gap == RecordingLayout.waveformWidth && final.buttonOpacity == 1)
+        #expect(final.gap == 117 && final.buttonOpacity == 1)
     }
 }
 
@@ -165,7 +166,7 @@ import SriVibeCore
     #expect(hud.panel.frame.width == changedWidth)
 }
 
-@Test func recordingLightFormsPairedBarsFromTheCenter() {
+@Test func recordingFormsPairedBarsFromTheCenter() {
     let initial = RecordingLayout(width: RecordingLayout.initialWidth)
     let middle = RecordingLayout(width: (RecordingLayout.initialWidth + RecordingLayout.width) / 2)
     let final = RecordingLayout(width: RecordingLayout.width)
@@ -183,10 +184,10 @@ import SriVibeCore
     #expect(middle.height(at: 5, live: 2) > 2)
 }
 
-@Test @MainActor func cancellationImmediatelyDismissesEveryCapsule() {
+@Test @MainActor func cancellationImmediatelyDismissesNonRecordingCapsules() {
     let hud = VoiceOverlayController()
     defer { hud.hide() }
-    for phase in [VoiceSessionState.recording, .recognizing, .processing, .waitingForApp] {
+    for phase in [VoiceSessionState.recognizing, .processing, .waitingForApp] {
         hud.show(phase, "…")
         #expect(hud.panel.hasShadow)
         hud.show(.cancelled, "")
@@ -196,20 +197,36 @@ import SriVibeCore
     }
 }
 
-@Test @MainActor func cancelHidesCapsuleImmediatelyWithoutStatusLabel() async throws {
+@Test @MainActor func recordingCancellationFadesWithoutChangingGeometry() async throws {
     let hud = VoiceOverlayController()
-    defer { hud.hide() }
+    defer { hud.hide(animated: false) }
     hud.show(.recording, "Listening")
+    try await Task.sleep(for: .milliseconds(330))
+    let width = hud.pose?.width
     hud.show(.cancelled, "Cancelled")
-    #expect(hud.title.isEmpty && hud.result.isEmpty && hud.panel.ignoresMouseEvents)
-    #expect(hud.pose?.decode == nil)
+    #expect(VoiceOverlayController.cancellationDuration == 0.3)
+    #expect(hud.panel.ignoresMouseEvents && hud.panel.isVisible)
+    #expect(hud.pose?.decode == nil && hud.title != "Cancelled")
+    try await Task.sleep(for: .milliseconds(140))
+    #expect(hud.pose?.width == width)
+    #expect(hud.panel.alphaValue > 0 && hud.panel.alphaValue < 1)
+    try await Task.sleep(for: .milliseconds(230))
     #expect(hud.state == .idle && !hud.panel.isVisible)
+}
+
+@Test @MainActor func recordingRestartInterruptsCancellationFade() async throws {
+    let hud = VoiceOverlayController()
+    defer { hud.hide(animated: false) }
     hud.show(.failed, "转录失败", failureDetail: "网络请求超时")
     hud.show(.cancelled, "已取消")
     #expect(hud.title.isEmpty && hud.failureDetail == nil)
     hud.show(.recording, "正在听")
+    hud.show(.cancelled, "")
+    try await Task.sleep(for: .milliseconds(80))
+    hud.show(.recording, "正在听")
     try await Task.sleep(for: .milliseconds(440))
     #expect(hud.panel.isVisible && hud.state == .recording)
+    #expect(hud.panel.alphaValue == 1 && !hud.panel.ignoresMouseEvents)
 }
 
 @Test func capsuleShutdownSeparatesScalingLineAndDot() {

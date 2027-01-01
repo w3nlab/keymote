@@ -3,7 +3,7 @@ import SwiftUI
 enum SettingsTone {
     case neutral, info, success, warning, error
 
-    var color: Color {
+    @MainActor var color: Color {
         switch self {
         case .neutral: KMTheme.body
         case .info: KMTheme.link
@@ -22,7 +22,7 @@ enum SettingsTone {
         }
     }
 
-    var background: Color {
+    @MainActor var background: Color {
         self == .info ? KMTheme.raised.opacity(0.65) : color.opacity(0.11)
     }
 }
