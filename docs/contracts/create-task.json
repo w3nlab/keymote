@@ -1,6 +1,0 @@
-{
-  "source": "telegram",
-  "project": "demo",
-  "prompt": "显示构建版本",
-  "telegram": {"chat": -100, "message": 70, "topic": 12}
-}

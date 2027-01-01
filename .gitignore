@@ -7,7 +7,6 @@ DerivedData/
 *.xcresult/
 
 # Generated SwiftPM workspace and local IDE state
-**/.swiftpm/xcode/package.xcworkspace/
 xcuserdata/
 .vscode/
 
@@ -21,11 +20,27 @@ xcuserdata/
 .env.*
 !.env.example
 
-# Agent Server
-.venv/
+# Local caches, logs and packaging
+*.log
+*.app/
+*.dSYM/
+*.dmg
+*.pkg
+*.zip
+*.tar.gz
+*.bak
+*.orig
+*.rej
+.swiftpm/
+.cache/
+.idea/
+*.swp
+*.tmp
+*.profraw
+*.profdata
 __pycache__/
-.pytest_cache/
-.ruff_cache/
 *.pyc
-apps/server/.state/
-apps/server/.backups/
+
+# Local model fixtures and developer experiments
+.local/
+*.gguf
