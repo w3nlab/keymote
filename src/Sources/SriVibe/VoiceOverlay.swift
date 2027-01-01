@@ -146,7 +146,9 @@ final class VoiceOverlayController: ObservableObject {
     @Published private(set) var pose: CapsulePose?
     private var motion: Task<Void, Never>?
     @Published var seconds = 0
-    @Published var waveform: CapsuleWaveform = .bars
+    @Published var waveform: CapsuleWaveform = .bars {
+        didSet { if oldValue != waveform { signal = WaveformSignal() } }
+    }
     private(set) var waveformPhase = 0.0
     @Published var levels = Array(repeating: 0.0, count: RecordingLayout.barCount)
     @Published private(set) var searching = false
@@ -207,6 +209,8 @@ final class VoiceOverlayController: ObservableObject {
     private var start = Date()
     private var size = CGSize.zero
     private var nextMove = Date()
+    var samples: (() -> ([Float], Double)?)?
+    private(set) var signal = WaveformSignal()
     var volume: (() -> Double)?
     private lazy var hosting = OverlayHostingView(rootView: VoiceOverlayView(hud: self))
     private(set) lazy var panel: NSPanel = {
@@ -337,6 +341,7 @@ final class VoiceOverlayController: ObservableObject {
         self.failureDetail = phase == .failed ? failureDetail : nil
         if phase == .recording && state != .recording {
             start = Date(); seconds = 0
+            signal = WaveformSignal()
             waveformPhase = 0
             levels = Array(repeating: 0, count: RecordingLayout.barCount)
         }
@@ -403,7 +408,10 @@ final class VoiceOverlayController: ObservableObject {
         let elapsed = Int(Date().timeIntervalSince(start))
         if seconds != elapsed { seconds = elapsed }
         let value = (levels.last ?? 0) * 0.48 + (volume?() ?? 0) * 0.52
-        waveformPhase = (waveformPhase + 0.42).truncatingRemainder(dividingBy: 2 * .pi)
+        if waveform.needsSamples, let audio = samples?() {
+            signal.update(audio, for: waveform)
+        }
+        waveformPhase += 0.42
         levels = Array(levels.dropFirst()) + [value]
     }
 
@@ -550,7 +558,7 @@ private struct RecordingBar: View {
                             .font(.system(size: 11, weight: .medium)).monospacedDigit()
                     } else {
                         RecordingWaveform(preset: hud.waveform, levels: hud.levels,
-                                          phase: hud.waveformPhase, layout: layout)
+                                          phase: hud.waveformPhase, layout: layout, signal: hud.signal)
                     }
                 }
                 .frame(width: RecordingLayout.waveformWidth, height: 24)

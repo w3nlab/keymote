@@ -139,6 +139,7 @@ final class VoiceSessionController {
         hud.copyFromToolbar = { [weak self] in self?.copyPreview(feedback: true) }
         hud.followUp = { [weak self] in self?.followUp() }
         hud.send = { [weak self] intent in self?.onIntent?(intent) }
+        hud.samples = { [weak self] in self?.recognizer?.waveformSamples() }
         hud.volume = { [weak self] in self?.recognizer?.level ?? 0 }
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification,
             object: nil, queue: .main) { [weak self] _ in Task { @MainActor in self?.onSleep?(); self?.clearIndicator(); self?.endSession() } }
@@ -153,6 +154,11 @@ final class VoiceSessionController {
     func stop() {
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
         keyboard.stop(); clearIndicator(); endSession(); dismiss?.cancel(); hud.hide()
+    }
+
+    func updateWaveform(_ configuration: AppConfiguration) {
+        let profile = configuration.profile(forBundleIdentifier: (target as? VoiceTarget)?.bundle)
+        hud.waveform = configuration.waveform(for: profile)
     }
 
     private func message(_ zh: String, _ en: String) -> String { hud.chinese ? zh : en }

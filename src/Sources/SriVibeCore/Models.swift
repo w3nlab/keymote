@@ -179,6 +179,12 @@ public struct ProfileMappings: Codable, Hashable, Sendable {
 
 public enum CapsuleWaveform: String, CaseIterable, Sendable {
     case bars, line
+    case equalizer, oscilloscope, pulse, voiceMemo, sunburst, vuMeter
+    case spectrum, vinyl, ledMatrix, sineStack, speaker, dotRing
+    case volume, stepLine, microphone, blob, peakHold, cassette
+    case mountain, stereo, arcs, piano, spectrogram, knob
+    case voiceMessage, ringWave, metronome, bubbles, faders, strings
+    case broadcast, jumpingDots, drum, headphones, helix, nowPlaying
 }
 
 public struct AppConfiguration: Codable, Hashable, Sendable {

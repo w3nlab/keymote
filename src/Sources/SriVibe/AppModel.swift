@@ -405,6 +405,7 @@ final class AppModel: ObservableObject {
 
     func setWaveform(_ preset: CapsuleWaveform?, for profile: AppProfile) {
         configuration.setWaveform(preset, for: profile)
+        smart.updateWaveform(configuration)
         persist()
     }
 

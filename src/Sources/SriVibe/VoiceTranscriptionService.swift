@@ -30,6 +30,16 @@ final class AudioCaptureSink: @unchecked Sendable {
     private var recent = 0.0
     var level: Double { lock.withLock { recent } }
 
+    func waveformSamples() -> ([Float], Double)? {
+        let size = WaveformSignal.size
+        let bytes = lock.withLock { Data(pcm.suffix(size * 2)) }
+        guard bytes.count == size * 2 else { return nil }
+        let values = bytes.withUnsafeBytes { raw in
+            raw.bindMemory(to: Int16.self).map { Float(Int16(littleEndian: $0)) / 32768 }
+        }
+        return (values, Double(rate))
+    }
+
     init(format: AVAudioFormat) throws {
         guard format.commonFormat == .pcmFormatFloat32, format.sampleRate.isFinite,
               (1...768000).contains(format.sampleRate), format.channelCount > 0 else {
@@ -444,6 +454,7 @@ final class VoiceTranscriptionService: SpeechRecognizer {
     private var sink: AudioCaptureSink?
     private var pendingAudio: Data?
     private var preparedForRecognition = false
+    func waveformSamples() -> ([Float], Double)? { sink?.waveformSamples() }
     var level: Double { sink?.level ?? 0 }
     var firstBufferTime: ContinuousClock.Instant? { sink?.firstBufferTime }
     var canRetry: Bool { pendingAudio != nil }

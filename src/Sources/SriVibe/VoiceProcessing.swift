@@ -181,6 +181,7 @@ struct VoiceTranscript: Sendable {
 protocol SpeechRecognizer {
     func startPreview(_ publish: @escaping @MainActor (String) -> Void)
     var level: Double { get }
+    func waveformSamples() -> ([Float], Double)?
     var canRetry: Bool { get }
     func start() async throws
     func finish() async throws -> VoiceTranscript
@@ -188,6 +189,7 @@ protocol SpeechRecognizer {
 }
 
 extension SpeechRecognizer {
+    func waveformSamples() -> ([Float], Double)? { nil }
     func startPreview(_ publish: @escaping @MainActor (String) -> Void) {}
     var canRetry: Bool { false }
 }

@@ -173,7 +173,7 @@ struct VoiceCapsule: View {
             }
             if pose.wave > 0 && hud.state != .recording {
                 RecordingWaveform(preset: hud.waveform, levels: hud.levels, phase: hud.waveformPhase,
-                                  layout: RecordingLayout(width: hud.recordingWidth, translating: hud.mode == .translate), transition: pose)
+                                  layout: RecordingLayout(width: hud.recordingWidth, translating: hud.mode == .translate), signal: hud.signal, transition: pose)
                     .opacity(pose.content)
             }
             if hud.state != .recording && !hud.title.isEmpty {

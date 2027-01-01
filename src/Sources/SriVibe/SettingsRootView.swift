@@ -219,15 +219,8 @@ struct SettingsRootView: View {
         let title = localized("胶囊波形", "Capsule waveform")
         let preset = model.configuration.waveform(for: .default)
         return SettingsRow(title: title) {
-            WaveformPreview(preset: preset)
-            SettingsSelector(title: title, selection: Binding(
-                get: { preset },
-                set: { model.setWaveform($0, for: .default) }
-            ), choices: CapsuleWaveform.allCases) { choice in
-                switch choice {
-                case .bars: localized("条形", "Bars")
-                case .line: localized("线条", "Line")
-                }
+            WaveformPicker(preset: preset, chinese: model.language == .chinese) {
+                model.setWaveform($0, for: .default)
             }
         }
     }

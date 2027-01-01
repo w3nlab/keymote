@@ -6,6 +6,7 @@ struct RecordingWaveform: View {
     let levels: [Double]
     let phase: Double
     let layout: RecordingLayout
+    var signal = WaveformSignal()
     var transition: CapsulePose?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
@@ -13,12 +14,18 @@ struct RecordingWaveform: View {
         switch preset {
         case .bars:
             if let transition { particles(transition) } else { bars }
-        case .line:
+        default:
             let wave = transition?.wave ?? 1
             let offset = transition.map { $0.iconX + layout.waveOffset * wave } ?? 0
-            let amplitude = Self.lineAmplitude(levels)
-            Self.linePath(amplitude: amplitude, phase: reduced ? 0 : phase)
-                .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            let angle = reduced ? 0 : phase
+            Group {
+                if preset == .line {
+                    Self.linePath(amplitude: Self.lineAmplitude(levels), phase: angle)
+                        .stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                } else {
+                    SoundGlyph(preset: preset, levels: levels, phase: angle, signal: signal)
+                }
+            }
                 .frame(width: RecordingLayout.waveformWidth, height: 24)
                 .scaleEffect(x: wave, y: wave)
                 .offset(x: offset)
@@ -88,18 +95,5 @@ struct RecordingWaveform: View {
                 }
             }
         }
-    }
-}
-
-struct WaveformPreview: View {
-    let preset: CapsuleWaveform
-
-    var body: some View {
-        RecordingWaveform(preset: preset, levels: (0..<RecordingLayout.barCount).map {
-            0.55 + 0.35 * sin(Double($0) * 1.3)
-        }, phase: 0, layout: RecordingLayout(width: RecordingLayout.width))
-        .frame(width: RecordingLayout.waveformWidth, height: 24)
-        .foregroundStyle(.primary)
-        .accessibilityHidden(true)
     }
 }
